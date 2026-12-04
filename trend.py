@@ -155,7 +155,7 @@ def linfit(vals: list[float], n: int = SLOPE_N) -> tuple[float | None, float | N
 RISE_CONFIRM = 5         # 稳定之后连续上升多少帧才确认（把"稳定→再升"和"启动暖机"分开）
 
 # ------------------------------------------------------------------ harness（被 RSI 改进的对象）---
-# 模型不动；改进的是这份"harness"：判据阈值 + 结论句模板。rsi.py 每轮让模型提出修改，评测决定留还是撤。
+# 模型不动；改进的是这份"harness"：判据阈值 + 结论句模板。threshold_search.py 每轮让模型提出修改，评测决定留还是撤。
 HARNESS_KEYS = ["rsi_n", "rsi_hi", "slope_hi", "r2_hi", "rise_confirm", "ptp_noise", "slope_flat"]
 HARNESS_RANGE = {"rsi_n": (6, 20), "rsi_hi": (50, 90), "slope_hi": (0.2, 2.0), "r2_hi": (0.6, 0.97),
                  "rise_confirm": (1, 8), "ptp_noise": (1.0, 6.0), "slope_flat": (0.05, 0.5)}

@@ -25,6 +25,7 @@ Protocol notes:
 from __future__ import annotations
 
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -32,7 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from tools import build_toolbox  # noqa: E402
+from tools import ToolBox, build_toolbox  # noqa: E402
 import run_plc  # noqa: E402
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -42,6 +43,21 @@ INSTRUCTIONS = (
     "plc_simulate -> read the trace -> fix. A program is finished when "
     "plc_simulate reports no violations."
 )
+AUDIT = ROOT / "out" / "audit.jsonl"
+
+
+def _toolbox() -> ToolBox:
+    """工作区。
+
+    环境变量 PLC_LAB_PROJECT=projects/<id> 时绑定该项目的点表，simulate_st 会额外跑
+    独立联锁/安全判定；不给就用没有点表的临时项目目录，独立判定明确回「未执行」。
+    """
+    pid = (os.environ.get("PLC_LAB_PROJECT") or "").strip()
+    if pid:
+        import registry  # noqa: PLC0415
+
+        return build_toolbox(registry.project_dir(pid), run_plc)
+    return build_toolbox(ROOT / "projects" / "scratch", run_plc)
 
 
 def log(message: str) -> None:
@@ -127,8 +143,8 @@ def handle(box: ToolBox, msg: dict) -> None:
 
 
 def main() -> int:
-    box = build_toolbox(ROOT / "projects", run_plc)
-    log(f"ready, plc.exe={box.plc_exe}, tools={len(box.schemas())}")
+    box = _toolbox()
+    log(f"ready, plc.exe={box.plc_exe}, tools={len(box.schemas())}, workspace={box.project_dir}")
     for raw in sys.stdin:
         raw = raw.strip()
         if not raw:
@@ -142,6 +158,12 @@ def main() -> int:
             handle(box, msg)
         except Exception as exc:  # noqa: BLE001
             log(f"handler failed: {exc}\n{traceback.format_exc()}")
+    try:
+        n = box.dump_audit(AUDIT)
+        if n:
+            log(f"audit {n} rows -> {AUDIT}")
+    except OSError as exc:
+        log(f"audit dump failed: {exc}")
     return 0
 
 

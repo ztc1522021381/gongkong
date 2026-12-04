@@ -1,4 +1,10 @@
-"""跨平台 smoke test：直接按真实协议调用 bridge.py。"""
+"""跨平台 smoke test：直接按真实协议调用 dsh-plugin/engine/bridge.py。
+
+每一项都断言；任何一项不成立就返回非零（以前是打印完固定返回 0）。
+需要 .venv 里的 Python（带 llvmlite）和 bin/plc.exe。
+"""
+from __future__ import annotations
+
 import json
 import subprocess
 import sys
@@ -7,6 +13,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ENGINE = HERE / "dsh-plugin" / "engine"
 PY = HERE / ".venv" / "Scripts" / "python.exe"
+if not PY.exists():
+    PY = Path(sys.executable)
 
 
 def call(command: str, payload: dict) -> dict:
@@ -17,6 +25,7 @@ def call(command: str, payload: dict) -> dict:
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=180,
     )
     out = proc.stdout.strip()
     if not out:
@@ -25,34 +34,36 @@ def call(command: str, payload: dict) -> dict:
 
 
 def main() -> int:
+    failures: list[str] = []
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f"  {detail}" if detail else ""))
+        if not ok:
+            failures.append(name)
+
     print("=" * 68)
-    print("[1] check: valid program")
     r = call("check", {"source": (HERE / "samples" / "ok.st").read_text(encoding="utf-8-sig")})
-    print("   ok:", r["ok"], "passed:", r["result"]["passed"], "count:", r["result"]["count"])
+    check("check: 正确程序", r["ok"] and r["result"]["passed"], f"count={r['result'].get('count')}")
 
-    print("[2] check: broken program")
     r = call("check", {"source": (HERE / "samples" / "bad.st").read_text(encoding="utf-8-sig")})
-    e = r["result"]["errors"][0]
-    print("   ok:", r["ok"], "passed:", r["result"]["passed"], f"| {e['code']} @ line {e.get('line')}")
+    errs = (r.get("result") or {}).get("errors") or []
+    check("check: 错误程序应失败", (not r["result"]["passed"]) and bool(errs),
+          f"{errs[0].get('code')} @ line {errs[0].get('line')}" if errs else "没有错误项")
 
-    print("[3] explain E007")
     r = call("explain", {"code": "E007"})
-    print("   ", r["result"]["explanation"].splitlines()[0][:100])
+    check("explain E007", bool((r.get("result") or {}).get("explanation")), "")
 
-    print("[4] docs timer")
     r = call("docs", {"topic": "timer"})
-    print("   topic:", r["result"]["topic"], "| len:", len(r["result"]["text"]))
+    check("docs timer", (r.get("result") or {}).get("topic") == "timer" and len(r["result"]["text"]) > 0)
 
-    print("[5] simulate: boolean interlock + assertions")
     r = call("simulate", {
         "source": (HERE / "samples" / "ok.st").read_text(encoding="utf-8-sig"),
         "cycles": 6,
         "inputs": {"2": {"Start": 1}, "5": {"Stop": 1}},
         "expect": {"1": {"Motor": 0}, "3": {"Motor": 1}, "6": {"Motor": 0}},
     })
-    print("   passed:", r["result"]["passed"], "|", r["result"]["summary"])
+    check("simulate: 布尔联锁 + 断言", bool(r["result"]["passed"]), str(r["result"].get("summary"))[:80])
 
-    print("[6] simulate: timer timing")
     r = call("simulate", {
         "source": (HERE / "samples" / "timer.st").read_text(encoding="utf-8-sig"),
         "cycles": 10,
@@ -60,19 +71,21 @@ def main() -> int:
         "expect": {"1": {"Alarm": 0}, "7": {"Alarm": 1}},
     })
     et = [t["state"]["T1"]["ET"] for t in r["result"]["trace"] if isinstance(t["state"].get("T1"), dict)]
-    print("   passed:", r["result"]["passed"])
-    print("   ET trace:", et)
+    check("simulate: 定时器时序", bool(r["result"]["passed"]) and bool(et), f"ET={et[:4]}")
 
-    print("[7] simulate: intentional failure (wrong expectation)")
     r = call("simulate", {
         "source": (HERE / "samples" / "timer.st").read_text(encoding="utf-8-sig"),
         "cycles": 5,
         "inputs": {"2": {"Start": 1}},
         "expect": {"3": {"Alarm": 1}},
     })
-    print("   passed:", r["result"]["passed"], "| violations:", r["result"]["violations"])
+    check("simulate: 故意错的断言应报违约", (not r["result"]["passed"]) and bool(r["result"]["violations"]),
+          str(r["result"]["violations"])[:80])
 
     print("=" * 68)
+    if failures:
+        print(f"BRIDGE SMOKE FAILED: {len(failures)} 项不通过 -> {', '.join(failures)}")
+        return 1
     print("ALL BRIDGE CALLS OK")
     return 0
 

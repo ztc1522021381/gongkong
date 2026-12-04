@@ -86,6 +86,76 @@ class LlmConfig:
                 pass
         return cls.from_env(str(Path(root_dir) / ".env"))
 
+    @staticmethod
+    def _host(url: str) -> str:
+        from urllib.parse import urlparse
+
+        try:
+            return (urlparse(str(url)).hostname or "").lower()
+        except ValueError:
+            return ""
+
+    @classmethod
+    def save(cls, root_dir: str, new: dict) -> dict:
+        """把界面提交的配置写进 config/llm.json，返回落盘的那份。
+
+        两条安全规则：
+        1. 改了 base_url 的主机，就必须同时给新 key —— 不允许把旧 key 沿用到新地址，
+           否则下一次「测试连接」就把密钥发给了别人。
+        2. 非本机地址必须 https，否则 key 会明文过网。
+        """
+        import json
+        from pathlib import Path
+
+        cfg_file = Path(root_dir) / "config" / "llm.json"
+        cur: dict = {}
+        if cfg_file.exists():
+            try:
+                cur = json.loads(cfg_file.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                cur = {}
+
+        base_url = str(new.get("base_url") or "").strip()
+        model = str(new.get("model") or "").strip()
+        if not base_url or not model:
+            raise ValueError("base_url 和 model 必填")
+        host = cls._host(base_url)
+        if not host:
+            raise ValueError("base_url 不是合法地址")
+        if base_url.lower().startswith("http://") and host not in ("127.0.0.1", "localhost", "::1"):
+            raise ValueError("非本机地址必须用 https，否则 API key 会明文传输")
+
+        key = str(new.get("api_key") or "").strip()
+        keep_old = (not key) or key.startswith("••••")
+        if keep_old:
+            if host != cls._host(cur.get("base_url") or ""):
+                raise ValueError("改了接口地址就必须填新的 API key：不允许把旧 key 沿用到新地址")
+            key = str(cur.get("api_key") or "")
+            if not key:
+                try:
+                    key = cls.from_env(str(Path(root_dir) / ".env")).api_key
+                except RuntimeError:
+                    key = ""
+
+        def _num(name: str, default, cast):
+            v = new.get(name, cur.get(name, default))
+            try:
+                return cast(v)
+            except (TypeError, ValueError):
+                return cast(default)
+
+        out = {
+            "name": str(new.get("name") or cur.get("name") or ""),
+            "base_url": base_url.rstrip("/"),
+            "model": model,
+            "temperature": _num("temperature", 0.0, float),
+            "max_tokens": _num("max_tokens", 4096, int),
+            "api_key": key,
+        }
+        cfg_file.parent.mkdir(parents=True, exist_ok=True)
+        cfg_file.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+        return out
+
     def public(self) -> dict:
         """给界面看：key 只露尾 4 位。"""
         k = self.api_key or ""

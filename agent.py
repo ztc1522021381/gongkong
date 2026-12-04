@@ -120,8 +120,15 @@ class Agent:
         self.tool_calls_total += 1
         self._emit("tool_call", name=call.name, args=call.arguments, id=call.id)
         t0 = time.perf_counter()
-        # plc.exe 是阻塞子进程，必须进线程池
-        res = await asyncio.to_thread(self.toolbox.call, call.name, call.arguments)
+        # plc.exe 是阻塞子进程，必须进线程池；tool_timeout 真的生效：
+        # 超时后放弃等待并回一个失败结果（线程里的子进程自己也有超时，不会挂死）。
+        try:
+            res = await asyncio.wait_for(
+                asyncio.to_thread(self.toolbox.call, call.name, call.arguments),
+                timeout=self.tool_timeout,
+            )
+        except asyncio.TimeoutError:
+            res = ToolResult(False, f"工具 {call.name} 超过 {self.tool_timeout:.0f}s 未返回，已放弃等待", {"timeout": True})
         dt = (time.perf_counter() - t0) * 1000
         self._emit(
             "tool_result",
@@ -164,11 +171,12 @@ SYSTEM_PROMPT = """你是 PLC / 工业控制领域的编程助手。你的任务
 不要解释你将要做什么，直接做。"""
 
 
-def build_agent(stream_fn, toolbox: ToolBox, on_event=None, max_turns: int = 30) -> Agent:
+def build_agent(stream_fn, toolbox: ToolBox, on_event=None, max_turns: int = 30, tool_timeout: float = 120.0) -> Agent:
     return Agent(
         stream_fn=stream_fn,
         toolbox=toolbox,
         system_prompt=SYSTEM_PROMPT,
         max_turns=max_turns,
         on_event=on_event,
+        tool_timeout=tool_timeout,
     )

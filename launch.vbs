@@ -1,5 +1,6 @@
-' 工业智能体初级 console - windowless launcher.
+' Industrial Agent Junior console - windowless launcher.
 ' The desktop shortcut runs this file with wscript.exe.
+' Kept ASCII-only on purpose: wscript reads .vbs as ANSI, so non-ASCII comments are a needless risk.
 Option Explicit
 
 Dim sh, fso, base, cmd

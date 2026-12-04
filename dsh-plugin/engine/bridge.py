@@ -58,6 +58,7 @@ def cmd_check(payload: dict) -> dict:
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=60,
     )
     raw = (proc.stdout or "") + (proc.stderr or "")
     errors = _parse_diagnostics(raw)
@@ -127,7 +128,12 @@ def cmd_simulate(payload: dict) -> dict:
         raise RuntimeError(f"simulator module unavailable: {e}") from e
 
     source = _clean(payload.get("source", ""))
-    cycles = int(payload.get("cycles") or 20)
+    try:
+        cycles = int(payload.get("cycles") or 20)
+    except (TypeError, ValueError):
+        raise RuntimeError(f"cycles must be an integer, got {payload.get('cycles')!r}")
+    if not 1 <= cycles <= 5000:
+        raise RuntimeError(f"cycles must be between 1 and 5000, got {cycles}")
     inputs = payload.get("inputs") or {}
     expect = payload.get("expect") or {}
 
@@ -234,6 +240,7 @@ def cmd_explain(payload: dict) -> dict:
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=30,
     )
     text = ((proc.stdout or "") + (proc.stderr or "")).strip()
     return {"code": code, "explanation": text or f"no explanation for {code}"}

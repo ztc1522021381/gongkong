@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import time
 from pathlib import Path
 
@@ -24,6 +25,25 @@ import points
 HERE = Path(__file__).resolve().parent
 PROJECTS_DIR = HERE / "projects"
 ST_EXTS = {".st", ".txt", ".iec", ".stl"}
+
+# 项目 id 白名单：只允许字母/数字/下划线/中文，1–40 个字符；不允许点、斜杠、空格，
+# 也不允许以 . 或 _ 开头（这类目录 list_projects 本来就不展示）。
+PROJECT_ID_RE = re.compile(r"^[\w\u4e00-\u9fff]{1,40}$", re.U)
+
+
+def project_dir(pid: str) -> Path:
+    """把项目 id 解析成绝对路径，越界一律拒绝。
+
+    这是所有项目读写接口的唯一入口：id 里带 .. / 斜杠 / 盘符都会在这里被拦掉，
+    不再依赖每个调用方自觉。非法 id 抛 ValueError（接口层转 400）。
+    """
+    if not isinstance(pid, str) or not pid or pid[0] in "._" or not PROJECT_ID_RE.match(pid):
+        raise ValueError(f"非法项目名：{pid!r}（只允许字母/数字/下划线/中文，1–40 个字符）")
+    root = PROJECTS_DIR.resolve()
+    d = (root / pid).resolve()
+    if d.parent != root:
+        raise ValueError(f"非法项目名：{pid!r}（解析后不在 projects/ 内）")
+    return d
 
 # 推断结果缓存：{id: spec}，只对"没有 spec.json 的项目"生效，保存后失效
 _draft_cache: dict[str, dict] = {}
@@ -81,7 +101,7 @@ def list_projects() -> list[dict]:
 
 def load_spec(pid: str) -> dict:
     """取项目 spec；没有 spec.json 的返回推断草案（带 inferred=True，不落盘）。"""
-    d = PROJECTS_DIR / pid
+    d = project_dir(pid)
     if not (d / "main.st").exists():
         raise FileNotFoundError(f"没有项目 {pid}（缺少 projects/{pid}/main.st）")
     sp = d / "spec.json"
@@ -102,14 +122,14 @@ def load_spec(pid: str) -> dict:
 
 
 def load_source(pid: str) -> str:
-    p = PROJECTS_DIR / pid / "main.st"
+    p = project_dir(pid) / "main.st"
     if not p.exists():
         raise FileNotFoundError(f"没有项目 {pid} 的源码: {p}")
     return _read(p)
 
 
 def save_spec(pid: str, spec: dict) -> dict:
-    d = PROJECTS_DIR / pid
+    d = project_dir(pid)
     d.mkdir(parents=True, exist_ok=True)
     spec = dict(spec)
     spec["id"] = pid
@@ -126,10 +146,11 @@ def save_spec(pid: str, spec: dict) -> dict:
 
 def restore_spec(pid: str) -> dict:
     """应用错了：用 spec.json.bak 换回去（当前版进 .bak，可再切回来）。"""
-    bak = PROJECTS_DIR / pid / "spec.json.bak"
+    d = project_dir(pid)
+    bak = d / "spec.json.bak"
     if not bak.exists():
         raise FileNotFoundError("没有 spec.json.bak")
-    p = PROJECTS_DIR / pid / "spec.json"
+    p = d / "spec.json"
     cur = p.read_text(encoding="utf-8") if p.exists() else ""
     old = json.loads(bak.read_text(encoding="utf-8"))
     p.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -139,7 +160,7 @@ def restore_spec(pid: str) -> dict:
 
 
 def save_source(pid: str, source: str) -> None:
-    d = PROJECTS_DIR / pid
+    d = project_dir(pid)
     d.mkdir(parents=True, exist_ok=True)
     (d / "main.st.bak").write_text(load_source(pid), encoding="utf-8")
     (d / "main.st").write_text(source, encoding="utf-8")
@@ -149,7 +170,7 @@ def save_source(pid: str, source: str) -> None:
 
 # ---- agent 候选版：agent.st 由 agent 写，人点「接受」才成为 main.st ----
 def agent_source(pid: str) -> str | None:
-    p = PROJECTS_DIR / pid / "agent.st"
+    p = project_dir(pid) / "agent.st"
     return _read(p) if p.exists() else None
 
 
@@ -159,24 +180,25 @@ def accept_agent_code(pid: str) -> dict:
     if cand is None:
         raise FileNotFoundError("没有候选版 agent.st")
     save_source(pid, cand)
-    (PROJECTS_DIR / pid / "agent.st").unlink(missing_ok=True)
+    (project_dir(pid) / "agent.st").unlink(missing_ok=True)
     return {"ok": True, "id": pid, "source": cand}
 
 
 def rollback_agent_code(pid: str) -> dict:
     """回滚候选版：删 agent.st，恢复 main.st（若 main.st.bak 存在则不动，由人决定）。"""
-    (PROJECTS_DIR / pid / "agent.st").unlink(missing_ok=True)
+    (project_dir(pid) / "agent.st").unlink(missing_ok=True)
     return {"ok": True, "id": pid, "source": load_source(pid)}
 
 
 def restore_backup(pid: str) -> dict:
     """接受之后后悔：用 main.st.bak 覆盖回去（再把当前版存进 .bak，可来回切）。"""
-    bak = PROJECTS_DIR / pid / "main.st.bak"
+    d = project_dir(pid)
+    bak = d / "main.st.bak"
     if not bak.exists():
         raise FileNotFoundError("没有 main.st.bak")
     cur = load_source(pid)
     old = _read(bak)
-    (PROJECTS_DIR / pid / "main.st").write_text(old, encoding="utf-8")
+    (d / "main.st").write_text(old, encoding="utf-8")
     bak.write_text(cur, encoding="utf-8")
     _draft_cache.pop(pid, None)
     return {"ok": True, "id": pid, "source": old, "backup_now": cur}
@@ -186,9 +208,9 @@ def create_project(name: str | None = None, filename: str | None = None, content
     """拖拽导入：建 projects/<slug>/main.st，返回项目信息。"""
     base = Path(filename).stem if filename else (name or "proj")
     pid = _slug(base)
-    if (PROJECTS_DIR / pid).exists():
-        pid = f"{pid}_{time.strftime('%m%d%H%M%S')}"
-    d = PROJECTS_DIR / pid
+    if project_dir(pid).exists():
+        pid = f"{pid[:31]}_{time.strftime('%m%d%H%M%S')}"   # 截断后再加时间戳，保证仍在 40 字符白名单内
+    d = project_dir(pid)
     d.mkdir(parents=True)
     (d / "main.st").write_text(content, encoding="utf-8")
     title = (name or "").strip() or base
@@ -199,17 +221,24 @@ def create_project(name: str | None = None, filename: str | None = None, content
 
 
 def delete_project(pid: str) -> bool:
-    """只允许删非例题、且必须显式传 id。"""
-    d = PROJECTS_DIR / pid
-    if not d.exists():
+    """删一个项目目录。例题（spec.json 里 builtin=true）一律拒绝。
+
+    项目名先过 project_dir() 白名单：.. / q1/ / 绝对路径都会在这里被拦掉，
+    不会再出现"删到仓库根目录那一层"或"绕过例题保护"的情况。
+    例题保护读 spec 里的 builtin，和保存代码的接口是同一个口径。
+    """
+    d = project_dir(pid)
+    if not d.is_dir():
         return False
-    spec_path = d / "main.st"
-    if spec_path.exists() and pid.startswith("q") and pid[1:].isdigit():
-        raise PermissionError("例题不允许删除")
-    for f in d.iterdir():
-        if f.is_file():
-            f.unlink()
-    d.rmdir()
+    sp = d / "spec.json"
+    if sp.exists():
+        try:
+            spec = json.loads(_read(sp))
+        except json.JSONDecodeError as e:
+            raise PermissionError(f"spec.json 解析失败，拒绝删除（请先修好或手工删）：{e}") from e
+        if isinstance(spec, dict) and spec.get("builtin"):
+            raise PermissionError("例题不允许删除")
+    shutil.rmtree(d)
     _draft_cache.pop(pid, None)
     return True
 
@@ -237,17 +266,17 @@ def validate_st(source: str) -> dict:
 
 # ---- 阶段 B：题面 task.md 与 AI 草案 spec.draft.json ----
 def load_task_text(pid: str) -> str:
-    p = PROJECTS_DIR / pid / "task.md"
+    p = project_dir(pid) / "task.md"
     return _read(p) if p.exists() else ""
 
 
 def save_task_text(pid: str, text: str) -> None:
-    (PROJECTS_DIR / pid / "task.md").write_text(text.strip() + "\n", encoding="utf-8")
+    (project_dir(pid) / "task.md").write_text(text.strip() + "\n", encoding="utf-8")
     _draft_cache.pop(pid, None)  # 题面变了，草案 prompt 也要跟着变
 
 
 def load_draft(pid: str) -> dict | None:
-    p = PROJECTS_DIR / pid / "spec.draft.json"
+    p = project_dir(pid) / "spec.draft.json"
     if not p.exists():
         return None
     try:
@@ -257,11 +286,11 @@ def load_draft(pid: str) -> dict | None:
 
 
 def save_draft(pid: str, draft: dict) -> None:
-    (PROJECTS_DIR / pid / "spec.draft.json").write_text(json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8")
+    (project_dir(pid) / "spec.draft.json").write_text(json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def clear_draft(pid: str) -> None:
-    (PROJECTS_DIR / pid / "spec.draft.json").unlink(missing_ok=True)
+    (project_dir(pid) / "spec.draft.json").unlink(missing_ok=True)
 
 
 # ---- 阶段 C：用例执行结果留档（tests.last.json，和 spec 分开放，不触发 spec 的备份） ----
@@ -277,12 +306,12 @@ def save_test_results(pid: str, results: list[dict], coverage: dict, code_source
            "code_is_candidate": code_source == "agent",
            "spec_hash": spec_hash(spec) if spec else None,
            "results": results, "coverage": coverage}
-    (PROJECTS_DIR / pid / "tests.last.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    (project_dir(pid) / "tests.last.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
     return rec
 
 
 def load_test_results(pid: str) -> dict | None:
-    p = PROJECTS_DIR / pid / "tests.last.json"
+    p = project_dir(pid) / "tests.last.json"
     if not p.exists():
         return None
     try:

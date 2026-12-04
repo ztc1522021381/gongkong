@@ -32,6 +32,6 @@ if /i "%ARGS%"=="--drill" (
 set "RC=%ERRORLEVEL%"
 
 echo.
-echo [exit %RC%]  audit: projects\audit.jsonl
+echo [exit %RC%]  audit: out\audit.jsonl
 pause
 exit /b %RC%

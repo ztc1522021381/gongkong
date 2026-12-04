@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -29,6 +30,17 @@ FORBIDDEN = frozenset(
         "shell",           # 任意命令
     }
 )
+
+# 仿真周期数上限：和手操台回放同一个口径，防止模型一句 cycles=10**9 把机器跑死。
+MAX_SIM_CYCLES = 5000
+
+
+class SpecError(RuntimeError):
+    """点表 spec.json 存在但读不出来。
+
+    独立判定（不看模型自己写的 expect）是核心判据，点表读失败必须报错，
+    不能像以前那样 except 掉当没发生。
+    """
 
 
 @dataclass
@@ -76,6 +88,7 @@ class ToolBox:
         self.current_source: str = ""
         self.current_name: str = "program.st"
         self._snapshots: list[tuple[str, str]] = []
+        self._audit_dumped = 0
 
     # ---------------------------------------------------------- guardrails ---
     def _find_plc(self) -> Path:
@@ -90,6 +103,51 @@ class ToolBox:
         if not p.is_relative_to(self.project_dir):
             raise PermissionError(f"路径越界，拒绝访问项目目录外: {rel}")
         return p
+
+    def resolve_spec(self) -> tuple[dict | None, str]:
+        """取用于独立判定的点表，返回 (spec, 来源)。
+
+        来源三选一：
+          spec.json  项目自带点表（projects/<id>/spec.json）
+          inferred   没有 spec.json，但项目在 projects/ 下且有 main.st → 注册表按代码推断的草案
+          none       工具根目录不是某个具体项目（例如直接指向 projects/），没有点表可用
+        spec.json 存在但解析失败 → 抛 SpecError，由调用方明确报出来。
+        """
+        p = self.project_dir / "spec.json"
+        if p.exists():
+            try:
+                spec = json.loads(p.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                raise SpecError(f"{p.name} 解析失败：{e}") from e
+            if not isinstance(spec, dict):
+                raise SpecError(f"{p.name} 顶层不是 JSON 对象")
+            return spec, "spec.json"
+        try:
+            import registry
+        except ImportError:  # pragma: no cover - 单文件分发时没有注册表
+            return None, "none"
+        try:
+            if self.project_dir.parent == registry.PROJECTS_DIR.resolve() and (self.project_dir / "main.st").exists():
+                return registry.load_spec(self.project_dir.name), "inferred"
+        except (FileNotFoundError, ValueError):
+            return None, "none"
+        return None, "none"
+
+    def dump_audit(self, path: Path) -> int:
+        """把还没落盘的审计记录追加成 jsonl，返回本次写入条数。
+
+        审计以前只在内存里，run.bat 却提示 projects\\audit.jsonl —— 现在真的写文件。
+        """
+        rows = self.audit[self._audit_dumped:]
+        if not rows:
+            return 0
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M:%S"), **row}, ensure_ascii=False) + "\n")
+        self._audit_dumped = len(self.audit)
+        return len(rows)
 
     def _log(self, tool: str, args: dict, ok: bool, note: str = "") -> None:
         self.audit.append({"tool": tool, "args": args, "ok": ok, "note": note})
@@ -121,9 +179,12 @@ class ToolBox:
 
 
 # ============================================================== tools impl ==
-def build_toolbox(project_dir: Path, run_plc_module) -> ToolBox:
-    """run_plc_module 是 run_plc.py，用于复用校验/JIT 逻辑。"""
-    box = ToolBox(project_dir)
+def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None) -> ToolBox:
+    """run_plc_module 是 run_plc.py，用于复用校验/JIT 逻辑。
+
+    plc_exe 可显式指定（测试里用一个假路径，就能在没有编译器的机器上测治理层）。
+    """
+    box = ToolBox(project_dir, plc_exe=plc_exe)
 
     # ------------------------------------------------------- validate_st ---
     def _clean(source: str) -> str:
@@ -198,10 +259,13 @@ def build_toolbox(project_dir: Path, run_plc_module) -> ToolBox:
     # ------------------------------------------------------ explain_error ---
     def explain_error(code: str) -> ToolResult:
         """RuSTy 自带的错误码解释，白捡的知识库。"""
-        proc = subprocess.run(
-            [str(box.plc_exe), "explain", code],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-        )
+        try:
+            proc = subprocess.run(
+                [str(box.plc_exe), "explain", code],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            return ToolResult(False, f"plc.exe explain {code} 超过 30s 未返回，已终止")
         out = (proc.stdout or "") + (proc.stderr or "")
         return ToolResult(proc.returncode == 0, out.strip() or f"没有 {code} 的解释")
 
@@ -232,6 +296,12 @@ def build_toolbox(project_dir: Path, run_plc_module) -> ToolBox:
         """
         source = _clean(source)
         box.current_source = source
+        try:
+            cycles = int(cycles)
+        except (TypeError, ValueError):
+            return ToolResult(False, f"cycles 必须是整数，收到 {cycles!r}", {"violations": []})
+        if not 1 <= cycles <= MAX_SIM_CYCLES:
+            return ToolResult(False, f"cycles 必须在 1–{MAX_SIM_CYCLES} 之间，收到 {cycles}", {"violations": []})
         tmp = Path(tempfile.mkdtemp(prefix="plc-sim-"))
         try:
             st = tmp / "sim.st"
@@ -242,7 +312,7 @@ def build_toolbox(project_dir: Path, run_plc_module) -> ToolBox:
                 return ToolResult(False, "校验未通过，先修语法再仿真：\n" + diag.raw[:2000])
 
             # 子进程隔离：MCJIT 跨实例会复用可执行内存页，必须隔进程序跑。
-            result = run_plc_module.simulate_in_subprocess(st, max(1, cycles), inputs or {}, box.plc_exe)
+            result = run_plc_module.simulate_in_subprocess(st, cycles, inputs or {}, box.plc_exe)
             if "error" in result:
                 return ToolResult(False, f"仿真失败: {result['error']}")
 
@@ -265,38 +335,58 @@ def build_toolbox(project_dir: Path, run_plc_module) -> ToolBox:
                                 {"cycle": int(cyc), "var": var, "expected": want, "actual": got}
                             )
 
-            # 独立判据（阶段 C）：不看 agent 自己写的 expect，按点表里的联锁规则和安全规则扫全程
-            spec_path = Path(box.project_dir) / "spec.json"
-            if spec_path.exists():
-                try:
-                    spec = json.loads(spec_path.read_text(encoding="utf-8"))
-                    import points as _points
+            # 独立判据（阶段 C）：不看 agent 自己写的 expect，按点表里的联锁规则和安全规则扫全程。
+            # 点表读不出来必须报错，不能静默跳过 —— 否则「不看模型自己说」这条规则就不成立。
+            try:
+                spec, spec_src = box.resolve_spec()
+            except SpecError as e:
+                return ToolResult(False, f"点表不可用，独立判定无法执行：{e}",
+                                  {"violations": [], "independent": {"ran": False, "error": str(e)}})
+            independent: dict = {"ran": False, "source": spec_src, "interlocks": 0, "safety": 0}
+            if spec is None:
+                independent["note"] = "工具根目录没有绑定具体项目（没有 spec.json），独立联锁/安全判定未执行"
+            else:
+                import points as _points
 
-                    for e in _points.interlock_events(trace, spec):
-                        if e["severity"] == "violation":
-                            f = e["fails"][0]
-                            violations.append({"cycle": e["cycle"], "kind": "interlock", "name": e["name"], "var": f["tag"], "expected": f["expected"], "actual": f["actual"]})
-                    for s in _points.safety_events(trace, spec):
+                try:
+                    il_events = _points.interlock_events(trace, spec)
+                    sf_events = _points.safety_events(trace, spec)
+                except Exception as e:  # noqa: BLE001 - 规则写坏了要报出来，不能当通过
+                    return ToolResult(False, f"独立判定执行失败：{type(e).__name__}: {e}",
+                                      {"violations": [], "independent": {"ran": False, "source": spec_src, "error": str(e)}})
+                for e in il_events:
+                    if e["severity"] == "violation":
+                        f = e["fails"][0]
+                        violations.append({"cycle": e["cycle"], "kind": "interlock", "name": e["name"], "var": f["tag"], "expected": f["expected"], "actual": f["actual"]})
+                for s in sf_events:
+                    if s.get("error"):   # 规则里的变量不在轨迹里：这条规则永远触发不到，算违约报出来
+                        violations.append({"cycle": s["cycle"], "kind": "safety_rule", "name": s.get("name") or "安全规则",
+                                           "var": "", "expected": "规则可执行", "actual": s["error"]})
+                    else:
                         violations.append({"cycle": s["cycle"], "kind": "safety", "name": s["name"], "var": "/".join(s["actual"].keys()), "expected": "不允许出现", "actual": "、".join(f"{k}={v}" for k, v in s["actual"].items())})
-                except Exception:  # noqa: BLE001 - 点表坏了不能拖垮仿真
-                    pass
+                independent.update({"ran": True, "interlocks": len(spec.get("interlocks") or []), "safety": len(spec.get("safety") or [])})
 
             ok = not violations
             # 压缩 trace：只保留状态变化的周期 + 关键帧
             compact = _compress_trace(trace)
+            ind_line = (
+                f"独立判定：已执行（{independent['source']}，{independent['interlocks']} 条联锁 / {independent['safety']} 条安全规则）"
+                if independent["ran"]
+                else "独立判定：未执行（" + str(independent.get("note") or independent.get("error") or "没有点表") + "）"
+            )
 
             if ok:
-                msg = f"仿真通过：{cycles} 个扫描周期，无违约。\n关键轨迹：\n{_fmt_trace(compact)}"
+                msg = f"仿真通过：{cycles} 个扫描周期，无违约。\n{ind_line}\n关键轨迹：\n{_fmt_trace(compact)}"
             else:
                 msg = (
                     f"仿真失败：{len(violations)} 处违约。\n"
                     + "\n".join(
-                        f"- 周期 {v['cycle']} {('联锁「' + v['name'] + '」') if v.get('kind') == 'interlock' else ('安全规则「' + v['name'] + '」') if v.get('kind') == 'safety' else ''}变量 {v.get('var')} 期望 {v.get('expected')} 实际 {v.get('actual')}"
+                        f"- 周期 {v['cycle']} {('联锁「' + v['name'] + '」') if v.get('kind') == 'interlock' else ('安全规则「' + v['name'] + '」') if v.get('kind') in ('safety', 'safety_rule') else ''}变量 {v.get('var')} 期望 {v.get('expected')} 实际 {v.get('actual')}"
                         for v in violations[:10]
                     )
-                    + f"\n关键轨迹：\n{_fmt_trace(compact)}"
+                    + f"\n{ind_line}\n关键轨迹：\n{_fmt_trace(compact)}"
                 )
-            return ToolResult(ok, msg, {"trace": compact, "violations": violations, "pou": pou})
+            return ToolResult(ok, msg, {"trace": compact, "violations": violations, "pou": pou, "cycles": cycles, "independent": independent})
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -312,7 +402,7 @@ def build_toolbox(project_dir: Path, run_plc_module) -> ToolBox:
                 "type": "object",
                 "properties": {
                     "source": {"type": "string", "description": "完整的 ST 源码"},
-                    "cycles": {"type": "integer", "description": "扫描周期数，默认 20"},
+                    "cycles": {"type": "integer", "description": f"扫描周期数，1–{MAX_SIM_CYCLES}，默认 20"},
                     "inputs": {
                         "type": "object",
                         "description": '按周期注入输入，如 {"2": {"Start": 1}} 表示第 2 周期前把 Start 置 1',

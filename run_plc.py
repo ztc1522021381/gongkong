@@ -3,7 +3,7 @@
 No C compiler, no linker, no interpreter. Pure Python + llvmlite.
 
 Usage:
-    python run_plc.py src/basic.st --cycles 5
+    python run_plc.py samples/ok.st --cycles 5
 """
 from __future__ import annotations
 
@@ -24,6 +24,31 @@ import layout
 HERE = Path(__file__).resolve().parent
 PLC_EXE = HERE / "bin" / "plc.exe"
 
+# 子进程超时（秒）。plc.exe 正常 1–3 秒返回；给足余量，但绝不能无限等：
+# 超时会杀掉子进程并抛 PlcTimeout，由工具层转成「工具失败」回给模型/界面。
+CHECK_TIMEOUT = 60.0
+COMPILE_TIMEOUT = 60.0
+SIM_TIMEOUT = 180.0
+
+
+class PlcTimeout(RuntimeError):
+    """plc.exe 或仿真子进程超时（子进程已被杀掉）。"""
+
+
+def _run(cmd: list[str], timeout: float, what: str) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as e:
+        # subprocess.run 超时会 kill 子进程并回收，这里只需要把原因说清楚
+        raise PlcTimeout(f"{what} 超过 {timeout:.0f}s 未返回，已终止子进程") from e
+
 
 # ---------------------------------------------------------------- compile ---
 @dataclass
@@ -34,28 +59,20 @@ class Diagnostics:
     raw: str
 
 
-def check_st(src: Path, plc_exe: Path = PLC_EXE) -> Diagnostics:
+def check_st(src: Path, plc_exe: Path = PLC_EXE, timeout: float = CHECK_TIMEOUT) -> Diagnostics:
     """Run `plc --check`. Needs no linker and no LLVM toolchain."""
-    proc = subprocess.run(
-        [str(plc_exe), str(src), "--check", "--error-format=clang"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    proc = _run([str(plc_exe), str(src), "--check", "--error-format=clang"], timeout, f"plc.exe --check（{src.name}）")
     out = (proc.stdout or "") + (proc.stderr or "")
     errors = [ln for ln in out.splitlines() if "error" in ln.lower()]
     return Diagnostics(ok=proc.returncode == 0, syntax_errors=errors, messages=out.splitlines(), raw=out)
 
 
-def compile_to_ir(src: Path, out: Path, plc_exe: Path = PLC_EXE) -> Path:
+def compile_to_ir(src: Path, out: Path, plc_exe: Path = PLC_EXE, timeout: float = COMPILE_TIMEOUT) -> Path:
     """Emit a single-module LLVM IR file. No linker required."""
-    proc = subprocess.run(
+    proc = _run(
         [str(plc_exe), str(src), "--ir", "--single-module", "-O", "none", "--fno-ident", "-o", str(out)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        timeout,
+        f"plc.exe --ir（{src.name}）",
     )
     if proc.returncode != 0 or not out.exists():
         raise RuntimeError(f"IR generation failed:\n{proc.stdout}\n{proc.stderr}")
@@ -177,35 +194,38 @@ def lay_read(lay: layout.PouLayout, buf) -> dict:
 
 
 def simulate_in_subprocess(
-    st_path: Path, cycles: int, inputs: dict | None, plc_exe: Path | None = None
+    st_path: Path, cycles: int, inputs: dict | None, plc_exe: Path | None = None, timeout: float = SIM_TIMEOUT
 ) -> dict:
     """在独立子进程里跑仿真，把 trace 以 JSON 返回。
 
     为什么必须隔进程：MCJIT 的可执行内存一旦释放，同一进程内再 create_mcjit_compiler
     拿到的页可能与上一个 engine 重叠，表现为「嵌套 FB 读到垃圾值」。隔进程是唯一
     可靠的隔离方式，代价约 200~400ms。
+
+    编译和仿真都有超时：超时杀掉子进程并抛 PlcTimeout，不会让调用方无限等。
     """
     ir_path = st_path.with_suffix(".ll")
     compile_to_ir(st_path, ir_path, plc_exe or PLC_EXE)
 
     payload = {"ir": str(ir_path), "st": str(st_path), "cycles": cycles, "inputs": inputs or {}}
     tmp = Path(tempfile.mkdtemp(prefix="plc-job-"))
-    job = tmp / "job.json"
-    job.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-
-    proc = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), "--simulate-job", str(job)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"仿真子进程失败:\n{proc.stdout}\n{proc.stderr}")
     try:
-        return json.loads(proc.stdout)
-    except json.JSONDecodeError as e:
-        raise RuntimeError(f"仿真子进程返回非 JSON:\n{proc.stdout[:1000]}") from e
+        job = tmp / "job.json"
+        job.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+        proc = _run(
+            [sys.executable, str(Path(__file__).resolve()), "--simulate-job", str(job)],
+            timeout,
+            f"仿真子进程（{cycles} 周期）",
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"仿真子进程失败:\n{proc.stdout}\n{proc.stderr}")
+        try:
+            return json.loads(proc.stdout)
+        except json.JSONDecodeError as e:
+            raise RuntimeError(f"仿真子进程返回非 JSON:\n{proc.stdout[:1000]}") from e
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _simulate_job(job_path: str) -> int:

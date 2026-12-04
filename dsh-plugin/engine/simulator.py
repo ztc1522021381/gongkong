@@ -126,14 +126,18 @@ def _strip_private(state: dict) -> dict:
 
 def compile_to_ir(st_path: Path, ir_path: Path, plc_exe: Path | None = None) -> Path:
     exe = plc_exe or PLC_EXE
-    proc = subprocess.run(
-        [str(exe), str(st_path), "--ir", "--single-module", "-O", "none", "--fno-ident",
-         "-o", str(ir_path)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    try:
+        proc = subprocess.run(
+            [str(exe), str(st_path), "--ir", "--single-module", "-O", "none", "--fno-ident",
+             "-o", str(ir_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError("plc.exe --ir 超过 60s 未返回，已终止子进程") from e
     if proc.returncode != 0 or not ir_path.exists():
         raise RuntimeError(f"IR generation failed:\n{(proc.stdout or '') + (proc.stderr or '')}")
     return ir_path
@@ -141,6 +145,7 @@ def compile_to_ir(st_path: Path, ir_path: Path, plc_exe: Path | None = None) -> 
 
 def simulate(st_path: Path, cycles: int, inputs: dict) -> dict:
     """Run `cycles` scans of the first program and return the trace."""
+    cycles = max(1, min(int(cycles), 5000))   # 与主工程同一个上限，防止一句 cycles=10**9 跑死机器
     tmp = Path(tempfile.mkdtemp(prefix="plc-sim-"))
     ir_path = tmp / "unit.ll"
     compile_to_ir(st_path, ir_path)

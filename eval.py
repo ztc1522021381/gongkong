@@ -2,13 +2,17 @@
 
 判定（自动化、可复现）：
   PASS = 本次运行中至少一次 simulate_st 返回 ok，且在最后一次 simulate 之后
-         agent 没有再产生新的失败 simulate（即它收敛了）。
-  额外记录 turns、tool_calls、耗时。token 由上游决定：本地 proxy 走 dsh 时
-  上游不回 usage，所以 tokens 记为 0（不编数字）。
+         agent 没有再产生新的失败 simulate（即它收敛了），且没有报错。
+  额外记录 turns、tool_calls、耗时、最后一次仿真的独立判定状态。
+  token 由上游决定：本地 proxy 走 dsh 时上游不回 usage，所以 tokens 记为 0（不编数字）。
+
+独立判定：默认这些题没有点表，simulate_st 会明确回「独立判定未执行」；
+要让它生效，用 --project <id> 绑定一个真实项目的点表。
 
 用法：
-  .venv\\Scripts\\python.exe eval.py            # 跑全部
-  .venv\\Scripts\\python.exe eval.py start_stop # 只跑一题
+  .venv\\Scripts\\python.exe eval.py                 # 跑全部
+  .venv\\Scripts\\python.exe eval.py start_stop      # 只跑一题
+  .venv\\Scripts\\python.exe eval.py --project q1    # 绑定项目点表
 """
 from __future__ import annotations
 
@@ -23,8 +27,12 @@ sys.path.insert(0, str(HERE))
 
 import agent as agent_mod  # noqa: E402
 import llm  # noqa: E402
+import registry  # noqa: E402
 import run_plc  # noqa: E402
-from tools import build_toolbox  # noqa: E402
+from tools import ToolBox, build_toolbox  # noqa: E402
+
+AUDIT = HERE / "out" / "audit.jsonl"
+SCRATCH = HERE / "projects" / "scratch"
 
 TASKS = [
     {
@@ -51,6 +59,12 @@ TASKS = [
 ]
 
 
+def _toolbox(project: str | None) -> ToolBox:
+    if project:
+        return build_toolbox(registry.project_dir(project), run_plc)
+    return build_toolbox(SCRATCH, run_plc)
+
+
 class Collector:
     def __init__(self) -> None:
         self.sim_results: list[dict] = []
@@ -62,13 +76,17 @@ class Collector:
             self.tool_calls += 1
         elif ev.kind == "tool_result":
             if ev.data.get("name") == "simulate_st":
-                self.sim_results.append({"ok": bool(ev.data.get("ok")), "content": ev.data.get("content", "")})
+                self.sim_results.append({
+                    "ok": bool(ev.data.get("ok")),
+                    "content": ev.data.get("content", ""),
+                    "independent": (ev.data.get("data") or {}).get("independent") or {},
+                })
         elif ev.kind == "error":
             self.errors.append(ev.data.get("message", ""))
 
 
-async def run_one(task: dict, cfg: llm.LlmConfig) -> dict:
-    box = build_toolbox(HERE / "projects", run_plc)
+async def run_one(task: dict, cfg: llm.LlmConfig, project: str | None = None) -> dict:
+    box = _toolbox(project)
     col = Collector()
     ag = agent_mod.build_agent(llm.make_stream_fn(cfg), box, col.on_event, max_turns=20)
     t0 = time.perf_counter()
@@ -79,10 +97,15 @@ async def run_one(task: dict, cfg: llm.LlmConfig) -> dict:
     except Exception as exc:  # noqa: BLE001
         error = f"{type(exc).__name__}: {exc}"
     dt = time.perf_counter() - t0
+    try:
+        box.dump_audit(AUDIT)
+    except OSError:
+        pass
 
     sims = col.sim_results
     last_ok = bool(sims) and sims[-1]["ok"]
     passed = last_ok and not error
+    independent = sims[-1]["independent"] if sims else {}
     return {
         "id": task["id"],
         "pass": passed,
@@ -90,6 +113,8 @@ async def run_one(task: dict, cfg: llm.LlmConfig) -> dict:
         "tool_calls": col.tool_calls,
         "sim_runs": len(sims),
         "sim_ok": sum(1 for s in sims if s["ok"]),
+        "independent": independent,
+        "independent_ran": bool(independent.get("ran")),
         "seconds": round(dt, 1),
         "tokens": ag.usage_total.get("total_tokens", 0),
         "error": error,
@@ -98,17 +123,24 @@ async def run_one(task: dict, cfg: llm.LlmConfig) -> dict:
 
 
 async def main() -> int:
-    cfg = llm.LlmConfig.from_env(str(HERE / ".env"))
-    only = sys.argv[1] if len(sys.argv) > 1 else None
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    project = None
+    for i, a in enumerate(sys.argv[1:]):
+        if a == "--project" and i + 2 <= len(sys.argv):
+            project = sys.argv[i + 2]
+            args = [x for x in args if x != project]
+    cfg = llm.LlmConfig.load(str(HERE))
+    only = args[0] if args else None
     todo = [t for t in TASKS if only in (None, t["id"])]
     rows = []
     for task in todo:
         print(f"\n=== {task['id']} ===", flush=True)
-        row = await run_one(task, cfg)
+        row = await run_one(task, cfg, project)
         rows.append(row)
         print(
             f"  {'PASS' if row['pass'] else 'FAIL'}  turns={row['turns']} tools={row['tool_calls']} "
-            f"sim={row['sim_ok']}/{row['sim_runs']} {row['seconds']}s",
+            f"sim={row['sim_ok']}/{row['sim_runs']} {row['seconds']}s "
+            f"独立判定={'已执行' if row['independent_ran'] else '未执行'}",
             flush=True,
         )
         if row["error"]:
@@ -118,10 +150,12 @@ async def main() -> int:
     ok = sum(1 for r in rows if r["pass"])
     avg_turns = round(sum(r["turns"] for r in rows) / n, 1) if n else 0
     avg_sec = round(sum(r["seconds"] for r in rows) / n, 1) if n else 0
+    ind = sum(1 for r in rows if r["independent_ran"])
     print(f"\n=== 汇总：通过 {ok}/{n}  ({(ok / n * 100) if n else 0:.0f}%)  平均轮次 {avg_turns}  平均 {avg_sec}s ===")
+    print(f"独立判定已执行 {ind}/{n} 次" + ("" if ind == n else "（没有点表的题不算独立验证通过）"))
     out = HERE / "out" / "eval.json"
     out.parent.mkdir(exist_ok=True)
-    out.write_text(json.dumps({"rows": rows, "pass_rate": f"{ok}/{n}"}, ensure_ascii=False, indent=1), encoding="utf-8")
+    out.write_text(json.dumps({"rows": rows, "pass_rate": f"{ok}/{n}", "independent_ran": f"{ind}/{n}"}, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"明细: {out}")
     return 0 if ok == n else 1
 

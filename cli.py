@@ -3,8 +3,9 @@
 用法:
   python cli.py                         # 交互模式
   python cli.py "红灯3秒后亮"            # 单次任务
-  python cli.py --selftest              # 不联网自检整条链路
+  python cli.py --selftest              # 不联网自检整条链路（任何一项失败返回非零）
   python cli.py --demo                  # 内置演示：跑一个完整闭环
+  python cli.py --project q1 "..."      # 绑定到某个项目的点表：独立联锁/安全判定会生效
 """
 from __future__ import annotations
 
@@ -20,9 +21,12 @@ sys.path.insert(0, str(HERE))
 
 import agent as agent_mod
 import llm as llm_mod
+import registry
 import run_plc
-import samples
-from tools import build_toolbox
+from tools import ToolBox, build_toolbox
+
+AUDIT = HERE / "out" / "audit.jsonl"
+SCRATCH = HERE / "projects" / "scratch"   # 没有 main.st，不会出现在项目列表里
 
 
 # ------------------------------------------------------------------ render ---
@@ -81,97 +85,65 @@ def _short(v) -> str:
     return s if len(s) <= 40 else s[:37] + "..."
 
 
+def _toolbox(project: str | None) -> ToolBox:
+    """绑工作区。
+
+    --project <id>：锁到该项目的点表，simulate_st 会额外跑独立联锁/安全判定。
+    不给：用一个没有点表的临时项目目录，独立判定会明确回「未执行」，不会假装通过。
+    """
+    if project:
+        return build_toolbox(registry.project_dir(project), run_plc)
+    return build_toolbox(SCRATCH, run_plc)
+
+
+def _dump_audit(box: ToolBox) -> None:
+    try:
+        n = box.dump_audit(AUDIT)
+        if n:
+            print(f"{Console.DIM}审计 {n} 条 -> {AUDIT}{Console.RESET}")
+    except OSError as e:
+        print(f"{Console.YELLOW}审计写盘失败：{e}{Console.RESET}")
+
+
 # ------------------------------------------------------------------- modes ---
 def selftest() -> int:
-    """不联网，验证 plc.exe + IR + JIT + 工具层全通。"""
+    """不联网，验证 plc.exe + IR + JIT + 工具层全通。任何一项失败都返回非零。"""
     C = Console
     print(f"{C.BOLD}=== 工业智能体初级 自检（不联网）==={C.RESET}\n")
 
-    print("[1] 编译器: ", end="")
-    plc = HERE / "bin" / "plc.exe"
-    if not plc.exists():
-        print(f"{C.RED}缺失{C.RESET} -> {plc}")
-        print("    下载: https://github.com/PLC-lang/rusty/releases/download/v1.0.8/plc.exe")
+    import selftest as selftest_mod
+
+    results = selftest_mod.run_checks()
+    for i, r in enumerate(results, 1):
+        mark = f"{C.GREEN}PASS{C.RESET}" if r["ok"] else f"{C.RED}FAIL{C.RESET}"
+        detail = (r.get("detail") or "").replace("\n", " ")[:160]
+        print(f"[{i}] {r['name']}: {mark}" + (f"  {C.DIM}{detail}{C.RESET}" if detail else ""))
+
+    bad = selftest_mod.failed(results)
+    if bad:
+        print(f"\n{C.BOLD}{C.RED}自检未通过：{len(bad)} 项失败（{', '.join(r['name'] for r in bad)}）{C.RESET}")
         return 1
-    import subprocess
-    v = subprocess.run([str(plc), "--version"], capture_output=True, text=True, encoding="utf-8")
-    print(f"{C.GREEN}{(v.stdout or v.stderr).strip()}{C.RESET}")
-
-    print("[2] llvmlite: ", end="")
-    try:
-        import llvmlite
-        print(f"{C.GREEN}{llvmlite.__version__}{C.RESET}")
-    except ImportError:
-        print(f"{C.RED}未安装{C.RESET} -> uv pip install llvmlite")
-        return 1
-
-    print("[3] 工具集: ", end="")
-    box = build_toolbox(HERE / "projects", run_plc)
-    names = list(box.tools)
-    print(f"{C.GREEN}{len(names)}{C.RESET} 个 -> {', '.join(names)}")
-
-    print("[4] validate_st (正确代码): ", end="")
-    r = box.call("validate_st", {"source": samples.load("ok.st")})
-    print(f"{C.GREEN}PASS{C.RESET}" if r.ok else f"{C.RED}FAIL: {r.content[:200]}{C.RESET}")
-
-    print("[5] validate_st (错误代码，应失败): ", end="")
-    r = box.call("validate_st", {"source": samples.load("bad.st")})
-    if not r.ok and r.data.get("errors"):
-        first = r.data["errors"][0]
-        print(f"{C.GREEN}正确捕获 {first.get('code')} @ 行{first.get('line')}{C.RESET}")
-    else:
-        print(f"{C.RED}未捕获错误{C.RESET}")
-
-    print("[6] simulate_st (布尔联锁): ", end="")
-    r = box.call(
-        "simulate_st",
-        {
-            "source": samples.load("ok.st"),
-            "cycles": 6,
-            "inputs": {"2": {"Start": 1}, "5": {"Stop": 1}},
-            "expect": {"1": {"Motor": 0}, "3": {"Motor": 1}, "6": {"Motor": 0}},
-        },
-    )
-    print(f"{C.GREEN}PASS{C.RESET}" if r.ok else f"{C.RED}FAIL{C.RESET}")
-    if not r.ok:
-        print(r.content)
-
-    print("[7] simulate_st (定时器时序): ", end="")
-    r = box.call("simulate_st", {"source": samples.load("timer.st"), "cycles": 8, "inputs": {"2": {"Start": 1}}})
-    trace = r.data.get("trace", [])
-    et = [t["state"].get("T1", {}).get("ET") for t in trace if isinstance(t["state"].get("T1"), dict)]
-    q = [t["state"].get("Alarm") for t in trace]
-    print(f"{C.GREEN}ET: {' -> '.join(str(x) for x in et[:6])}{C.RESET}")
-    if any(q):
-        print(f"    Alarm 序列: {q}")
-
-    print("[8] 治理层 (路径越界应被拦): ", end="")
-    r = box.call("save_file", {"name": "../../evil.st", "source": "x"})
-    written = Path(r.data.get("path", "")) if r.ok else None
-    inside = written is not None and written.resolve().parent == Path(box.project_dir).resolve()
-    print(f"{C.GREEN}已拦截（越界名被夹到项目内 {written.name}）{C.RESET}" if inside
-          else f"{C.RED}未拦截（越界名真的写到了项目外）{C.RESET}")
-
-    print(f"\n{C.BOLD}{C.GREEN}自检完成。{C.RESET}")
+    print(f"\n{C.BOLD}{C.GREEN}自检完成：{len(results)} 项全部通过。{C.RESET}")
     print("下一步: 复制 .env.example 为 .env 填入 DEEPSEEK_API_KEY，然后 python cli.py")
     return 0
 
 
-async def run_task(task: str, verbose: bool, max_turns: int) -> int:
+async def run_task(task: str, verbose: bool, max_turns: int, project: str | None = None) -> int:
     C = Console
     console = Console(verbose)
     print(f"{C.BOLD}工业智能体初级{C.RESET}  {C.DIM}{HERE}{C.RESET}\n")
 
     try:
-        cfg = llm_mod.LlmConfig.from_env(str(HERE / ".env"))
+        cfg = llm_mod.LlmConfig.load(str(HERE))
     except RuntimeError as e:
         print(f"{C.RED}{e}{C.RESET}")
         print(f"\n可先用 {C.CYAN}python cli.py --selftest{C.RESET} 验证本地链路。")
         return 1
 
-    print(f"{C.DIM}model={cfg.model}  base={cfg.base_url}{C.RESET}\n")
+    print(f"{C.DIM}model={cfg.model}  base={cfg.base_url}{C.RESET}")
+    print(f"{C.DIM}工作区={project or 'projects/scratch（未绑定点表，独立判定不生效）'}{C.RESET}\n")
 
-    box = build_toolbox(HERE / "projects", run_plc)
+    box = _toolbox(project)
     ag = agent_mod.build_agent(llm_mod.make_stream_fn(cfg), box, console.on_event, max_turns)
 
     t0 = time.perf_counter()
@@ -186,22 +158,23 @@ async def run_task(task: str, verbose: bool, max_turns: int) -> int:
     blocked = [a for a in box.audit if not a["ok"] and "拒绝" in a.get("note", "")]
     if blocked:
         print(f"{C.YELLOW}治理层拦截 {len(blocked)} 次{C.RESET}")
+    _dump_audit(box)
     return 0 if text else 1
 
 
-async def interactive(verbose: bool, max_turns: int) -> int:
+async def interactive(verbose: bool, max_turns: int, project: str | None = None) -> int:
     C = Console
     console = Console(verbose)
     print(f"{C.BOLD}工业智能体初级 / 交互模式{C.RESET}")
     print(f"{C.DIM}输入需求回车执行。/quit 退出，/audit 看审计日志{C.RESET}\n")
 
     try:
-        cfg = llm_mod.LlmConfig.from_env(str(HERE / ".env"))
+        cfg = llm_mod.LlmConfig.load(str(HERE))
     except RuntimeError as e:
         print(f"{C.RED}{e}{C.RESET}")
         return 1
 
-    box = build_toolbox(HERE / "projects", run_plc)
+    box = _toolbox(project)
     ag = agent_mod.build_agent(llm_mod.make_stream_fn(cfg), box, console.on_event, max_turns)
 
     while True:
@@ -228,6 +201,7 @@ async def interactive(verbose: bool, max_turns: int) -> int:
         except Exception as e:  # noqa: BLE001
             print(f"{C.RED}{type(e).__name__}: {e}{C.RESET}")
 
+    _dump_audit(box)
     print(f"{C.DIM}再见{C.RESET}")
     return 0
 
@@ -238,6 +212,7 @@ def main() -> int:
     ap.add_argument("task", nargs="?", help="一次性任务描述")
     ap.add_argument("--selftest", action="store_true", help="离线自检")
     ap.add_argument("--demo", action="store_true", help="跑内置演示任务")
+    ap.add_argument("--project", help="绑定到 projects/<id> 的点表（独立联锁/安全判定生效）")
     ap.add_argument("-v", "--verbose", action="store_true", help="显示详情")
     ap.add_argument("--max-turns", type=int, default=30)
     args = ap.parse_args()
@@ -248,6 +223,13 @@ def main() -> int:
     if args.selftest:
         return selftest()
 
+    if args.project:
+        try:
+            registry.project_dir(args.project)
+        except ValueError as e:
+            print(f"项目名不合法：{e}")
+            return 2
+
     if args.demo:
         task = (
             "用 ST 写一个三层皮带输送机的启动联锁："
@@ -256,12 +238,12 @@ def main() -> int:
             "任何时刻按下 Stop，三条皮带立即全部停止。"
             "请自己用 ST 实现定时器，写完必须用仿真验证时序正确。"
         )
-        return asyncio.run(run_task(task, args.verbose, args.max_turns))
+        return asyncio.run(run_task(task, args.verbose, args.max_turns, args.project))
 
     if args.task:
-        return asyncio.run(run_task(args.task, args.verbose, args.max_turns))
+        return asyncio.run(run_task(args.task, args.verbose, args.max_turns, args.project))
 
-    return asyncio.run(interactive(args.verbose, args.max_turns))
+    return asyncio.run(interactive(args.verbose, args.max_turns, args.project))
 
 
 if __name__ == "__main__":

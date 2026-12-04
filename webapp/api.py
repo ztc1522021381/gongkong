@@ -1,0 +1,450 @@
+"""控制台的 JSON 接口。每个函数返回要序列化成 JSON 的 dict。
+
+约定：
+- 项目 id 一律过 registry.project_dir() 白名单，非法名抛 ValueError（server 转 400）。
+- 找不到项目抛 FileNotFoundError（404），越权抛 PermissionError（403），
+  参数不对抛 ValueError（400），其它异常 500。映射在 server.py 里统一做。
+"""
+from __future__ import annotations
+
+import sys
+import threading
+import time
+from pathlib import Path
+
+import llm
+import points
+import registry
+import replay
+import specgen
+import threshold_search as tune_mod
+import trend as signal_mod
+
+from .history import compute_stats, read_history
+from .state import JOBS, JOBS_LOCK, LAST_CODE, VIEW_BASE
+
+ROOT = Path(__file__).resolve().parent.parent
+LLM_JSON = ROOT / "config" / "llm.json"
+
+# 大模型接口预设：界面「⚙ 模型」里一键填 base_url / model
+LLM_PRESETS = [
+    {"name": "DSH 代理（默认）", "base_url": "http://127.0.0.1:18080", "model": "deepseek-chat", "key": "local"},
+    {"name": "DeepSeek 官方", "base_url": "https://api.deepseek.com", "model": "deepseek-chat", "key": ""},
+    {"name": "通义千问", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-plus", "key": ""},
+    {"name": "智谱 GLM", "base_url": "https://open.bigmodel.cn/api/paas/v4", "model": "glm-4-flash", "key": ""},
+    {"name": "Kimi", "base_url": "https://api.moonshot.cn/v1", "model": "moonshot-v1-8k", "key": ""},
+    {"name": "OpenAI", "base_url": "https://api.openai.com/v1", "model": "gpt-4o-mini", "key": ""},
+    {"name": "本地 Ollama", "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5:7b", "key": "ollama"},
+]
+
+
+def _pid(value) -> str:
+    """取并校验项目 id。"""
+    pid = (value or "").strip() if isinstance(value, str) else ""
+    if not pid:
+        raise ValueError("缺少项目 id")
+    registry.project_dir(pid)  # 非法名在这里就拦掉
+    return pid
+
+
+def _llm_public() -> dict:
+    try:
+        cur = llm.LlmConfig.load(str(ROOT)).public()
+    except Exception as e:  # noqa: BLE001 - 没配 key 也要能开界面
+        cur = {"has_key": False, "error": str(e)[:120]}
+    return {"current": cur, "presets": LLM_PRESETS, "source": "llm.json" if LLM_JSON.exists() else ".env"}
+
+
+# ------------------------------------------------------------------ GET ----
+# GET 处理器统一收 params（query 解析结果）；用不到的也要收，免得路由层多传参数报错。
+def projects(params: dict | None = None) -> dict:
+    return {"projects": registry.list_projects()}
+
+
+def llm_config(params: dict | None = None) -> dict:
+    return _llm_public()
+
+
+def history(params: dict | None = None) -> dict:
+    return {"rows": read_history(40)}
+
+
+def stats(params: dict | None = None) -> dict:
+    return compute_stats(read_history(200))
+
+
+def project_points(params: dict) -> dict:
+    task = _pid(params.get("task") or "q1")
+    spec = registry.load_spec(task)
+    src = LAST_CODE.get(task) or registry.load_source(task)
+    demo = replay.DEMO.get(task) or spec.get("demo") or {"cycles": 200, "injections": {}}
+    return {
+        **spec,
+        "consistency": points.check_consistency(spec, src),
+        "code_source": "agent" if LAST_CODE.get(task) else "project",
+        "demo": demo,
+        "fault_rows": replay.read_faults(task, 50),
+        "has_spec_bak": (registry.project_dir(task) / "spec.json.bak").exists(),
+        "has_tests": bool(spec.get("tests")),
+        "test_results": registry.load_test_results(task),
+        "spec_hash": registry.spec_hash(spec),
+    }
+
+
+def code(params: dict) -> dict:
+    task = _pid(params.get("task") or "q1")
+    cand = None if task in VIEW_BASE else (LAST_CODE.get(task) or registry.agent_source(task))
+    base = registry.load_source(task)
+    return {
+        "task": task,
+        "source": cand or base,
+        "code_source": "agent" if cand else "project",
+        "base": base if cand else None,
+        "has_backup": (registry.project_dir(task) / "main.st.bak").exists(),
+        "builtin": bool(registry.load_spec(task).get("builtin")),
+    }
+
+
+def faults(params: dict) -> dict:
+    task = params.get("task") or None
+    try:
+        limit = int(params.get("limit", "200"))
+    except (TypeError, ValueError):
+        limit = 200
+    return {"rows": replay.read_faults(task, limit)}
+
+
+def spec_draft(params: dict) -> dict:
+    pid = _pid(params.get("id"))
+    cur = registry.load_spec(pid)
+    draft = registry.load_draft(pid)
+    return {
+        "id": pid,
+        "task_text": registry.load_task_text(pid),
+        "draft": draft,
+        "diff": specgen.diff_sections(cur, draft) if draft else None,
+        "has_spec_bak": (registry.project_dir(pid) / "spec.json.bak").exists(),
+    }
+
+
+def spec_draft_status(params: dict) -> dict:
+    pid = params.get("id") or ""
+    with JOBS_LOCK:
+        job = dict(JOBS.get(pid) or {})
+    running = bool(job) and not job.get("done") and not job.get("cancelled")
+    return {
+        "running": running,
+        "cancelled": bool(job.get("cancelled")) and not job.get("done"),
+        "elapsed": round(time.time() - job["t0"], 1) if job else 0,
+        "done": bool(job.get("done")),
+        "error": job.get("error"),
+        "draft": job.get("draft"),
+        "diff": job.get("diff"),
+    }
+
+
+def signal_datasets(params: dict | None = None) -> dict:
+    return {
+        "datasets": [{"kind": k, **v} for k, v in signal_mod.DATASETS.items()],
+        "points": signal_mod.POINTS,
+        "sample_s": signal_mod.SAMPLE_S,
+        "frames": {k: signal_mod.load_dataset(k) for k in signal_mod.DATASETS},
+        "harness": {k: v for k, v in signal_mod.current_harness().items() if k != "templates"},
+        "kept_rounds": tune_mod.public_state()["kept_rounds"],
+        "inject": signal_mod.INJECT_ENABLED,
+    }
+
+
+def signal_scan(params: dict | None = None) -> dict:
+    return {"rows": signal_mod.scan_params(), "confirm_rows": signal_mod.scan_confirm()}
+
+
+def rsi_state(params: dict | None = None) -> dict:
+    return tune_mod.public_state()
+
+
+# ----------------------------------------------------------------- POST ----
+def replay_run(body: dict) -> dict:
+    """手操台 / 回放：{task, cycles, injections, code?} → trace + 汇总，并落故障台账。"""
+    task = _pid(body.get("task") or "q1")
+    registry.load_spec(task)
+    try:
+        cycles = int(body.get("cycles") or 600)
+    except (TypeError, ValueError):
+        cycles = 600
+    cycles = max(1, min(cycles, 5000))
+    src = body.get("code") or LAST_CODE.get(task) or registry.load_source(task)
+    try:
+        r = replay.run(task, src, cycles, body.get("injections") or {})
+    except Exception as e:  # noqa: BLE001 - 编译错误/注入错误都回给前端显示
+        return {"error": str(e)[:2000]}
+    try:
+        r["logged"] = replay.log_faults(replay.rows_from_summary(task, r["summary"]))
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"[web] 写故障台账失败：{type(e).__name__}: {e}\n")
+        r["logged"] = 0
+    return r
+
+
+def signal_analyze(body: dict) -> dict:
+    kind = str(body.get("dataset") or "failure")
+    if kind not in signal_mod.DATASETS:
+        raise ValueError(f"unknown dataset {kind}")
+    try:
+        cursor = int(body.get("cursor", 0))
+    except (TypeError, ValueError):
+        cursor = 0
+    res = signal_mod.analyze(kind, cursor)
+    res.pop("frames", None)          # 整段原始帧走 /api/signal/datasets 一次性拉，这里只回特征
+    return res
+
+
+def signal_inject(body: dict) -> dict:
+    signal_mod.INJECT_ENABLED = bool(body.get("on"))
+    return {"inject": signal_mod.INJECT_ENABLED}
+
+
+def rsi_start(body: dict) -> dict:
+    try:
+        rounds = max(1, min(10, int(body.get("rounds", 6))))
+    except (TypeError, ValueError):
+        rounds = 6
+    return tune_mod.start(rounds, str(body.get("from", "naive")))
+
+
+def rsi_reset(body: dict | None = None) -> dict:
+    return tune_mod.reset()
+
+
+def faults_clear(body: dict) -> dict:
+    return {"removed": replay.clear_faults(body.get("task") or None)}
+
+
+def code_reset(body: dict) -> dict:
+    task = body.get("task") or ""
+    LAST_CODE.pop(task, None)
+    if body.get("view") == "base":
+        VIEW_BASE.add(task)  # 只看不删候选版
+    return {"ok": True}
+
+
+def llm_config_save(body: dict) -> dict:
+    """保存模型配置。改了接口地址就必须给新 key —— 规则在 LlmConfig.save 里。"""
+    llm.LlmConfig.save(str(ROOT), body)
+    return {"ok": True, **_llm_public()}
+
+
+def llm_config_reset(body: dict | None = None) -> dict:
+    LLM_JSON.unlink(missing_ok=True)
+    return {"ok": True, **_llm_public()}
+
+
+def llm_test(body: dict | None = None) -> dict:
+    try:
+        return llm.test_connection(llm.LlmConfig.load(str(ROOT)))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:160]}
+
+
+def task_save(body: dict) -> dict:
+    pid = _pid(body.get("id"))
+    registry.load_source(pid)
+    text = (body.get("text") or "").strip()
+    if not text:
+        raise ValueError("题面为空")
+    registry.save_task_text(pid, text)
+    return {"ok": True, "id": pid}
+
+
+def spec_draft_start(body: dict) -> dict:
+    """题面 → LLM 结构化草案：后台线程跑，前端轮询 /api/spec/draft/status，可取消。"""
+    pid = _pid(body.get("id"))
+    src = registry.load_source(pid)
+    cur = registry.load_spec(pid)
+    text = (body.get("text") or "").strip() or registry.load_task_text(pid)
+    if not text:
+        raise ValueError("没有题面：请在弹窗里粘贴题面文字")
+    if (body.get("text") or "").strip():
+        registry.save_task_text(pid, body["text"])
+    with JOBS_LOCK:
+        old = JOBS.get(pid)
+        if old and not old.get("done"):
+            return {"error": "这个项目正在生成，等它完成或先取消", "conflict": True}
+        job = {"pid": pid, "t0": time.time(), "done": False, "cancelled": False, "draft": None, "error": None}
+        JOBS[pid] = job
+
+    def _work(job=job, pid=pid, text=text, src=src, cur=cur):
+        try:
+            draft = specgen.draft_from_task(text, src, cur)
+            if job["cancelled"]:
+                return
+            registry.save_draft(pid, draft)
+            job["draft"] = draft
+            job["diff"] = specgen.diff_sections(cur, draft)
+        except Exception as e:  # noqa: BLE001 - 模型/JSON 错误原样回给界面
+            job["error"] = f"{type(e).__name__}: {str(e)[:300]}"
+        finally:
+            job["done"] = True
+
+    threading.Thread(target=_work, daemon=True).start()
+    return {"ok": True}
+
+
+def spec_draft_cancel(body: dict) -> dict:
+    pid = body.get("id") or ""
+    with JOBS_LOCK:
+        job = JOBS.get(pid)
+        if job and not job.get("done"):
+            job["cancelled"] = True
+    return {"ok": True}
+
+
+def spec_draft_clear(body: dict) -> dict:
+    registry.clear_draft(_pid(body.get("id")))
+    return {"ok": True}
+
+
+def tests_run(body: dict) -> dict:
+    """试跑用例（草案里的或 spec 里的）+ 变异自检；不写 spec，只留 tests.last.json。"""
+    pid = _pid(body.get("id"))
+    cand = registry.agent_source(pid)
+    src = cand or registry.load_source(pid)
+    spec = registry.load_spec(pid)
+    tests = body.get("tests") or spec.get("tests") or []
+    res = specgen.run_tests(src, tests, spec)
+    cov = specgen.coverage(res, spec)
+    rec = registry.save_test_results(pid, res, cov, "agent" if cand else "project", spec)
+    return {"ok": True, "results": res, "coverage": cov, "at": rec["at"]}
+
+
+def tests_clear(body: dict) -> dict:
+    (registry.project_dir(_pid(body.get("id"))) / "tests.last.json").unlink(missing_ok=True)
+    return {"ok": True}
+
+
+def spec_restore(body: dict) -> dict:
+    pid = _pid(body.get("id"))
+    saved = registry.restore_spec(pid)
+    return {"ok": True, "spec": saved, "id": pid}
+
+
+def spec_apply(body: dict) -> dict:
+    """逐项确认后：把勾选的行合并进 spec.json（save_spec 内部先留 spec.json.bak）。"""
+    pid = _pid(body.get("id"))
+    draft = registry.load_draft(pid)
+    if not draft:
+        raise FileNotFoundError("没有草案")
+    cur = registry.load_spec(pid)
+    new = specgen.apply_sections(cur, draft, body.get("accept") or {})
+    # 点表变了要重新和 ST 核对一遍，缺的报出来
+    chk = points.check_consistency(new, registry.load_source(pid))
+    saved = registry.save_spec(pid, new)
+    saved["consistency"] = chk
+    return {"ok": True, "spec": saved, "id": pid}
+
+
+def spec_save(body: dict) -> dict:
+    """把界面里改过的点表/步序/联锁写回 projects/<id>/spec.json（= 用户确认）。"""
+    pid = _pid(body.get("id"))
+    spec = body.get("spec") or {}
+    if not spec:
+        raise ValueError("id and spec required")
+    # 安全规则的写法/变量在保存前就校验，别等回放时才发现永远触发不到
+    bad = []
+    stvars = points.parse_st_vars(registry.load_source(pid))
+    for r in spec.get("safety") or []:
+        p = points.parse_safety(r.get("rule", ""))
+        if not p:
+            bad.append(f"「{r.get('name')}」写法不对")
+        elif [v for v, _ in p[0] if v not in stvars]:
+            bad.append(f"「{r.get('name')}」变量不在 ST 里")
+    if bad:
+        raise ValueError("安全规则有问题：" + "；".join(bad))
+    registry.save_spec(pid, spec)
+    saved = registry.load_spec(pid)  # 回给界面的就是文件里的那份
+    return {"ok": True, "id": pid, "inferred": bool(saved.get("inferred")), "spec": saved}
+
+
+def import_st(body: dict) -> dict:
+    """拖拽导入：{name?, filename?, content}"""
+    content = body.get("content") or ""
+    check = registry.validate_st(content)
+    if not check["ok"]:
+        return {"error": "；".join(check["issues"]), "issues": check["issues"]}
+    info = registry.create_project(body.get("name"), body.get("filename"), content)
+    return {"ok": True, **info, "projects": registry.list_projects()}
+
+
+def code_save(body: dict) -> dict:
+    """人在代码页手改后写回 main.st；例题不允许覆盖（例题的修改走 agent.st 候选版）。"""
+    pid = _pid(body.get("id") or body.get("task"))
+    source = body.get("source") or ""
+    spec = registry.load_spec(pid)
+    base = registry.load_source(pid)
+    if spec.get("builtin"):
+        raise PermissionError("例题不允许直接覆盖；可让 agent 生成候选版再接受")
+    if source.strip() and source.strip() != base.strip():
+        registry.save_source(pid, source)  # 内部留 main.st.bak
+    LAST_CODE.pop(pid, None)
+    return {"ok": True, "id": pid}
+
+
+def code_action(act: str, body: dict) -> dict:
+    pid = _pid(body.get("id") or body.get("task"))
+    fn = {"accept": registry.accept_agent_code, "rollback": registry.rollback_agent_code, "restore": registry.restore_backup}[act]
+    r = fn(pid)
+    LAST_CODE.pop(pid, None)
+    VIEW_BASE.discard(pid)
+    return r
+
+
+def project_delete(body: dict) -> dict:
+    pid = _pid(body.get("id"))
+    ok = registry.delete_project(pid)   # 例题 / 坏 spec 抛 PermissionError（403）
+    if ok:
+        replay.clear_faults(pid)  # 项目没了，台账里它的记录也一起清，别留旧账
+    return {"ok": ok, "projects": registry.list_projects()}
+
+
+# 路由表：路径 → 函数。GET 的函数收 params（query），POST 的收 body（JSON）。
+GET_ROUTES = {
+    "/api/projects": projects,
+    "/api/llm/config": llm_config,
+    "/api/history": history,
+    "/api/stats": stats,
+    "/api/points": project_points,
+    "/api/code": code,
+    "/api/faults": faults,
+    "/api/spec/draft": spec_draft,
+    "/api/spec/draft/status": spec_draft_status,
+    "/api/signal/datasets": signal_datasets,
+    "/api/signal/scan": signal_scan,
+    "/api/tune/state": rsi_state,
+}
+
+POST_ROUTES = {
+    "/api/replay": replay_run,
+    "/api/signal/analyze": signal_analyze,
+    "/api/signal/inject": signal_inject,
+    "/api/tune/start": rsi_start,
+    "/api/tune/reset": rsi_reset,
+    "/api/faults/clear": faults_clear,
+    "/api/code/reset": code_reset,
+    "/api/llm/config": llm_config_save,
+    "/api/llm/config/reset": llm_config_reset,
+    "/api/llm/test": llm_test,
+    "/api/task/save": task_save,
+    "/api/spec/draft/start": spec_draft_start,
+    "/api/spec/draft/cancel": spec_draft_cancel,
+    "/api/spec/draft/clear": spec_draft_clear,
+    "/api/tests/run": tests_run,
+    "/api/tests/clear": tests_clear,
+    "/api/spec/restore": spec_restore,
+    "/api/spec/apply": spec_apply,
+    "/api/spec/save": spec_save,
+    "/api/import": import_st,
+    "/api/code/save": code_save,
+    "/api/project/delete": project_delete,
+}
+for _act in ("accept", "rollback", "restore"):
+    POST_ROUTES["/api/code/" + _act] = (lambda act: (lambda body: code_action(act, body)))(_act)

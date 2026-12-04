@@ -12,7 +12,7 @@
    ============================================================ */
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const COLS = ["#58a6ff","#3fb950","#d2a8ff","#ffa657","#79c0ff","#7ee787","#ff7b72","#ffd33d","#56d4dd","#f778ba"];
+const COLS = ["#7c6cff","#3ecf8e","#f5a524","#ff5c6c","#a394ff","#5fd4e0","#f78ac0","#ffd76a","#ffb26b","#c4a8ff"];
 window.addEventListener("error", (e) => { const el = $("speak"); if (el) { el.textContent = "脚本错误：" + e.message + " @" + (e.filename || "").split("/").pop() + ":" + e.lineno; el.className = "err"; } });
 window.addEventListener("unhandledrejection", (e) => { const el = $("speak"); if (el) { el.textContent = "异步错误：" + (e.reason && e.reason.message || e.reason); el.className = "err"; } });
 
@@ -29,11 +29,35 @@ const curState = () => (S.cur > 0 && S.trace[S.cur - 1]) ? S.trace[S.cur - 1].st
 const curStepLabel = () => { if (!S.spec || S.cur === 0) return "—"; const st = curState(); return stepName(st[S.spec.state_var], isFaultState(st)); };  // 顶栏/页脚同一口径
 const isNum = (v) => typeof v === "number";
 const bit = (v) => (isNum(v) ? (v >= 0.5 ? 1 : 0) : (v ? 1 : 0));
-function speak(msg, err) { const el = $("speak"); el.textContent = msg; el.className = err ? "err" : ""; }
-async function getJSON(url) { const r = await fetch(url, {cache: "no-store"}); return r.json(); }
+function speak(msg, err) {
+  const el = $("speak"); el.textContent = msg; el.className = err ? "err" : "";
+  el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");   // 每条消息都淡入一次，看得见反馈
+}
+/* 按钮忙碌态：禁用 + 转圈，结束后恢复原文字 */
+function busy(btn, on, label) {
+  if (!btn) return;
+  if (on) { btn.dataset.label = btn.textContent; btn.disabled = true; btn.innerHTML = '<span class="spin"></span>' + (label || "处理中"); }
+  else { btn.disabled = false; if (btn.dataset.label) btn.textContent = btn.dataset.label; }
+}
+/* 写接口要带启动时生成的令牌（后端注入在 index.html 的 meta 里）；别的网页读不到它 */
+const CSRF = (document.querySelector('meta[name="csrf-token"]') || {}).content || "";
+async function getJSON(url) {
+  const r = await fetch(url, {cache: "no-store"});
+  const txt = await r.text();
+  try {
+    const d = txt ? JSON.parse(txt) : {};
+    if (!r.ok && !d.error) d.error = "HTTP " + r.status + " " + r.statusText;
+    return d;
+  } catch (e) { throw new Error("HTTP " + r.status + "：" + (txt || r.statusText).slice(0, 120)); }
+}
 async function postJSON(url, body) {
-  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-  return r.json();
+  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json", "X-CSRF-Token": CSRF}, body: JSON.stringify(body)});
+  const txt = await r.text();
+  try {
+    const d = txt ? JSON.parse(txt) : {};
+    if (!r.ok && !d.error) d.error = "HTTP " + r.status + " " + r.statusText;
+    return d;
+  } catch (e) { return {error: "HTTP " + r.status + "：" + (txt || r.statusText).slice(0, 120)}; }
 }
 
 function stepName(n, fault) {
@@ -61,21 +85,28 @@ async function loadProjects(keep) {
   $("projList").innerHTML = S.projects.map(p => `
     <button class="proj${p.id === cur ? " on" : ""}" data-p="${esc(p.id)}" title="${esc(p.id)} · ${esc((p.files || []).join(" / "))}">
       <span class="nm">${esc(p.title)}</span>
-      ${p.builtin ? '<span class="mk ex">例题</span>' : ""}
+      ${p.builtin ? '<span class="mk ex" title="例题不可删除">例题</span>' : ""}
       ${p.inferred ? '<span class="mk inf">待确认</span>' : ""}
-      ${p.builtin ? "" : '<span class="del" data-del="${esc(p.id)}" title="删除项目">×</span>'}
+      ${p.builtin ? "" : `<span class="del" data-del="${esc(p.id)}" title="删除项目" role="button" tabindex="0" aria-label="删除项目 ${esc(p.title)}">×</span>`}
     </button>`).join("") || '<div class="empty" style="padding:6px 10px">还没有项目，拖一个 .st 进来</div>';
   document.querySelectorAll("#projList .proj").forEach(b => { b.onclick = (e) => { if (e.target.dataset.del) return; loadTask(b.dataset.p); }; });
-  document.querySelectorAll("#projList .del").forEach(b => { b.onclick = async (e) => {
-    e.stopPropagation();
-    const p = S.projects.find(x => x.id === b.dataset.del);
-    if (!confirm("删除项目「" + p.title + "」？文件会从 projects/ 目录移除。")) return;
-    const r = await postJSON("/api/project/delete", {id: b.dataset.del});
-    speak(r.error ? "删除失败：" + r.error : "已删除 " + p.title);
-    S.projects = r.projects || [];
-    await loadProjects(S.task === p.id ? (S.projects[0] || {}).id : S.task);
-    if (S.task === p.id) loadTask(S.task);
-  }; });
+  document.querySelectorAll("#projList .del").forEach(b => {
+    b.onclick = async (e) => {
+      e.stopPropagation();
+      const id = b.dataset.del;
+      const p = S.projects.find(x => x.id === id);
+      if (!p) { speak("删除失败：列表里已经找不到这个项目，请刷新页面", true); return; }
+      if (!confirm("删除项目「" + p.title + "」？文件会从 projects/ 目录移除。")) return;
+      const r = await postJSON("/api/project/delete", {id});
+      if (r.error) { speak("删除失败：" + r.error, true); return; }
+      speak("已删除 " + p.title);
+      S.projects = r.projects || [];
+      const next = S.task === p.id ? (S.projects[0] || {}).id : S.task;
+      await loadProjects(next);
+      if (S.task === p.id) { if (next) await loadTask(next); else location.reload(); }
+    };
+    b.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); b.click(); } };
+  });
 }
 function projTitle(id) { const p = S.projects.find(x => x.id === id); return p ? p.title : id; }
 
@@ -104,6 +135,7 @@ function readFiles(files) {
 async function loadTask(task) {
   S.task = task;
   $("projSel").value = task;
+  heroSync();
   document.querySelectorAll("#projList .proj").forEach(b => b.classList.toggle("on", b.dataset.p === task));
   S.spec = null; S.trace = []; S.summary = null; S.inj = {}; S.cycles = 0; S.cur = 0; S.playing = false; S.fromAgent = false;
   buildManual([]);
@@ -112,7 +144,7 @@ async function loadTask(task) {
     const [spec, code] = await Promise.all([getJSON("/api/points?task=" + encodeURIComponent(task)), getJSON("/api/code?task=" + encodeURIComponent(task))]);
     if (S.task !== task) return;   // 期间又切项目了
     S.spec = spec; S.code = code.source; S.codeSource = code.code_source; S.codeBase = code.base || ""; S.hasBackup = !!code.has_backup;
-    $("infBar").style.display = spec.inferred ? "flex" : "none";
+    $("infBar").style.display = "flex"; $("infTag").style.display = spec.inferred ? "" : "none";
     $("bSpecRestore").style.display = spec.has_spec_bak ? "" : "none";
     buildManual(spec.manual || []);
     renderTests();
@@ -170,7 +202,7 @@ async function start() {
     if (!d || !d.injections || !Object.keys(d.injections).length) {
       // 没有可用的演示表（导入项目且没按钮类输入）：不撒谎，直接按逐周期手动跑
       S.inj = {}; S.cycles = 200; S.cur = 0;
-      speak("这个项目没有自动演示表（没识别出启动按钮类输入）：现在是逐周期手动模式，点上方输入按钮注入，看右侧响应。", true);
+      speak("这个项目没有演示表：现在逐周期手动注入", true);
       await replay(true); S.cur = 0; S.playing = true; renderAll(); return;
     }
     S.inj = JSON.parse(JSON.stringify(d.injections));
@@ -186,10 +218,10 @@ async function start() {
   renderAll();
 }
 function pause() { if (!S.trace.length) return; S.playing = !S.playing; renderAll(); }
-function stop() { S.playing = false; S.cur = 0; speak("已停止，指针回到第 0 周期。注入表保留，再点「▶ 启动」会重跑同样的流程。"); renderAll(); }
+function stop() { S.playing = false; S.cur = 0; speak("已停止 · 指针回到第 0 周期"); renderAll(); }
 function reset() {
   S.playing = false; S.trace = []; S.summary = null; S.inj = {}; S.cycles = 0; S.cur = 0; S.fromAgent = false;
-  speak("已复位：清空注入表与 trace。点「▶ 启动」重新装入演示流程。");
+  speak("已复位 · 点「启动」重新装入演示流程");
   renderAll();
 }
 function stepBy(d) {
@@ -215,7 +247,7 @@ function buildManual(list) {
 }
 async function manual(m) {
   if (!S.trace.length) { speak("先点「▶ 启动」跑一遍，再在任意周期手动输入。", true); return; }
-  if (S.fromAgent) { speak("这是 agent 仿真结果，不是回放；点「复位」再「启动」后才能手动输入。", true); return; }
+  if (S.fromAgent) { speak("这是 Agent 的仿真结果，先「复位」再「启动」才能手动输入", true); return; }
   const k = S.cur + 1;
   if (m.mode === "pulse") {
     inject(k, {[m.tag]: 1}); inject(k + (m.width || 3), {[m.tag]: 0});
@@ -269,9 +301,9 @@ function renderNav() {
   const fault = S.cur > 0 && isFaultState(st);
   $("nvPoints").textContent = S.spec.points.length;
   $("nvFlow").textContent = cur == null ? "—" : (fault ? "S" + cur : "S" + cur);
-  $("nvFlow").style.color = fault ? "#e3b341" : (S.cur > 0 ? "#79c0ff" : "");
+  $("nvFlow").style.color = fault ? "#f5a524" : (S.cur > 0 ? "#a394ff" : "");
   const live = liveFaults().length, kept = (S.spec.fault_rows || []).length;   // 导航角标 = 留档数，和台账页"本题共 N 条"同源
-  $("nvFault").textContent = kept; $("nvFault").title = `留档 ${kept} 条 · 当前回放 ${live} 条`; $("nvFault").style.color = live ? "#ff9a94" : "";
+  $("nvFault").textContent = kept; $("nvFault").title = `留档 ${kept} 条 · 当前回放 ${live} 条`; $("nvFault").style.color = live ? "#ff5c6c" : "";
   $("nvCode").textContent = S.codeSource === "agent" ? "agent 版" : "工程版";
   $("nvDev").textContent = (S.spec.devices || []).filter(d => d.role === "reserved").length + " 扩展位";
   $("railFoot").innerHTML = esc(S.spec.title) + "<br>" + S.spec.points.length + " 点 · " + S.spec.steps.length + " 步 · " + (S.spec.interlocks || []).length + " 条联锁";
@@ -297,7 +329,8 @@ function renderSummaryCards() {
   const live = liveFaults().length;
   setCard("qcFault", rows.length ? "warn" : "ok", rows.length + " 条留档" + (live ? " · 当前 " + live + " 条" : ""));
   const h = S.hist && S.hist[0];
-  setCard("qcAgent", !h ? "" : (h.ok ? "ok" : "bad"), !h ? "还没跑过" : (h.ok ? "✔ " : "✖ ") + (h.label || "").replace(/^第 \d 题：/, "") + " · " + h.turns + " 轮 · " + h.seconds + "s");
+  setCard("qcAgent", !h ? "" : (h.degraded ? "warn" : (h.ok ? "ok" : "bad")),
+    !h ? "还没跑过" : (h.degraded ? "⏱ 录播（本次未验证）· " : (h.ok ? "✔ " : "✖ ")) + (h.label || "").replace(/^第 \d 题：/, "") + " · " + h.turns + " 轮 · " + h.seconds + "s");
 }
 function setCard(id, cls, text) {
   const el = $(id); el.className = "qcard" + (cls ? " " + cls : "");
@@ -323,9 +356,9 @@ function renderPoints() {
         if (p.alarm && b !== null && b !== bit(p.normal)) { led = "hot"; hot = "hot"; }   // 偏离正常态（含常闭点变 0）
         else if (b === 1) led = "on";
       }
-      const inf = (p.inferred || editable) ? '<small style="color:#e3b341" title="由代码推断，未人工确认">◆</small>' : "";
+      const inf = (p.inferred || editable) ? '<small style="color:#f5a524" title="由代码推断，未人工确认">◆</small>' : "";
       const unused = p.unused ? '<span class="unusedTag" title="这个输入在代码里从未被读取，可能是死点或漏写逻辑">未使用</span>' : "";
-      const rng = p.type === "REAL" && (p.inferred || editable) ? '<span class="unusedTag" style="color:#e3b341;border-color:rgba(210,153,34,.5)" title="量程和单位是按变量名猜的，不是仪表真实量程；不参与报警判断，波形按实际轨迹刻度画">量程待核</span>' : "";
+      const rng = p.type === "REAL" && (p.inferred || editable) ? '<span class="unusedTag" style="color:#f5a524;border-color:rgba(245,165,36,.5)" title="量程和单位是按变量名猜的，不是仪表真实量程；不参与报警判断，波形按实际轨迹刻度画">量程待核</span>' : "";
       const nm = editable ? `<input class="cn" value="${esc(p.cn)}" data-k="cn" data-tag="${esc(p.tag)}">` : esc(p.cn);
       const addr = editable ? `<input class="addr" value="${esc(p.addr)}" data-k="addr" data-tag="${esc(p.tag)}">` : esc(p.addr);
       const dirSel = editable ? `<select data-k="dir" data-tag="${esc(p.tag)}">${["DI", "DO", "AI"].map(d => `<option${d === p.dir ? " selected" : ""}>${d}</option>`).join("")}</select>` : "";
@@ -342,13 +375,13 @@ function renderPoints() {
     : `<span>✖</span><span>点表缺：${esc((c.missing || []).join(", "))}${c.type_mismatch.length ? " · 类型不符：" + esc(c.type_mismatch.map(m => m.tag).join(", ")) : ""}</span>`;
   const chg = (S.summary?.changes || []).filter(x => x.cycle <= S.cur);
   const body = $("chgBody");
-  if (!chg.length) { body.innerHTML = '<tr><td colspan="5" class="act" style="color:#6e7681">还没有跳变</td></tr>'; }
+  if (!chg.length) { body.innerHTML = '<tr><td colspan="5" class="act" style="color:#8f96a5">还没有跳变</td></tr>'; }
   else body.innerHTML = chg.slice(-40).reverse().map(x => {
     const p = tagOf[x.tag] || {cn: x.tag, dir: "—", addr: ""};
     const f = (v) => isNum(v) && !Number.isInteger(v) ? v.toFixed(2) : v;
-    return `<tr><td class="mono">c${x.cycle}</td><td class="mono" style="color:#79c0ff">${esc(x.tag)}</td>
-      <td class="act">${esc(p.cn)} <span style="color:#5b6470;font-size:10.5px">${esc(p.addr)}</span></td>
-      <td class="mono l">${f(x.from)} → ${f(x.to)}</td><td class="act" style="color:#8b949e">${esc(p.dir)}</td></tr>`;
+    return `<tr><td class="mono">c${x.cycle}</td><td class="mono" style="color:#a394ff">${esc(x.tag)}</td>
+      <td class="act">${esc(p.cn)} <span style="color:#5d6473;font-size:10.5px">${esc(p.addr)}</span></td>
+      <td class="mono l">${f(x.from)} → ${f(x.to)}</td><td class="act" style="color:#8f96a5">${esc(p.dir)}</td></tr>`;
   }).join("");
 }
 
@@ -388,14 +421,14 @@ function renderFlow() {
   $("stepBody").innerHTML = steps.map(s => {
     const isCur = cur !== null && Number(cur) === s.n && (!!s.branch === fault);
     const seen = visited.has(s.n);
-    let stt = "待执行", color = "#5b6470", bg = "";
-    if (s.branch) { if (isCur) { stt = "当前"; color = "#e3b341"; } else if (seen) { stt = "曾触发"; color = "#b8860b"; } }
-    else if (isCur) { stt = "当前"; color = liveBad ? "#ff9a94" : "#58a6ff"; bg = liveBad ? "rgba(248,81,73,.10)" : "rgba(88,166,255,.08)"; }
-    else if (seen) { stt = "已走过"; color = "#7ee787"; }
-    else if (fault) { stt = "已中止"; color = "#5b6470"; }
-    return `<tr style="${bg ? "background:" + bg : ""}"><td class="mono" style="color:${s.branch ? "#e3b341" : "#c9d1d9"}">S${s.n}</td>
-      <td class="act" style="color:#e6edf3">${esc(s.name)}</td><td class="act" style="color:#c9d1d9">${esc(s.act)}</td>
-      <td class="act" style="color:#8b949e;line-height:1.5">${esc(s.cond)}</td><td class="act" style="color:${color}">${stt}</td></tr>`;
+    let stt = "待执行", color = "#5d6473", bg = "";
+    if (s.branch) { if (isCur) { stt = "当前"; color = "#f5a524"; } else if (seen) { stt = "曾触发"; color = "#b8860b"; } }
+    else if (isCur) { stt = "当前"; color = liveBad ? "#ff5c6c" : "#7c6cff"; bg = liveBad ? "rgba(255,92,108,.10)" : "rgba(124,108,255,.08)"; }
+    else if (seen) { stt = "已走过"; color = "#3ecf8e"; }
+    else if (fault) { stt = "已中止"; color = "#5d6473"; }
+    return `<tr style="${bg ? "background:" + bg : ""}"><td class="mono" style="color:${s.branch ? "#f5a524" : "#eceef3"}">S${s.n}</td>
+      <td class="act" style="color:#eceef3">${esc(s.name)}</td><td class="act" style="color:#eceef3">${esc(s.act)}</td>
+      <td class="act" style="color:#8f96a5;line-height:1.5">${esc(s.cond)}</td><td class="act" style="color:${color}">${stt}</td></tr>`;
   }).join("");
 
   const outs = S.spec.points.filter(p => p.dir === "DO");
@@ -474,7 +507,7 @@ function waveSignals() {
 }
 function renderWave() {
   const box = $("wave");
-  if (!S.trace.length || S.cur === 0) { box.innerHTML = '<div class="empty">启动后在这里画时序：BOOL 画阶梯，模拟量画数值曲线</div>'; $("waveTag").textContent = "—"; return; }
+  if (!S.trace.length || S.cur === 0) { box.innerHTML = '<div class="empty">点「启动」后画时序</div>'; $("waveTag").textContent = "—"; return; }
   const sigs = waveSignals();
   const n = S.cur, trace = S.trace;
   const rowH = sigs.length > 11 ? 21 : 26, padL = 96, padR = 16, padT = 22, W = 860, H0 = padT + sigs.length * rowH + 26;
@@ -484,7 +517,7 @@ function renderWave() {
   for (let i = 0; i <= 5; i++) {
     const gx = padL + i * (W - padL - padR) / 5;
     out.push(`<line x1="${gx}" y1="${padT}" x2="${gx}" y2="${H0 - 22}" stroke="#1e252e"/>`);
-    out.push(`<text x="${gx}" y="${H0 - 6}" fill="#5b6470" font-size="10" text-anchor="middle">c${Math.round(c1 * i / 5)}</text>`);
+    out.push(`<text x="${gx}" y="${H0 - 6}" fill="#5d6473" font-size="10" text-anchor="middle">c${Math.round(c1 * i / 5)}</text>`);
   }
   // 步序带
   const sv = S.spec.state_var; let prevS = null;
@@ -492,7 +525,7 @@ function renderWave() {
     const s = trace[i].state[sv];
     if (s !== prevS) {
       if (prevS !== null) out.push(`<line x1="${x(i + 1)}" y1="${padT - 14}" x2="${x(i + 1)}" y2="${H0 - 22}" stroke="#30363d" stroke-dasharray="2 4"/>`);
-      out.push(`<text x="${x(i + 1) + 3}" y="${padT - 8}" fill="#8b949e" font-size="9.5">S${s}</text>`);
+      out.push(`<text x="${x(i + 1) + 3}" y="${padT - 8}" fill="#8f96a5" font-size="9.5">S${s}</text>`);
       prevS = s;
     }
   }
@@ -508,10 +541,10 @@ function renderWave() {
       const yv = (v) => yB - Math.max(0, Math.min(1, (v - lo) / (hi - lo))) * (yB - yT);
       const pts = [];
       for (let c = 0; c < n; c++) { const v = trace[c].state[p.tag]; if (isNum(v)) pts.push(`${x(c + 1)},${yv(v).toFixed(1)}`); }
-      out.push(`<line x1="${padL}" y1="${yB}" x2="${W - padR}" y2="${yB}" stroke="#21262d"/>`);
+      out.push(`<line x1="${padL}" y1="${yB}" x2="${W - padR}" y2="${yB}" stroke="#1e2129"/>`);
       out.push(`<polyline points="${pts.join(" ")}" fill="none" stroke="${col}" stroke-width="1.6"/>`);
       const last = trace[n - 1].state[p.tag];
-      out.push(`<text x="${padL + 2}" y="${yT + 2}" fill="#e3b341" font-size="9">${auto ? `按轨迹刻度 ${lo}–${hi}（点表量程 ${p.min ?? 0}–${p.max ?? 0} 为推断，请按仪表量程核对）` : ""}</text>`);
+      out.push(`<text x="${padL + 2}" y="${yT + 2}" fill="#f5a524" font-size="9">${auto ? `按轨迹刻度 ${lo}–${hi}（点表量程 ${p.min ?? 0}–${p.max ?? 0} 为推断，请按仪表量程核对）` : ""}</text>`);
       out.push(`<text x="${W - padR - 2}" y="${yT + 2}" fill="${col}" font-size="10" text-anchor="end">${isNum(last) ? last.toFixed(p.unit === "" ? 2 : 1) : ""}${esc(p.unit || "")}</text>`);
     } else {
       let prev = null; const pts = [];
@@ -526,10 +559,10 @@ function renderWave() {
   });
   (S.summary.interlocks || []).forEach(e => { if (e.cycle <= n) {
     const px = x(e.cycle);
-    out.push(`<line x1="${px}" y1="${padT}" x2="${px}" y2="${H0 - 22}" stroke="${e.severity === "violation" ? "#f85149" : "#d29922"}" stroke-dasharray="3 3" opacity=".9"/>`);
-    out.push(`<text x="${px + 4}" y="${H0 - 24}" fill="${e.severity === "violation" ? "#f85149" : "#e3b341"}" font-size="9.5">${esc(e.name)}</text>`);
+    out.push(`<line x1="${px}" y1="${padT}" x2="${px}" y2="${H0 - 22}" stroke="${e.severity === "violation" ? "#ff5c6c" : "#f5a524"}" stroke-dasharray="3 3" opacity=".9"/>`);
+    out.push(`<text x="${px + 4}" y="${H0 - 24}" fill="${e.severity === "violation" ? "#ff5c6c" : "#f5a524"}" font-size="9.5">${esc(e.name)}</text>`);
   }});
-  out.push(`<line x1="${x(n)}" y1="${padT}" x2="${x(n)}" y2="${H0 - 22}" stroke="#58a6ff" stroke-dasharray="4 4" opacity=".7"/>`);
+  out.push(`<line x1="${x(n)}" y1="${padT}" x2="${x(n)}" y2="${H0 - 22}" stroke="#7c6cff" stroke-dasharray="4 4" opacity=".7"/>`);
   out.push("</svg>");
   box.innerHTML = out.join("");
   $("waveTag").textContent = `c${n} / ${S.cycles} · ${sigs.length} 个信号 · 到当前周期为止`;
@@ -564,11 +597,14 @@ function renderCode() {
   $("bRestore").style.display = (!cand && S.hasBackup) ? "" : "none";
 }
 /* 接受 / 回滚候选版，恢复备份 */
-async function codeAction(act) {
-  const r = await postJSON("/api/code/" + act, {task: S.task});
-  if (r.error) { speak(r.error, true); return; }
-  speak(act === "accept" ? "已接受：agent.st → main.st（旧版在 main.st.bak）" : act === "rollback" ? "已回滚：删掉候选版，main.st 未动" : "已用 main.st.bak 恢复上一版");
-  await loadCode(); if (S.trace.length) await replay(true);
+async function codeAction(act, btn) {
+  if (btn) busy(btn, true, "处理中");
+  try {
+    const r = await postJSON("/api/code/" + act, {task: S.task});
+    if (r.error) { speak(r.error, true); return; }
+    speak(act === "accept" ? "已接受：agent.st → main.st（旧版在 main.st.bak）" : act === "rollback" ? "已回滚：删掉候选版，main.st 未动" : "已用 main.st.bak 恢复上一版");
+    await loadCode(); if (S.trace.length) await replay(true);
+  } finally { if (btn) busy(btn, false); }
 }
 
 /* ---------- 设备块图 ---------- */
@@ -582,7 +618,7 @@ function renderDev() {
   const portHtml = (d) => Object.entries(d.ports || {}).map(([k, a]) => {
     const tag = addr[a]; const p = S.spec.points.find(x => x.tag === tag);
     const v = p && S.cur > 0 ? (p.type === "REAL" ? Number(cur[p.tag]).toFixed(1) : bit(cur[p.tag])) : "—";
-    return `<span style="color:#79c0ff;font-family:Consolas,monospace;font-size:10.5px">${esc(k)} ${esc(a)}${tag ? " " + esc(tag) : ""}</span><span style="color:#5b6470">=${v}</span>`;
+    return `<span style="color:#a394ff;font-family:Consolas,monospace;font-size:10.5px">${esc(k)} ${esc(a)}${tag ? " " + esc(tag) : ""}</span><span style="color:#5d6473">=${v}</span>`;
   }).join("<br>");
   $("devMain").innerHTML = blk(ins[0] || {name: "输入", sub: ""}, "", portHtml(ins[0] || {}))
     + `<span class="wire">${ins.map(d => d.sub).join(" / ").includes("AI") ? "DI / AI →" : "DI →"}</span>`
@@ -592,10 +628,10 @@ function renderDev() {
   $("devBody").innerHTML = ext.map(d => {
     const ports = Object.entries(d.ports || {}).map(([k, a]) => `${k}→${a}${addr[a] ? " " + addr[a] : ""}`).join("，");
     const step = {vfd: "块图已占位，通信未接；点位已在点表", softstarter: "块图已占位，旁路反馈点已留", mcu: "块图已占位，采样通道已留"}[d.type] || "占位";
-    return `<tr><td style="text-align:left;color:#e6edf3">${esc(d.name)}</td><td class="act">${esc(TYPE[d.type] || "—")}</td><td class="mono" style="text-align:left">${esc(ports)}</td><td class="act">${esc(step)}</td><td><span class="res bad">预留</span></td></tr>`;
+    return `<tr><td style="text-align:left;color:#eceef3">${esc(d.name)}</td><td class="act">${esc(TYPE[d.type] || "—")}</td><td class="mono" style="text-align:left">${esc(ports)}</td><td class="act">${esc(step)}</td><td><span class="res bad">预留</span></td></tr>`;
   }).join("") || '<tr><td colspan="5" class="empty">没有扩展位</td></tr>';
   const first = ext[0];
-  $("devSchema").textContent = first ? `// points/${S.task}.json → devices[]  一个块一条，端口映射到点表的地址
+  $("devSchema").textContent = first ? `// projects/${S.task}/spec.json → devices[]  一个块一条，端口映射到点表的地址
 {
   "id": "${esc(first.id)}", "type": "${esc(first.type)}", "name": "${esc(first.name)}",
   "sub": "${esc(first.sub)}", "role": "reserved",
@@ -614,37 +650,37 @@ function renderTests() {
   const rec = S.spec.test_results, tests = S.spec.tests || [];
   const body = $("testBody");
   const byKey = {}; (rec?.results || []).forEach((r, i) => { byKey[r.key || "add:" + i] = r; });
-  if (!tests.length && !rec) { body.innerHTML = '<tr><td colspan="3" class="empty">spec 里还没有用例：用「📋 题面 → AI 草案」生成，或在点表页手动加</td></tr>'; }
+  if (!tests.length && !rec) { body.innerHTML = '<tr><td colspan="3" class="empty">还没有用例</td></tr>'; }
   else body.innerHTML = tests.map((t, i) => {
     const r = byKey["add:" + i] || (rec?.results || [])[i];
-    const res = !r ? '<span style="color:#59626e">未跑</span>' : `<span class="tres ${TRES[r.verdict]?.[1] || ""}">${TRES[r.verdict]?.[0] || r.verdict}</span>`;
-    return `<tr><td style="text-align:left;color:#c9d1d9">${esc(t.name || "用例" + (i + 1))}</td><td>${res}</td><td style="text-align:left;font-size:11.5px">${esc(r?.detail || "")}</td></tr>`;
+    const res = !r ? '<span style="color:#5d6473">未跑</span>' : `<span class="tres ${TRES[r.verdict]?.[1] || ""}">${TRES[r.verdict]?.[0] || r.verdict}</span>`;
+    return `<tr><td style="text-align:left;color:#eceef3">${esc(t.name || "用例" + (i + 1))}</td><td>${res}</td><td style="text-align:left;font-size:11.5px">${esc(r?.detail || "")}</td></tr>`;
   }).join("");
   const c = rec?.coverage;
   const stale = rec && (rec.spec_hash && S.spec.spec_hash && rec.spec_hash !== S.spec.spec_hash ? "spec" : (rec.code_hash && S.spec.code_hash && rec.code_hash !== S.spec.code_hash ? "code" : ""));
   $("covTag").textContent = !rec ? "还没跑" : `${rec.at.slice(5)} · 有效 ${c.pass} · 失败 ${c.fail}${c.weak ? " · 无判别力 " + c.weak : ""}${c.noscn ? " · 场景未建立 " + c.noscn : ""}${c.invalid ? " · 不可执行 " + c.invalid : ""} / 共 ${c.total}${rec.code_source === "agent" ? " · agent 版" : ""}${stale ? " · 结果可能过期" : ""}`;
   $("covTag").title = stale === "spec" ? "点表/联锁/安全规则/用例在跑完后改过，请重新执行" : stale === "code" ? "代码在跑完后改过，请重新执行" : "";
   $("covTag").style.color = rec && (c.fail || c.safety.violated) ? "var(--bad)" : (stale ? "var(--warn)" : "");
-  const bar = (label, hit, total, missed) => `<div style="display:flex;gap:8px;align-items:center"><span style="width:78px;color:var(--dim)">${label}</span><span style="flex:1;height:8px;background:#21262d;border-radius:4px;overflow:hidden"><i style="display:block;height:100%;width:${total ? Math.round(hit / total * 100) : 0}%;background:${hit === total ? "#3fb950" : "#d29922"}"></i></span><span class="mono">${hit}/${total}</span></div>` +
-    (missed?.length ? `<div style="color:#e3b341;font-size:11px;margin:2px 0 6px 86px">没覆盖：${esc(missed.map(x => typeof x === "number" ? "S" + x : x).join("、"))}</div>` : "<div style='height:6px'></div>");
-  $("covBox").innerHTML = !rec ? '<div class="empty">点「全部执行」：每条用例跑原程序 + 定向变异版，统计联锁 / 步序覆盖率。变异自检 = 只破坏一处（改判断 / 删跳转 / 置反输出），看用例能抓住几个。</div>' :
+  const bar = (label, hit, total, missed) => `<div style="display:flex;gap:8px;align-items:center"><span style="width:78px;color:var(--dim)">${label}</span><span style="flex:1;height:8px;background:#1e2129;border-radius:4px;overflow:hidden"><i style="display:block;height:100%;width:${total ? Math.round(hit / total * 100) : 0}%;background:${hit === total ? "#3ecf8e" : "#f5a524"}"></i></span><span class="mono">${hit}/${total}</span></div>` +
+    (missed?.length ? `<div style="color:#f5a524;font-size:11px;margin:2px 0 6px 86px">没覆盖：${esc(missed.map(x => typeof x === "number" ? "S" + x : x).join("、"))}</div>` : "<div style='height:6px'></div>");
+  $("covBox").innerHTML = !rec ? '<div class="empty">还没有执行</div>' :
     bar("联锁覆盖", c.interlocks.hit, c.interlocks.total, c.interlocks.missed) +
-    (c.interlocks.invalid?.length ? `<div style="color:#8b949e;font-size:11px;margin:-4px 0 6px 86px">无效规则不计入：${esc(c.interlocks.invalid.join("、"))}（没有期望值）</div>` : "") +
+    (c.interlocks.invalid?.length ? `<div style="color:#8f96a5;font-size:11px;margin:-4px 0 6px 86px">无效规则不计入：${esc(c.interlocks.invalid.join("、"))}（没有期望值）</div>` : "") +
     bar("步序覆盖", c.steps.hit, c.steps.total, c.steps.missed) +
     `<div style="display:flex;gap:8px;align-items:center"><span style="width:78px;color:var(--dim)">安全规则</span><span style="color:${c.safety.violated ? "var(--bad)" : "var(--ok)"}">${c.safety.total ? (c.safety.violated ? c.safety.violated + " 条用例撞出违规" : c.safety.total + " 条，无用例撞出违规") : "未定义"}</span></div>` +
     `<div style="display:flex;gap:8px;align-items:center"><span style="width:78px;color:var(--dim)">变异得分</span><span style="color:${c.mutants && c.killed / c.mutants < 0.5 ? "var(--warn)" : "var(--ok)"}">${c.mutants ? c.killed + "/" + c.mutants + " 个变异被用例抓住" : "—"}</span></div>` +
-    `<div style="color:var(--dim);font-size:11px;margin-top:8px">跑的代码：${rec.code_source === "agent" ? "agent 候选版 agent.st" : "工程版 main.st"} · 版本号 ${esc(rec.code_hash || "")}${stale ? ' <span style="color:#e3b341">（' + (stale === "spec" ? "点表/规则/用例" : "代码") + '已改，结果可能过期）</span>' : ""}</div>`;
+    `<div style="color:var(--dim);font-size:11px;margin-top:8px">跑的代码：${rec.code_source === "agent" ? "agent 候选版 agent.st" : "工程版 main.st"} · 版本号 ${esc(rec.code_hash || "")}${stale ? ' <span style="color:#f5a524">（' + (stale === "spec" ? "点表/规则/用例" : "代码") + '已改，结果可能过期）</span>' : ""}</div>`;
   // 安全规则列表 + 添加
   const sf = S.spec.safety || [];
   $("safetyBox").innerHTML = (sf.length ? sf.map((r, i) => `<div class="ilrow"><input class="ru" value="${esc(r.name || "")}" data-sf="name" data-i="${i}" style="flex:1" placeholder="规则名"><input class="ru" value="${esc(r.rule || "")}" data-sf="rule" data-i="${i}" style="flex:2.2" placeholder="FillValve=1 AND DrainValve=1 或 DrainValve=1 when state=0"><button class="ghost" data-sfdel="${i}" style="padding:2px 8px;font-size:11px">删</button></div>`).join("") : '<div class="empty" style="padding:4px 0">还没有安全规则。和联锁不同：联锁看"程序有没有响应"，安全规则是"整个过程里绝不允许出现"——例如进水阀与排水阀同时开、待机时仍有输出。</div>') +
-    `<div class="ilrow"><input id="sfNewName" class="ru" style="flex:1" placeholder="规则名，如：进出水阀互斥"><input id="sfNewRule" class="ru" style="flex:2.2" placeholder="FillValve=1 AND DrainValve=1 或 DrainValve=1 when state=0"><button class="ghost" id="sfAdd" style="padding:2px 8px;font-size:11px">＋ 添加</button> <small style="color:var(--dim)">添加/修改后点上方「✔ 保存安全规则」才写入 spec.json</small></div>`;
+    `<div class="ilrow"><input id="sfNewName" class="ru" style="flex:1" placeholder="规则名"><input id="sfNewRule" class="ru" style="flex:2.2" placeholder="FillValve=1 AND DrainValve=1"><button class="ghost" id="sfAdd" style="padding:2px 8px;font-size:11px">＋ 添加</button></div>`;
   $("safetyBox").querySelectorAll("[data-sf]").forEach(inp => { inp.onchange = () => { sf[+inp.dataset.i][inp.dataset.sf] = inp.value.trim(); S.spec.safety = sf; }; });
   $("safetyBox").querySelectorAll("[data-sfdel]").forEach(b => { b.onclick = () => { sf.splice(+b.dataset.sfdel, 1); S.spec.safety = sf; renderTests(); }; });
-  $("sfAdd").onclick = () => { const n = $("sfNewName").value.trim(), r = $("sfNewRule").value.trim(); if (!r) { speak("规则不能为空", true); return; } (S.spec.safety = S.spec.safety || []).push({name: n || r, rule: r, action: "立即排查"}); renderTests(); speak("已加安全规则（还在浏览器里），点右侧「✔ 保存安全规则」才写进 spec.json"); };
+  $("sfAdd").onclick = () => { const n = $("sfNewName").value.trim(), r = $("sfNewRule").value.trim(); if (!r) { speak("规则不能为空", true); return; } (S.spec.safety = S.spec.safety || []).push({name: n || r, rule: r, action: "立即排查"}); renderTests(); speak("已加规则，点「保存安全规则」才写入 spec.json"); };
 }
 $("bRunTests").onclick = async () => {
   if (!S.spec) return;
-  const btn = $("bRunTests"); btn.disabled = true; $("covTag").textContent = "执行中…";
+  const btn = $("bRunTests"); busy(btn, true, "执行中"); $("covTag").textContent = "执行中…";
   try {
     const r = await postJSON("/api/tests/run", {id: S.task});
     if (r.error) { $("covTag").textContent = "失败：" + r.error; return; }
@@ -653,7 +689,7 @@ $("bRunTests").onclick = async () => {
     const c = r.coverage;
     speak(`用例执行完：共 ${c.total} 条 · ${c.pass} 条有效 · ${c.fail} 条失败${c.weak ? " · " + c.weak + " 条无判别力" : ""}${c.noscn ? " · " + c.noscn + " 条场景未建立（用例要改，不算程序错）" : ""}${c.invalid ? " · " + c.invalid + " 条不可执行" : ""}；联锁覆盖 ${c.interlocks.hit}/${c.interlocks.total}${c.mutants ? "；变异抓住 " + c.killed + "/" + c.mutants : ""}` + (c.safety.violated ? `，${c.safety.violated} 条用例撞出安全违规` : ""), c.fail || c.safety.violated);
   } catch (e) { $("covTag").textContent = "失败：" + e.message; }
-  finally { btn.disabled = false; }
+  finally { busy(btn, false); }
 };
 async function loadFaultRows() {
   try {
@@ -664,20 +700,20 @@ async function loadFaultRows() {
 function renderLog() {
   const rows = S.spec.fault_rows || [];
   const body = $("logBody");
-  if (!rows.length) { body.innerHTML = '<tr><td colspan="6" class="empty">台账为空：回放时触发联锁、或 agent 仿真违约，会自动记一条</td></tr>'; }
+  if (!rows.length) { body.innerHTML = '<tr><td colspan="6" class="empty">台账为空</td></tr>'; }
   else body.innerHTML = rows.map(r => {
     const k = KIND[r.kind] || [r.kind, "warn"];
     return `<tr><td class="mono">${esc((r.at || "").slice(5, 16))}</td>
       <td><span class="res ${k[1]}">${esc(k[0])}</span></td>
-      <td class="mono" style="text-align:left;color:#c9d1d9">${esc(r.name)}${r.source ? ' <span style="color:#5b6470">' + (r.source === "agent" ? "agent" : "回放") + "</span>" : ""}</td>
+      <td class="mono" style="text-align:left;color:#eceef3">${esc(r.name)}${r.source ? ' <span style="color:#5d6473">' + (r.source === "agent" ? "agent" : "回放") + "</span>" : ""}</td>
       <td class="mono" style="text-align:right">c${esc(r.cycle)}</td>
-      <td class="act" style="color:#c9d1d9">${esc(r.detail)}</td><td class="act">${esc(r.action)}</td></tr>`;
+      <td class="act" style="color:#eceef3">${esc(r.detail)}</td><td class="act">${esc(r.action)}</td></tr>`;
   }).join("");
   const cnt = {};
   rows.forEach(r => { const k = (KIND[r.kind] || [r.kind])[0]; cnt[k] = (cnt[k] || 0) + 1; });
   const entries = Object.entries(cnt);
   const max = Math.max(1, ...entries.map(e => e[1]));
-  $("kindBox").innerHTML = entries.length ? entries.map(([k, v]) => `<div class="lat"><span class="nm">${esc(k)}</span><span class="bx"><i style="width:${Math.round(v / max * 100)}%;${/缺失|违约|语法/.test(k) ? "background:linear-gradient(90deg,#b62324,#f85149)" : /动作/.test(k) ? "background:linear-gradient(90deg,#9e6a00,#d29922)" : ""}"></i></span><span class="ms">${v} 条</span></div>`).join("") : '<div class="empty">暂无</div>';
+  $("kindBox").innerHTML = entries.length ? entries.map(([k, v]) => `<div class="lat"><span class="nm">${esc(k)}</span><span class="bx"><i style="width:${Math.round(v / max * 100)}%;${/缺失|违约|语法/.test(k) ? "background:linear-gradient(90deg,#a3202c,#ff5c6c)" : /动作/.test(k) ? "background:linear-gradient(90deg,#a86a00,#f5a524)" : ""}"></i></span><span class="ms">${v} 条</span></div>`).join("") : '<div class="empty">暂无</div>';
   $("kindTag").textContent = "本题共 " + rows.length + " 条";
 }
 
@@ -697,7 +733,7 @@ function renderAgentFaults(f) {
   set("fcSyntax", "nSyntax", f.validate_fail || 0); set("fcSim", "nSim", f.sim_violations || 0);
   set("fcBlock", "nBlock", f.blocked || 0); set("fcTool", "nTool", f.tool_errors || 0);
   const list = f.detail || [];
-  $("faultList").innerHTML = list.length ? list.slice(-6).map(d => `<div class="step bad" style="padding:3px 0"><span class="ico">!</span><span class="name" style="color:#e3b341">${esc(d.kind)}</span><span class="meta" title="${esc(d.detail)}">${esc(d.detail)}</span></div>`).join("") : '<div class="empty">本次运行无故障</div>';
+  $("faultList").innerHTML = list.length ? list.slice(-6).map(d => `<div class="step bad" style="padding:3px 0"><span class="ico">!</span><span class="name" style="color:#f5a524">${esc(d.kind)}</span><span class="meta" title="${esc(d.detail)}">${esc(d.detail)}</span></div>`).join("") : '<div class="empty">本次运行无故障</div>';
   if (f.tool_avg_ms) {
     const entries = Object.entries(f.tool_avg_ms).sort((a, b) => b[1] - a[1]).slice(0, 6);
     const max = Math.max(...entries.map(e => e[1]), 1);
@@ -719,12 +755,12 @@ function loadAgentTrace(trace, violations) {
   showView("flow"); renderAll();
   speak("已载入 agent 的仿真结果（" + S.cycles + " 周期）。联锁检查只在回放里做；点「复位」→「启动」可用当前代码重跑。");
 }
-async function runAgent(task) {
+async function runAgent(task, prompt) {
   if (S.agentBusy) return;
   if (task !== "selftest" && task !== S.task) await loadTask(task);
   showView("agent");
   $("timeline").innerHTML = "";
-  $("nvAgent").textContent = "运行中"; $("nvAgent").style.color = "#e3b341";
+  $("nvAgent").textContent = "运行中"; $("nvAgent").style.color = "#f5a524";
   renderAgentFaults({validate_fail: 0, sim_violations: 0, blocked: 0, tool_errors: 0, detail: [], total_faults: 0});
   $("agentLat").innerHTML = '<div class="empty">运行中…</div>';
   $("tlTag").textContent = (task === "selftest" ? "离线自检" : S.spec?.title || task);
@@ -733,12 +769,12 @@ async function runAgent(task) {
   S.agentBusy = true; renderTop();
   $("btnAgent").disabled = true; $("btnSelf").disabled = true;
 
-  const es = new EventSource("/api/run?task=" + encodeURIComponent(task));
+  const es = new EventSource("/api/run?task=" + encodeURIComponent(task) + (prompt ? "&prompt=" + encodeURIComponent(prompt) : ""));
   let toolCount = 0;
   es.onmessage = (e) => {
     const m = JSON.parse(e.data);
     switch (m.kind) {
-      case "start": addStep("think", "▶", "开始：" + m.label); break;
+      case "start": addStep("think", "▶", "开始：" + m.label + (m.prompt ? " · " + m.prompt.slice(0, 80) : "")); break;
       case "turn_start": addStep("think", "◇", "第 " + m.turn + " 轮（模型决策）"); break;
       case "message_end": if (m.text) addStep("think", "💬", "模型说：" + m.text.replace(/\s+/g, " ").slice(0, 140)); break;
       case "tool_call":
@@ -760,15 +796,15 @@ async function runAgent(task) {
         $("mTurns").textContent = m.turns ?? "–"; $("mTools").textContent = m.tool_calls ?? toolCount; $("mSecs").textContent = m.seconds != null ? m.seconds + "s" : "–";
         $("mTok").textContent = tok != null ? (tok >= 1000 ? (tok / 1000).toFixed(1) + "k" : tok) : "–";
         if (m.degraded) {
-          $("verdict").textContent = "录播 · " + (m.ok ? "通过" : "未通过"); $("verdict").style.color = "var(--warn)";
+          $("verdict").textContent = "录播 · 本次未验证"; $("verdict").style.color = "var(--warn)";
         } else {
           $("verdict").textContent = m.ok ? "通过（仿真无违约）" : (m.sim_ok === false ? "未通过 · 仿真未全绿" : "未通过"); $("verdict").style.color = m.ok ? "var(--ok)" : "var(--bad)";
         }
         speak((m.text || "") + (m.candidate ? " · 候选版已存为 agent.st，到「代码与波形」接受或回滚" : ""));
         if (m.faults) renderAgentFaults(m.faults);
         if (m.source) { $("code").innerHTML = hl(m.source); }
-        addStep(m.ok ? "ok" : "bad", m.ok ? "✔" : "✖", m.degraded ? "结束（录播）" : "结束", (m.seconds != null ? m.seconds + "s" : "") + (tok != null ? " · " + tok + " tokens" : ""));
-        doneAgent(m.ok);
+        addStep(m.degraded ? "warn" : (m.ok ? "ok" : "bad"), m.degraded ? "⏱" : (m.ok ? "✔" : "✖"), m.degraded ? "结束（录播 · 本次未验证）" : "结束", (m.seconds != null ? m.seconds + "s" : "") + (tok != null ? " · " + tok + " tokens" : ""));
+        doneAgent(m.ok, "", m.degraded);
         break;
       }
       case "fatal":
@@ -781,23 +817,47 @@ async function runAgent(task) {
     if (S.agentBusy) { $("verdict").textContent = "已中断"; $("verdict").style.color = "var(--bad)"; doneAgent(false, "连接中断（后端没开或模型代理 18080 没响应）"); }
   };
 }
-async function doneAgent(ok, msg) {
+async function doneAgent(ok, msg, degraded) {
   S.agentBusy = false; $("btnAgent").disabled = false; $("btnSelf").disabled = false;
-  $("nvAgent").textContent = ok ? "✔ 通过" : "✖ 未通过"; $("nvAgent").style.color = ok ? "#7ee787" : "#ff9a94";
+  $("nvAgent").textContent = degraded ? "⏱ 录播" : (ok ? "✔ 通过" : "✖ 未通过");
+  $("nvAgent").style.color = degraded ? "#f5a524" : (ok ? "#3ecf8e" : "#ff5c6c");
   if ($("agentLat").textContent.trim() === "运行中…") $("agentLat").innerHTML = '<div class="empty">本次没有工具耗时数据</div>';
-  if (S.agentTraces === 0 && !ok && !msg) speak("agent 没跑完：确认模型代理（18080）已启动，再点一次「让 agent 做本题」", true);
+  if (S.agentTraces === 0 && !ok && !msg && !degraded) speak("Agent 没跑完：确认模型代理（18080）已启动", true);
   await loadCode(); await loadStatsHistory(); loadFaultRows();
   if (msg) speak(msg, true);
   renderTop();
 }
 
 /* ---------- 统计 / 历史 ---------- */
+function renderRecent(names) {
+  const grid = $("recentGrid"); if (!grid) return;
+  const rows = S.hist.filter(r => r.task !== "selftest").slice(0, 12);
+  $("recentCount").textContent = rows.length;
+  grid.innerHTML = rows.map(r => {
+    const cls = r.degraded ? "warn" : (r.ok ? "ok" : "bad");
+    const label = r.degraded ? "录播" : (r.ok ? "通过" : "未通过");
+    const lat = Object.values((r.faults || {}).tool_avg_ms || {}).map(Number).filter(v => v > 0);
+    const max = Math.max(...lat, 1);
+    const spark = lat.length
+      ? `<div class="spark">${lat.slice(0, 14).map(v => `<i style="height:${Math.max(12, Math.round(v / max * 100))}%"></i>`).join("")}</div>`
+      : '<div class="spark"><i style="height:28%"></i><i style="height:52%"></i><i style="height:36%"></i></div>';
+    return `<button class="rcard" data-task="${esc(r.task)}" title="${esc((r.at || "") + " · " + (r.label || r.task))}">
+      <div class="top"><span class="badge2 ${cls}">${label}</span><span class="ms">${r.seconds != null ? r.seconds + "s" : "—"}</span></div>
+      ${spark}
+      <div class="rname">${esc(names[r.task] || r.label || r.task)}</div>
+      <div class="rmeta">${r.turns ?? 0} 轮 · ${r.tool_calls ?? 0} 工具 · ${esc((r.at || "").slice(5, 16))}</div>
+    </button>`;
+  }).join("") || '<div class="empty">还没有运行记录</div>';
+  grid.querySelectorAll(".rcard").forEach(b => { b.onclick = () => { loadTask(b.dataset.task); showView("agent"); }; });
+}
+
 async function loadStatsHistory() {
   try {
     const [s, h] = await Promise.all([getJSON("/api/stats"), getJSON("/api/history")]);
     S.hist = h.rows || [];
-    const total = s.total || 0, passed = s.passed || 0;
-    $("kPass").textContent = total ? Math.round(passed / total * 100) + "%" : "—"; $("kPassH").textContent = total ? passed + " / " + total + " 次运行" : "还没有记录";
+    const total = s.total || 0, passed = s.passed || 0, deg = s.degraded || 0;
+    $("kPass").textContent = s.pass_rate != null ? s.pass_rate + "%" : "—";
+    $("kPassH").textContent = total ? passed + " / " + total + " 次完整运行" + (deg ? " · 另有 " + deg + " 次录播不计" : "") : (deg ? "只有 " + deg + " 次录播，没有完整运行" : "还没有记录");
     $("kRuns").textContent = total;
     const tasks = Object.values(s.by_task || {});
     const avg = (k) => tasks.length ? tasks.reduce((a, t) => a + (t[k] || 0), 0) / tasks.length : 0;
@@ -808,10 +868,11 @@ async function loadStatsHistory() {
     $("kFaultsH").textContent = "";
     const names = {selftest: "自检"};
     Object.assign(names, Object.fromEntries(S.projects.map(p => [p.id, p.title])));
+    renderRecent(names);
     $("histBody").innerHTML = S.hist.slice(0, 10).map(r => {
       const f = r.faults || {};
       const tok = r.tokens && r.tokens.total_tokens;
-      const res = r.degraded ? `<span class="res" style="color:#e3b341">⏱ 录播</span>` : r.ok ? `<span class="res ok">✔ 通过</span>` : (r.sim_ok === false ? `<span class="res bad" title="仿真有违约或未跑仿真">✖ 仿真未全绿</span>` : `<span class="res bad">✖ 未通过</span>`);
+      const res = r.degraded ? `<span class="res" style="color:#f5a524">⏱ 录播</span>` : r.ok ? `<span class="res ok">✔ 通过</span>` : (r.sim_ok === false ? `<span class="res bad" title="仿真有违约或未跑仿真">✖ 仿真未全绿</span>` : `<span class="res bad">✖ 未通过</span>`);
       return `<tr><td class="mono">${esc((r.at || "").slice(5, 16))}</td><td style="text-align:left">${esc(names[r.task] || r.label || r.task)}</td>
         <td style="text-align:left">${res}</td>
         <td>${r.turns}</td><td>${r.tool_calls}</td><td>${r.seconds}s${tok ? `<div style="font-size:10px;color:var(--dim)">${tok >= 1000 ? (tok / 1000).toFixed(1) + "k" : tok} tok</div>` : ""}</td><td>${f.total_faults ?? 0}</td></tr>`;
@@ -826,18 +887,18 @@ async function loadStatsHistory() {
       $("latTag").textContent = "最近 " + latN + " 次";
     } else { $("latBox").innerHTML = '<div class="empty">跑一次 agent 后有数据</div>'; $("latTag").textContent = ""; }
     renderSummaryCards();
-  } catch (e) {}
+  } catch (e) { speak("统计/历史加载失败：" + e.message, true); }
 }
 function drawTrend(vals) {
   const box = $("trend");
   if (!vals.length) { box.innerHTML = '<div class="empty">跑一次 agent 后有数据</div>'; return; }
   const W = 340, H = 150, padL = 8, padR = 8, padB = 18, padT = 16, max = Math.max(...vals, 10) * 1.1;
   const bw = (W - padL - padR) / vals.length;
-  let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="tg" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#1f6feb"/><stop offset="1" stop-color="#58a6ff"/></linearGradient></defs>`;
+  let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="tg" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#6d5efc"/><stop offset="1" stop-color="#7c6cff"/></linearGradient></defs>`;
   s += vals.map((v, i) => { const h = Math.max(3, v / max * (H - padT - padB)); const x = padL + i * bw + bw * 0.22, y = H - padB - h, w = bw * 0.56;
-    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="url(#tg)"/><text x="${x + w / 2}" y="${H - 5}" fill="#5b6470" font-size="9" text-anchor="middle">${v}s</text>`; }).join("");
+    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="url(#tg)"/><text x="${x + w / 2}" y="${H - 5}" fill="#5d6473" font-size="9" text-anchor="middle">${v}s</text>`; }).join("");
   const avg = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length), ay = H - padB - avg / max * (H - padT - padB);
-  s += `<line x1="${padL}" y1="${ay}" x2="${W - padR}" y2="${ay}" stroke="#d29922" stroke-dasharray="3 3" opacity=".8"/><text x="${padL + 2}" y="10" fill="#d29922" font-size="9">均值 ${avg}s</text></svg>`;
+  s += `<line x1="${padL}" y1="${ay}" x2="${W - padR}" y2="${ay}" stroke="#f5a524" stroke-dasharray="3 3" opacity=".8"/><text x="${padL + 2}" y="10" fill="#f5a524" font-size="9">均值 ${avg}s</text></svg>`;
   box.innerHTML = s;
 }
 
@@ -889,13 +950,63 @@ async function saveSpecNow(okMsg) {
   const r = await postJSON("/api/spec/save", {id: S.task, spec});
   if (r.error) { speak("保存失败：" + r.error, true); return; }
   speak(okMsg);
-  S.spec.inferred = false; $("infBar").style.display = "none"; $("bSpecRestore").style.display = "";
+  S.spec.inferred = false; $("infTag").style.display = "none"; $("bSpecRestore").style.display = "";
   await loadProjects(S.task); renderAll(); loadFaultRows();
 }
 $("bStart").onclick = start; $("bPause").onclick = pause; $("bStop").onclick = stop; $("bReset").onclick = reset;
 $("bPrev").onclick = () => stepBy(-1); $("bNext").onclick = () => stepBy(1);
+
+/* 键盘快捷键：空格 播放/暂停，← → 单步，Home 回到第 0 周期。输入框和按钮上不抢键。 */
+window.addEventListener("keydown", (e) => {
+  const t = e.target;
+  if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.tagName === "BUTTON" || t.isContentEditable)) return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === " ") { e.preventDefault(); pause(); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); stepBy(1); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); stepBy(-1); }
+  else if (e.key === "Home") { e.preventDefault(); stop(); }
+});
 $("bSpeed").onclick = () => { const sp = [1, 2, 4, 8]; S.speed = sp[(sp.indexOf(S.speed) + 1) % sp.length]; $("bSpeed").textContent = S.speed + "×"; speak("回放速度 " + S.speed + " 周期/帧"); };
 $("btnAgent").onclick = () => runAgent(S.task);
+
+/* ---------------- 首页：模式切换 + 输入卡片 + 快捷 ---------------- */
+const HERO_SUB = {
+  agent: "一句话描述控制需求，Agent 写 ST、校验、逐周期仿真，改到通过为止",
+  spec: "粘贴题面，AI 生成点表 / 步序 / 联锁草案，逐项确认后写入项目",
+  tests: "用 spec 里的用例跑当前代码，并做变异自检看用例能不能抓住错",
+  trend: "看趋势预警的演示数据，或让模型搜索判定阈值",
+};
+let HERO_MODE = "agent";
+function heroSync() {
+  const p = S.projects.find(x => x.id === S.task);
+  const m = (LLM && LLM.current && LLM.current.model) || "未配置";
+  $("heroProj").textContent = "项目：" + (p ? p.title : S.task);
+  $("heroModel").textContent = "模型：" + m;
+}
+function heroRun() {
+  const text = $("heroPrompt").value.trim();
+  if (HERO_MODE === "agent") {
+    if (!text) { speak("先写一句控制需求", true); $("heroPrompt").focus(); return; }
+    runAgent(S.task, text);
+  } else if (HERO_MODE === "spec") {
+    if (!text) { speak("先粘贴题面", true); $("heroPrompt").focus(); return; }
+    taskOpen(text);
+  } else if (HERO_MODE === "tests") {
+    showView("fault"); $("bRunTests").click();
+  } else {
+    showView("signal");
+  }
+}
+$("heroModes").querySelectorAll("button").forEach(b => { b.onclick = () => {
+  HERO_MODE = b.dataset.mode;
+  $("heroModes").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+  $("heroSub").textContent = HERO_SUB[HERO_MODE] || "";
+}; });
+$("heroQuick").querySelectorAll("button").forEach(b => { b.onclick = () => { $("heroPrompt").value = b.dataset.q || ""; $("heroPrompt").focus(); }; });
+$("heroUp").onclick = pickFile;
+$("heroRun").onclick = heroRun;
+$("heroPrompt").addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); heroRun(); } });
+$("recentAll").onclick = () => showView("log");
 $("btnSelf").onclick = () => runAgent("selftest");
 $("bExport").onclick = () => {
   const rows = S.spec?.fault_rows || [];
@@ -905,10 +1016,10 @@ $("bExport").onclick = () => {
   speak("已导出 " + rows.length + " 条故障记录");
 };
 $("bClear").onclick = async () => { const r = await postJSON("/api/faults/clear", {task: S.task}); speak("已清掉本题 " + r.removed + " 条记录"); loadFaultRows(); };
-$("bUseProject").onclick = async () => { await postJSON("/api/code/reset", {task: S.task, view: "base"}); await loadCode(); if (S.trace.length) await replay(true); speak("正在看工程版代码（候选版仍保留，刷新或再让 agent 跑可切回）"); };
-$("bAccept").onclick = () => codeAction("accept");
-$("bRollback").onclick = () => codeAction("rollback");
-$("bRestore").onclick = () => codeAction("restore");
+$("bUseProject").onclick = async () => { await postJSON("/api/code/reset", {task: S.task, view: "base"}); await loadCode(); if (S.trace.length) await replay(true); speak("正在看工程版（候选版仍保留）"); };
+$("bAccept").onclick = () => codeAction("accept", $("bAccept"));
+$("bRollback").onclick = () => codeAction("rollback", $("bRollback"));
+$("bRestore").onclick = () => codeAction("restore", $("bRestore"));
 /* ---------- 待确认点表：行内编辑 + 联锁编辑 ---------- */
 function bindPointEdit() {
   document.querySelectorAll("#v-points .ptedit [data-tag]").forEach(el => {
@@ -927,11 +1038,10 @@ function renderIlEdit() {
   const box = $("ilEdit"); if (!box) return;
   const ils = S.spec.interlocks || [];
   box.innerHTML = `<div style="font-size:11px;color:var(--dim);margin-top:4px">联锁规则（从代码 IF 条件抽出，${ils.length} 条${ils.some(r => r.inferred) ? " · ◆ 待确认" : ""}）</div>` +
-    ils.map((r, i) => `<div class="ilrow"><input class="nm" data-il="${i}" data-k="name" value="${esc(r.name)}" title="联锁名"${r.inferred ? ' style="border-color:rgba(210,153,34,.5)"' : ""}>
-      <span style="color:#59626e">→</span><input class="ru" data-il="${i}" data-k="rule" value="${esc(r.rule)}" placeholder="如：DoorLocked=0 → 下一周期 DrumFwd=0、DrumRev=0">
+    ils.map((r, i) => `<div class="ilrow"><input class="nm" data-il="${i}" data-k="name" value="${esc(r.name)}" title="联锁名"${r.inferred ? ' style="border-color:rgba(245,165,36,.5)"' : ""}>
+      <span style="color:#5d6473">→</span><input class="ru" data-il="${i}" data-k="rule" value="${esc(r.rule)}" placeholder="如：DoorLocked=0 → 下一周期 DrumFwd=0、DrumRev=0">
       <button class="ghost" data-ildel="${i}" style="padding:1px 7px;font-size:11px">×</button></div>`).join("") +
-    `<div class="ilrow"><input id="ilNew" class="ru" style="flex:1" placeholder="手动加一条：DoorLocked=0 → 下一周期 DrumFwd=0"><button class="ghost" id="ilAdd" style="padding:2px 8px;font-size:11px;white-space:nowrap">＋ 添加</button></div>
-    <div style="font-size:10.5px;color:var(--dim);margin-top:2px">写法：左侧条件写点位置值，右侧写期望；支持「持续 Ns」「when=any / state=N / state a–b」，默认下一周期生效。</div>`;
+    `<div class="ilrow"><input id="ilNew" class="ru" style="flex:1" placeholder="DoorLocked=0 → 下一周期 DrumFwd=0"><button class="ghost" id="ilAdd" style="padding:2px 8px;font-size:11px;white-space:nowrap">＋ 添加</button></div>`;
   box.querySelectorAll("[data-il]").forEach(el => { el.onchange = () => {
     const r = (S.spec.interlocks || [])[+el.dataset.il]; if (!r) return;
     r[el.dataset.k] = el.value.trim(); r.inferred = false;
@@ -966,23 +1076,29 @@ $("btnLlm").onclick = llmOpen;
 $("llmClose").onclick = () => { $("llmMask").style.display = "none"; };
 $("llmPreset").onchange = (e) => { const p = LLM.presets[+e.target.value]; if (!p) return; $("llmName").value = p.name; $("llmUrl").value = p.base_url; $("llmModel").value = p.model; if (p.key) $("llmKey").value = p.key; };
 $("llmSave").onclick = async () => {
-  const body = {name: $("llmName").value, base_url: $("llmUrl").value.trim(), model: $("llmModel").value.trim(), api_key: $("llmKey").value, temperature: parseFloat($("llmTemp").value || "0"), max_tokens: parseInt($("llmMax").value || "4096")};
-  const r = await postJSON("/api/llm/config", body);
-  if (r.error) { $("llmStatus").className = "frow bad"; $("llmStatus").textContent = "保存失败：" + r.error; return; }
-  LLM = r; llmFill(r.current);
-  $("llmStatus").className = "frow ok"; $("llmStatus").textContent = "已保存到 config/llm.json · 下次点「让 agent 做本题」生效";
+  const btn = $("llmSave"); busy(btn, true, "保存中");
+  try {
+    const body = {name: $("llmName").value, base_url: $("llmUrl").value.trim(), model: $("llmModel").value.trim(), api_key: $("llmKey").value, temperature: parseFloat($("llmTemp").value || "0"), max_tokens: parseInt($("llmMax").value || "4096")};
+    const r = await postJSON("/api/llm/config", body);
+    if (r.error) { $("llmStatus").className = "frow bad"; $("llmStatus").textContent = "保存失败：" + r.error; return; }
+    LLM = r; llmFill(r.current);
+    $("llmStatus").className = "frow ok"; $("llmStatus").textContent = "已保存";
+  } finally { busy(btn, false); }
 };
 $("llmReset").onclick = async () => { const r = await postJSON("/api/llm/config/reset", {}); LLM = r; llmFill(r.current); $("llmStatus").className = "frow"; $("llmStatus").textContent = "已删除 llm.json，回到 .env 配置"; };
 $("llmTest").onclick = async () => {
-  $("llmStatus").className = "frow"; $("llmStatus").textContent = "正在测试（先保存再测的是已保存配置；未保存的改动请先点保存）…";
-  const r = await postJSON("/api/llm/test", {});
-  $("llmStatus").className = "frow " + (r.ok ? "ok" : "bad");
-  $("llmStatus").textContent = r.ok ? `✔ 连通 · ${r.ms}ms · ${r.base_url} · ${r.model}\n回答：${r.reply}` : "✖ " + r.error + "\n检查：key 是否有效、base_url 是否带 /v1、本地代理是否已启动";
+  const btn = $("llmTest"); busy(btn, true, "测试中");
+  $("llmStatus").className = "frow"; $("llmStatus").textContent = "正在测试已保存的配置…";
+  try {
+    const r = await postJSON("/api/llm/test", {});
+    $("llmStatus").className = "frow " + (r.ok ? "ok" : "bad");
+    $("llmStatus").textContent = r.ok ? `✔ 连通 · ${r.ms}ms · ${r.base_url} · ${r.model}\n回答：${r.reply}` : "✖ " + r.error;
+  } finally { busy(btn, false); }
 };
 /* ---------- 阶段 B：题面 → AI 草案 → 逐项确认 ---------- */
 let TD = { draft: null, diff: null, sel: {}, results: {}, timer: null };
 const CHG = {add: "新增", mod: "修改", del: "移除", same: "相同"};
-function taskStatus(msg, cls) { const el = $("taskStatus"); el.textContent = msg; el.style.color = cls === "ok" ? "#7ee787" : cls === "bad" ? "#ff9a94" : "var(--dim)"; }
+function taskStatus(msg, cls) { const el = $("taskStatus"); el.textContent = msg; el.style.color = cls === "ok" ? "#3ecf8e" : cls === "bad" ? "#ff5c6c" : "var(--dim)"; }
 function normIssues(list) {  // 兼容旧草案：字符串 → note
   return (list || []).map(x => typeof x === "string" ? {level: "note", text: x} : x);
 }
@@ -1000,10 +1116,10 @@ function defaultSel(d) {
   });
   return sel;
 }
-function taskOpen() {
+function taskOpen(prefill) {
   $("taskProj").textContent = "项目：" + (S.spec?.title || S.task);
   getJSON("/api/spec/draft?id=" + encodeURIComponent(S.task)).then(r => {
-    $("taskText").value = r.task_text || "";
+    $("taskText").value = prefill || r.task_text || "";
     TD.draft = r.draft; TD.diff = r.diff; TD.results = {};
     if (r.draft) { TD.sel = defaultSel(r.diff); renderTaskDiff(r.diff); renderIssues(r.draft._issues); }
     else { $("taskDiff").innerHTML = ""; $("taskIssues").style.display = "none"; $("taskApplyBar").style.display = "none"; }
@@ -1027,40 +1143,40 @@ function renderTaskDiff(d) {
   if (!d) return;
   const row = (c, cells, cls) => `<tr class="${c}${cls ? " " + cls : ""}">${cells}</tr>`;
   const nw = (s) => `<span class="nw">${esc(s)}</span>`;
-  const pk = (p) => p ? `<span class="nw">${esc(p.dir)} ${esc(p.addr)}</span> · ${nw(p.cn)}${p.unit ? " [" + esc(p.unit) + "]" : ""}${p.alarm ? " ⚠" + nw(p.alarm) : ""}` : '<span style="color:#59626e">—</span>';
+  const pk = (p) => p ? `<span class="nw">${esc(p.dir)} ${esc(p.addr)}</span> · ${nw(p.cn)}${p.unit ? " [" + esc(p.unit) + "]" : ""}${p.alarm ? " ⚠" + nw(p.alarm) : ""}` : '<span style="color:#5d6473">—</span>';
   let html = "";
   const pts = d.points, pDel = pts.filter(x => x.change === "del").length;
   html += `<div class="dsec">${secHead("points", "点表", `${pts.filter(x => x.change !== "same").length} 处变化 / 共 ${pts.length}${pDel ? `（含 ${pDel} 个"移除"，勾了才删）` : ""}`, pts)}
     <table class="dtb"><tr><th style="width:30px"></th><th style="width:110px">Tag</th><th>当前</th><th>草案</th></tr>` +
     pts.map(x => row(x.change, `<td>${rowBox("points", x)}</td><td class="mono">${esc(x.tag)}</td><td class="${x.change === "del" && !(TD.sel.points || new Set()).has(x.key) ? "unsel" : ""}">${pk(x.old)}</td><td>${pk(x.new)}</td>`)).join("") + `</table></div>`;
-  const sk = (s) => s ? `<b>${nw(s.name)}</b><br><span style="color:#8b949e">动作：${esc(s.act || "—")}</span><br><span style="color:#8b949e">跳转：${esc(s.cond || "—")}</span>` : '<span style="color:#59626e">—</span>';
+  const sk = (s) => s ? `<b>${nw(s.name)}</b><br><span style="color:#8f96a5">动作：${esc(s.act || "—")}</span><br><span style="color:#8f96a5">跳转：${esc(s.cond || "—")}</span>` : '<span style="color:#5d6473">—</span>';
   const st = d.steps;
   html += `<div class="dsec">${secHead("steps", "步序", `${st.filter(x => x.change !== "same").length} 处变化`, st)}
     <table class="dtb"><tr><th style="width:30px"></th><th style="width:50px">步</th><th>当前</th><th>草案</th></tr>` +
     st.map(x => row(x.change, `<td>${rowBox("steps", x)}</td><td class="mono">S${x.n}</td><td class="${x.change === "del" && !(TD.sel.steps || new Set()).has(x.key) ? "unsel" : ""}">${sk(x.old)}</td><td>${sk(x.new)}</td>`)).join("") + `</table></div>`;
-  const rk = (r) => r ? `<b>${nw(r.name)}</b>：${esc(r.rule)}${r.when && r.when !== "any" ? ` <span class="chg mod">${esc(r.when)}</span>` : ""}${r._unreachable ? ' <span class="chg hold" title="演示表太短，回放里触发不到；应用时会自动拉长演示表">演示表内触发不到</span>' : ""}<br><span style="color:#8b949e">${esc(r.action || "")}</span>` : '<span style="color:#59626e">—</span>';
+  const rk = (r) => r ? `<b>${nw(r.name)}</b>：${esc(r.rule)}${r.when && r.when !== "any" ? ` <span class="chg mod">${esc(r.when)}</span>` : ""}${r._unreachable ? ' <span class="chg hold" title="演示表太短，回放里触发不到；应用时会自动拉长演示表">演示表内触发不到</span>' : ""}<br><span style="color:#8f96a5">${esc(r.action || "")}</span>` : '<span style="color:#5d6473">—</span>';
   const il = d.interlocks, nBad = il.filter(x => x.invalid).length;
-  html += `<div class="dsec">${secHead("interlocks", "联锁", `${il.filter(x => x.change !== "same").length} 处变化${nBad ? ` · <span style="color:#ff9a94">${nBad} 条不可用，已默认不勾</span>` : ""}`, il)}
+  html += `<div class="dsec">${secHead("interlocks", "联锁", `${il.filter(x => x.change !== "same").length} 处变化${nBad ? ` · <span style="color:#ff5c6c">${nBad} 条不可用，已默认不勾</span>` : ""}`, il)}
     <table class="dtb"><tr><th style="width:30px"></th><th>当前</th><th>草案</th></tr>` +
     il.map(x => row(x.change, `<td>${rowBox("interlocks", x, !!x.invalid)}</td><td class="${x.change === "del" && !(TD.sel.interlocks || new Set()).has(x.key) ? "unsel" : ""}">${rk(x.old)}</td><td>${x.invalid ? `<span class="chg err">不可用：${esc(x.invalid)}</span> ` : ""}${rk(x.new)}</td>`, x.invalid ? "invalid" : "")).join("") + `</table></div>`;
   if (d.safety && d.safety.length) {
-    const sk2 = (r) => r ? `<b>${nw(r.name)}</b>：${esc(r.rule)}` : '<span style="color:#59626e">—</span>';
+    const sk2 = (r) => r ? `<b>${nw(r.name)}</b>：${esc(r.rule)}` : '<span style="color:#5d6473">—</span>';
     html += `<div class="dsec">${secHead("safety", "安全规则", `${d.safety.length} 条 · 扫全程，出现即红`, d.safety)}
       <table class="dtb"><tr><th style="width:30px"></th><th>当前</th><th>草案</th></tr>` +
       d.safety.map(x => row(x.change, `<td>${rowBox("safety", x, !!x.invalid)}</td><td>${sk2(x.old)}</td><td>${x.invalid ? `<span class="chg err">不可用：${esc(x.invalid)}</span> ` : ""}${sk2(x.new)}</td>`, x.invalid ? "invalid" : "")).join("") + `</table></div>`;
   }
-  const dj = (demo) => demo ? `${demo.cycles} 周期 · ${Object.keys(demo.injections || {}).length} 个注入点<br><span class="mono" style="color:#8b949e;font-size:11px">${esc(JSON.stringify(demo.injections || {}).slice(0, 160))}…</span>` : '<span style="color:#59626e">—</span>';
+  const dj = (demo) => demo ? `${demo.cycles} 周期 · ${Object.keys(demo.injections || {}).length} 个注入点<br><span class="mono" style="color:#8f96a5;font-size:11px">${esc(JSON.stringify(demo.injections || {}).slice(0, 160))}…</span>` : '<span style="color:#5d6473">—</span>';
   html += `<div class="dsec"><div class="dh"><input type="checkbox" data-sec="demo" checked> 演示注入表</div><table class="dtb"><tr><th style="width:30px"></th><th>当前</th><th>草案</th></tr>` +
     row(d.demo ? "mod" : "same", `<td></td><td>${dj(S.spec.demo)}</td><td>${dj(d.demo)}</td>`) + `</table></div>`;
   if (d.tests && d.tests.length) {
     const nInv = d.tests.filter(t => t.invalid).length;
-    html += `<div class="dsec">${secHead("tests", "用例", `${d.tests.length} 条${nInv ? ` · <span style="color:#ff9a94">${nInv} 条不可执行</span>` : ""}`, d.tests)}
+    html += `<div class="dsec">${secHead("tests", "用例", `${d.tests.length} 条${nInv ? ` · <span style="color:#ff5c6c">${nInv} 条不可执行</span>` : ""}`, d.tests)}
       <button class="ghost" id="taskTestRun" style="margin-left:auto;padding:2px 9px;font-size:11px">▶ 试跑用例（含变异自检）</button></div>
       <table class="dtb"><tr><th style="width:30px"></th><th style="width:34%">名称</th><th>期望</th><th style="width:28%">试跑结果</th></tr>` +
       d.tests.map(t => {
         const r = TD.results[t.key];
-        const res = !r ? '<span style="color:#59626e">—</span>'
-          : `<span class="tres ${esc(TRES[r.verdict]?.[1] || "")}">${esc(TRES[r.verdict]?.[0] || r.verdict)}</span><br><span style="color:#8b949e;font-size:11px">${esc(r.detail || "")}</span>`;
+        const res = !r ? '<span style="color:#5d6473">—</span>'
+          : `<span class="tres ${esc(TRES[r.verdict]?.[1] || "")}">${esc(TRES[r.verdict]?.[0] || r.verdict)}</span><br><span style="color:#8f96a5;font-size:11px">${esc(r.detail || "")}</span>`;
         return row("add", `<td>${rowBox("tests", {key: t.key}, !!t.invalid)}</td><td>${esc(t.name)}${t.invalid ? `<br><span class="chg err">不可执行：${esc(t.invalid)}</span>` : ""}</td><td class="mono" style="font-size:11px">${esc(JSON.stringify(t.expect || {}))}</td><td>${res}</td>`, t.invalid ? "invalid" : "");
       }).join("") + `</table></div>`;
   }
@@ -1107,7 +1223,7 @@ function taskPoll() {
   };
   step(); TD.timer = setInterval(step, 1000);
 }
-$("btnTask").onclick = taskOpen;
+$("btnTask").onclick = () => taskOpen();
 $("taskClose").onclick = () => { $("taskMask").style.display = "none"; clearInterval(TD.timer); TD.timer = null; };
 $("taskSave").onclick = async () => {
   const r = await postJSON("/api/task/save", {id: S.task, text: $("taskText").value});
@@ -1121,10 +1237,13 @@ $("taskDraftGet").onclick = async () => {
   taskStatus("已载入上次草案（" + (r.draft._model || "") + "，" + (r.draft._secs || "?") + "s）");
 };
 $("taskGen").onclick = async () => {
+  const btn = $("taskGen"); busy(btn, true, "生成中");
   taskStatus("已提交，模型开始整理题面…");
-  const r = await postJSON("/api/spec/draft/start", {id: S.task, text: $("taskText").value});
-  if (r.error) { taskStatus("生成失败：" + r.error, "bad"); return; }
-  taskPoll();
+  try {
+    const r = await postJSON("/api/spec/draft/start", {id: S.task, text: $("taskText").value});
+    if (r.error) { taskStatus("生成失败：" + r.error, "bad"); return; }
+    taskPoll();
+  } finally { busy(btn, false); }
 };
 $("taskCancel").onclick = async () => { await postJSON("/api/spec/draft/cancel", {id: S.task}); taskPoll(); };
 $("taskApply").onclick = async () => {
@@ -1149,7 +1268,7 @@ $("bSpecRestore").onclick = async () => {
 };
 setInterval(tick, 260);
 
-$("ver").textContent = "v11 · 路线B RSI";
+$("ver").textContent = "v12 · 路线B 阈值自搜索";
 
 /* ================= 趋势预警（路线B）=================
    前端只负责播放与画图；RSI / 斜率 / R² / 判定全部来自后端纯计算接口（同一游标结果恒定）。 */
@@ -1168,8 +1287,8 @@ function sigSpark(row, vals) {
   let d = "";
   vals.forEach((v, i) => { d += (i ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1); });
   let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="width:100%;height:56px;display:block">`;
-  if (row.trip) s += `<line x1="0" x2="${W}" y1="${y(row.trip)}" y2="${y(row.trip)}" stroke="#f85149" stroke-width="1" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>`;
-  s += `<path d="${d}" fill="none" stroke="#58a6ff" stroke-width="1.6" vector-effect="non-scaling-stroke"/>`;
+  if (row.trip) s += `<line x1="0" x2="${W}" y1="${y(row.trip)}" y2="${y(row.trip)}" stroke="#ff5c6c" stroke-width="1" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>`;
+  s += `<path d="${d}" fill="none" stroke="#7c6cff" stroke-width="1.6" vector-effect="non-scaling-stroke"/>`;
   if (vals.length) { const i = vals.length - 1; s += `<circle cx="${x(i)}" cy="${y(vals[i])}" r="3.2" fill="#fff"/>`; }
   if (vals.length >= 2) s += `<rect x="0" y="0" width="${x(vals.length - 1)}" height="${H}" fill="none"/>`;
   return s + "</svg>";
@@ -1193,17 +1312,17 @@ function sigRender(a) {
   $("sigDotR").style.left = (st.rsi == null ? 0 : st.rsi) + "%";
   $("sigDotR").className = "dot" + (st.rsi != null && st.rsi >= 70 ? " red" : "");
   $("sigThr").textContent = "阈值判定：" + a.threshold_verdict;
-  $("sigThrV").textContent = st.value == null ? "—" : st.value.toFixed(1) + " ℃"; $("sigThrV").style.color = st.value >= 125 ? "#ff9a94" : "";
+  $("sigThrV").textContent = st.value == null ? "—" : st.value.toFixed(1) + " ℃"; $("sigThrV").style.color = st.value >= 125 ? "#ff5c6c" : "";
   $("sigRsi").textContent = "RSI 判定：" + a.rsi_verdict;
-  $("sigRsiV").textContent = st.rsi == null ? "—" : "RSI " + st.rsi.toFixed(0); $("sigRsiV").style.color = st.verdict === "early" ? "#ff9a94" : "";
-  const sv = (t) => `<span style="color:#c9d1d9;font-weight:600">${t}</span>`;
-  $("sigS1").innerHTML = `定子 ${sv((st.value ?? 0).toFixed(1) + " ℃")}（RSI ${st.rsi == null ? "—" : st.rsi.toFixed(0)}，温升 ${st.slope == null ? "—" : st.slope.toFixed(2)} ℃/min，R² ${st.r2 == null ? "—" : st.r2.toFixed(2)}）；冷却系统 <span style="font-weight:600;color:${cool.value === 0 ? "#ff9a94" : "#7ee787"}">${cool.verdict_cn}</span>`;
+  $("sigRsiV").textContent = st.rsi == null ? "—" : "RSI " + st.rsi.toFixed(0); $("sigRsiV").style.color = st.verdict === "early" ? "#ff5c6c" : "";
+  const sv = (t) => `<span style="color:#eceef3;font-weight:600">${t}</span>`;
+  $("sigS1").innerHTML = `定子 ${sv((st.value ?? 0).toFixed(1) + " ℃")}（RSI ${st.rsi == null ? "—" : st.rsi.toFixed(0)}，温升 ${st.slope == null ? "—" : st.slope.toFixed(2)} ℃/min，R² ${st.r2 == null ? "—" : st.r2.toFixed(2)}）；冷却系统 <span style="font-weight:600;color:${cool.value === 0 ? "#ff5c6c" : "#3ecf8e"}">${cool.verdict_cn}</span>`;
   $("sigS2").textContent = a.summary.replace(/^\[[A-Z_]+\]\s*/, "");
-  $("sigS3").innerHTML = st.verdict === "early" ? `<b style="color:#ff9a94">${st.action}</b>（预计 ${a.eta_min} 分钟到 125 ℃，跳闸线之前还有时间处置）`
+  $("sigS3").innerHTML = st.verdict === "early" ? `<b style="color:#ff5c6c">${st.action}</b>（预计 ${a.eta_min} 分钟到 125 ℃，跳闸线之前还有时间处置）`
     : st.verdict === "noise" ? "检查信号质量与接线，不报警" : st.verdict === "slow" ? "记录，继续观察" : "无";
   $("sigSum").className = "sigsum" + (st.verdict === "early" ? " red" : "");
   $("nvSignal").textContent = st.verdict === "early" ? "⚠ 早期热故障" : (st.verdict === "slow" ? "缓慢升温" : (st.verdict === "noise" ? "抖动" : "正常"));
-  $("nvSignal").style.color = st.verdict === "early" ? "#ff9a94" : "";
+  $("nvSignal").style.color = st.verdict === "early" ? "#ff5c6c" : "";
 }
 async function sigSet(c) {
   SIG.cur = Math.max(0, Math.min(c, 40));
@@ -1225,7 +1344,7 @@ async function sigLoadDatasets() {
   if (r.error) return;
   SIG.ds = r.datasets; SIG.inject = !!r.inject;
   $("sigDs").innerHTML = r.datasets.filter((d) => !d.blind).map((d) => `<option value="${d.kind}">${d.name}${d.demo ? "" : "（验收用）"}</option>`).join("");
-  $("sigDesc").textContent = ((r.datasets.find((d) => d.kind === SIG.kind) || {}).desc || "") + (r.kept_rounds.length ? `　·　当前 harness 已由 RSI 改进（保留 ${r.kept_rounds.length} 轮）` : "");
+  $("sigDesc").textContent = ((r.datasets.find((d) => d.kind === SIG.kind) || {}).desc || "") + (r.kept_rounds.length ? `　·　当前阈值已由自搜索改动（保留 ${r.kept_rounds.length} 轮）` : "");
   $("sigDs").onchange = () => { sigStop(); SIG.kind = $("sigDs").value; $("sigDesc").textContent = (SIG.ds.find((d) => d.kind === SIG.kind) || {}).desc || ""; sigSet(SIG.cur); };
   $("sigDesc").textContent = (SIG.ds.find((d) => d.kind === SIG.kind) || {}).desc || "";
   sigInjectPaint();
@@ -1258,17 +1377,17 @@ $("sigRows").innerHTML = SIG.rows.map((r, k) => `<div class="sigrow grey" id="si
 </div>`).join("");
 SIG.ready = (async () => { try { await sigLoadDatasets(); } catch (e) { console.error(e); } })();
 
-/* ================= 自我改进 RSI（路线B）=================
+/* ================= 阈值自搜索（路线B）=================
    页面只负责画：得分曲线、harness 参数对照、改进记忆。循环在后端线程里跑。 */
 let RSI_TIMER = null;
 function rsiChart(hist) {
   const W = 600, H = 220, L = 36, R = 12, T = 14, B = 26;
-  const pts = [{round: 0, train: hist.length ? hist[0].train_before : null, ood: null}, ...hist.map(h => ({round: h.round, train: h.train_after, ood: h.ood ?? null}))];
+  const pts = [{round: 0, train: hist.length ? hist[0].train_before : null, ood: null}, ...hist.map(h => ({round: h.round, train: h.train_after, ood: h.blind_after ?? null}))];
   const n = Math.max(6, pts.length - 1);
   const x = (r) => L + r / n * (W - L - R), y = (v) => T + (1 - (v ?? 0) / 100) * (H - T - B);
   let s = "";
-  for (let g = 0; g <= 100; g += 25) s += `<line x1="${L}" x2="${W - R}" y1="${y(g)}" y2="${y(g)}" stroke="#2b3441" stroke-width="1"/><text x="${L - 6}" y="${y(g) + 4}" fill="#8b949e" font-size="10" text-anchor="end">${g}</text>`;
-  for (let r = 0; r <= n; r++) s += `<text x="${x(r)}" y="${H - 8}" fill="#8b949e" font-size="10" text-anchor="middle">${r ? "第" + r + "轮" : "起点"}</text>`;
+  for (let g = 0; g <= 100; g += 25) s += `<line x1="${L}" x2="${W - R}" y1="${y(g)}" y2="${y(g)}" stroke="#2b2f38" stroke-width="1"/><text x="${L - 6}" y="${y(g) + 4}" fill="#8f96a5" font-size="10" text-anchor="end">${g}</text>`;
+  for (let r = 0; r <= n; r++) s += `<text x="${x(r)}" y="${H - 8}" fill="#8f96a5" font-size="10" text-anchor="middle">${r ? "第" + r + "轮" : "起点"}</text>`;
   const line = (key, color) => {
     const segs = []; let cur = [];
     pts.forEach(p => { if (p[key] == null) { if (cur.length > 1) segs.push(cur); cur = []; } else cur.push(p); });
@@ -1276,13 +1395,13 @@ function rsiChart(hist) {
     return segs.map(seg => `<polyline fill="none" stroke="${color}" stroke-width="2" points="${seg.map(p => x(p.round) + "," + y(p[key])).join(" ")}"/>` +
       seg.map(p => `<circle cx="${x(p.round)}" cy="${y(p[key])}" r="3.5" fill="${color}"/><text x="${x(p.round)}" y="${y(p[key]) - 7}" fill="${color}" font-size="10" text-anchor="middle">${p[key]}</text>`).join("")).join("");
   };
-  $("rsiChart").innerHTML = s + line("train", "#58a6ff") + line("ood", "#e3b341");
+  $("rsiChart").innerHTML = s + line("train", "#7c6cff") + line("ood", "#f5a524");
   const last = hist[hist.length - 1];
-  $("rsiChartTag").textContent = hist.length ? `训练 ${hist[0].train_before} → ${last.train_after}` : "";
+  $("rsiChartTag").textContent = hist.length ? `训练 ${hist[0].train_before} → ${last.train_after}　盲测 ${last.blind_before ?? "—"} → ${last.blind_after ?? "—"}` : "";
 }
 function rsiRender(st) {
   $("rsiMsg").textContent = st.running ? `运行中 第 ${st.done}/${st.rounds} 轮 · ${st.message}` : (st.message || "—");
-  $("nvRsi").textContent = st.running ? `改进中 ${st.done}/${st.rounds}` : (st.history.length ? `${st.kept_rounds.length} 轮保留` : "未运行");
+  $("nvRsi").textContent = st.running ? `搜索中 ${st.done}/${st.rounds}` : (st.history.length ? `${st.kept_rounds.length} 轮保留` : "未运行");
   $("rsiParams").innerHTML = st.params.map(p => `<tr class="${p.changed ? "chg" : ""}"><td>${p.key}</td><td>基线 ${p.base}</td><td>当前 ${p.cur}</td></tr>`).join("");
   $("rsiTpl").innerHTML = st.templates_changed.length ? `结论句模板已改写：${st.templates_changed.join("、")}` : "结论句模板：基线（未改）";
   const hist = st.history;
@@ -1292,20 +1411,21 @@ function rsiRender(st) {
       <td class="l" style="color:var(--dim)">${(h.rationale || "—").replace(/^['"\s]+|['"\s]+$/g, "").replace(/\\n/g, " ")}</td>
       <td class="l" style="color:var(--dim)">${(h.expect || "—").replace(/^['"\s]+|['"\s]+$/g, "").replace(/\\n/g, " ")}</td>
       <td class="l">${h.train_before} → <b>${h.train_after}</b></td>
-      <td class="l">${h.ood ?? "—"}</td>
+      <td class="l">${h.blind_before ?? "—"} → <b>${h.blind_after ?? "—"}</b></td>
       <td class="l">${h.kept ? `<span class="k y">保留</span>` : `<span class="k n">撤回</span>`} <span style="color:var(--dim)">${h.pruned || ""}</span></td>
-    </tr>`).join("") : `<tr><td colspan="7" class="empty">还没跑。点「从拍脑袋初版开始改进」。</td></tr>`;
+    </tr>`).join("") : `<tr><td colspan="7" class="empty">还没跑</td></tr>`;
   rsiChart(hist);
 }
-async function rsiLoad() { const st = await getJSON("/api/rsi/state"); if (!st.error) rsiRender(st); return st; }
+async function rsiLoad() { const st = await getJSON("/api/tune/state"); if (!st.error) rsiRender(st); return st; }
 function rsiWatch() {
   if (RSI_TIMER) clearInterval(RSI_TIMER);
   RSI_TIMER = setInterval(async () => { const st = await rsiLoad(); if (!st.running) { clearInterval(RSI_TIMER); RSI_TIMER = null; sigSet(SIG.cur); } }, 2500);
 }
-$("rsiStart").onclick = async () => { await postJSON("/api/rsi/start", {rounds: 6, from: "naive"}); rsiWatch(); };
-$("rsiStart2").onclick = async () => { await postJSON("/api/rsi/start", {rounds: 3, from: "current"}); rsiWatch(); };
-$("rsiBase").onclick = async () => { const r = await postJSON("/api/rsi/reset", {}); if (r.error) speak(r.error, true); else { speak("已装回人工验证的基线 harness，改进记忆已清空"); rsiLoad(); sigSet(SIG.cur); } };
+$("rsiStart").onclick = async () => { await postJSON("/api/tune/start", {rounds: 6, from: "naive"}); rsiWatch(); };
+$("rsiStart2").onclick = async () => { await postJSON("/api/tune/start", {rounds: 3, from: "current"}); rsiWatch(); };
+$("rsiBase").onclick = async () => { const r = await postJSON("/api/tune/reset", {}); if (r.error) speak(r.error, true); else { speak("已装回人工验证的基线阈值，搜索记忆已清空"); rsiLoad(); sigSet(SIG.cur); } };
 rsiLoad();
+getJSON("/api/llm/config").then(r => { LLM = r; heroSync(); }).catch(() => {});
 (async () => {
   const q = new URLSearchParams(location.search);
   const hv = (location.hash || "").replace("#", "") || q.get("view");

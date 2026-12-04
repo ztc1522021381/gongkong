@@ -12,10 +12,6 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
-
-HERE = Path(__file__).resolve().parent
-POINTS_DIR = HERE / "points"
 
 _VAR_BLOCK = re.compile(r"VAR(_INPUT|_OUTPUT|_GLOBAL|_TEMP)?\s*(.*?)END_VAR", re.S | re.I)
 _DECL = re.compile(r"^\s*([A-Za-z_]\w*)\s*(?:,\s*[A-Za-z_]\w*)*\s*:\s*([A-Za-z_]\w*)", re.M)

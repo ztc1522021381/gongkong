@@ -1,4 +1,4 @@
-# 工业智能体初级 - 首次安装脚本（Windows）
+﻿# 工业智能体初级 - 首次安装脚本（Windows）
 # 作用：建虚拟环境 -> 装依赖 -> 补齐 PLC 引擎 -> 生成 .env -> 跑一次离线自检
 # 用法：右键“使用 PowerShell 运行”，或在终端里执行  powershell -ExecutionPolicy Bypass -File setup.ps1
 
