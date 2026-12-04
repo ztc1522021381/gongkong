@@ -1,0 +1,17 @@
+# 工业智能体初级 · 忽略清单
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+out/
+.env
+*.log
+
+# 旧稿与临时备份
+*.bak
+*.bak.html
+*.rename_bak
+_boot_*.txt
+
+# dsh-plugin 里的引擎副本：由 setup.ps1 从 bin/plc.exe 复制，避免同一份 122MB 文件入库两次
+dsh-plugin/engine/plc.exe

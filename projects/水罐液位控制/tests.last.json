@@ -1,0 +1,108 @@
+{
+  "at": "2026-12-03 20:29:39",
+  "code_source": "project",
+  "code_hash": "b29c86c002",
+  "code_is_candidate": false,
+  "spec_hash": "f2ee402fba",
+  "results": [
+    {
+      "key": "add:0",
+      "name": "正常流程",
+      "states": [
+        1,
+        2,
+        0
+      ],
+      "interlocks": [
+        "空罐禁进水"
+      ],
+      "safety": [],
+      "pass_": true,
+      "detail": "全部期望满足 · 变异自检：抓住 8/10",
+      "cycles_run": 200,
+      "killed": 8,
+      "mutants": 10,
+      "verdict": "pass"
+    },
+    {
+      "key": "add:1",
+      "name": "空罐禁止进水",
+      "states": [
+        0,
+        1
+      ],
+      "interlocks": [
+        "空罐禁进水"
+      ],
+      "safety": [],
+      "pass_": false,
+      "detail": "c4 FillValve 期望 0 实际 1；c6 FillValve 期望 0 实际 1",
+      "cycles_run": 100,
+      "verdict": "fail"
+    },
+    {
+      "key": "add:2",
+      "name": "待机直接排水",
+      "states": [
+        0
+      ],
+      "interlocks": [
+        "故障复位",
+        "空罐禁进水"
+      ],
+      "safety": [],
+      "pass_": false,
+      "detail": "c2 DrainValve 期望 1 实际 0",
+      "cycles_run": 100,
+      "verdict": "fail"
+    },
+    {
+      "key": "add:3",
+      "name": "高液位超时置故障",
+      "states": [],
+      "interlocks": [],
+      "safety": [],
+      "verdict": "invalid",
+      "detail": "引用了 ST 里不存在的变量：Fault"
+    },
+    {
+      "key": "add:4",
+      "name": "DrainBtn复位故障",
+      "states": [],
+      "interlocks": [],
+      "safety": [],
+      "verdict": "invalid",
+      "detail": "引用了 ST 里不存在的变量：Fault"
+    }
+  ],
+  "coverage": {
+    "interlocks": {
+      "total": 4,
+      "hit": 2,
+      "missed": [
+        "高液位超时停进水",
+        "故障锁定"
+      ],
+      "invalid": [
+        "LevelLow 触发"
+      ]
+    },
+    "steps": {
+      "total": 3,
+      "hit": 3,
+      "missed": []
+    },
+    "safety": {
+      "total": 0,
+      "violated": 0
+    },
+    "pass": 1,
+    "fail": 2,
+    "weak": 0,
+    "invalid": 2,
+    "noscn": 0,
+    "killed": 8,
+    "mutants": 10,
+    "total": 5
+  }
+}

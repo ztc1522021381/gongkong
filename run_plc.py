@@ -1,0 +1,361 @@
+"""End-to-end: RuSTy ST -> LLVM IR -> JIT -> 扫描周期仿真.
+
+No C compiler, no linker, no interpreter. Pure Python + llvmlite.
+
+Usage:
+    python run_plc.py src/basic.st --cycles 5
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+import llvmlite.binding as llvm
+
+import layout
+
+HERE = Path(__file__).resolve().parent
+PLC_EXE = HERE / "bin" / "plc.exe"
+
+
+# ---------------------------------------------------------------- compile ---
+@dataclass
+class Diagnostics:
+    ok: bool
+    syntax_errors: list[str]
+    messages: list[str]
+    raw: str
+
+
+def check_st(src: Path, plc_exe: Path = PLC_EXE) -> Diagnostics:
+    """Run `plc --check`. Needs no linker and no LLVM toolchain."""
+    proc = subprocess.run(
+        [str(plc_exe), str(src), "--check", "--error-format=clang"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    out = (proc.stdout or "") + (proc.stderr or "")
+    errors = [ln for ln in out.splitlines() if "error" in ln.lower()]
+    return Diagnostics(ok=proc.returncode == 0, syntax_errors=errors, messages=out.splitlines(), raw=out)
+
+
+def compile_to_ir(src: Path, out: Path, plc_exe: Path = PLC_EXE) -> Path:
+    """Emit a single-module LLVM IR file. No linker required."""
+    proc = subprocess.run(
+        [str(plc_exe), str(src), "--ir", "--single-module", "-O", "none", "--fno-ident", "-o", str(out)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0 or not out.exists():
+        raise RuntimeError(f"IR generation failed:\n{proc.stdout}\n{proc.stderr}")
+    return out
+
+
+# -------------------------------------------------------------------- JIT ---
+class JitRuntime:
+    """Load RuSTy IR in-process and expose each PROGRAM as a callable cycle.
+
+    重要：MCJIT 的 engine 一旦被回收，它分配的可执行内存就失效了。如果进程里
+    连续创建多个 engine，旧 engine 的代码段可能被新 engine 复用/覆写，表现为
+    「变量读到垃圾值」。所以这里用类级单例池：同一个 engine 只保留一个，
+    新程序加载时先彻底 release 旧的。
+    """
+
+    _live: list["JitRuntime"] = []
+
+    def __init__(self) -> None:
+        llvm.initialize_native_target()
+        llvm.initialize_native_asmprinter()
+        self.target = llvm.Target.from_default_triple()
+        self.tm = self.target.create_target_machine()
+        self.td = llvm.create_target_data(str(self.tm.target_data))
+        self.engine: llvm.ExecutionEngine | None = None
+        self.module: llvm.ModuleRef | None = None
+        self.backing: llvm.ModuleRef | None = None
+        self.layouts: dict[str, layout.PouLayout] = {}
+        self._buffers: dict[str, ctypes.Array] = {}
+        self._fns: dict[str, object] = {}
+
+    def close(self) -> None:
+        self._fns.clear()
+        self._buffers.clear()
+        self.layouts = {}
+        if self.engine is not None:
+            try:
+                self.engine.remove_module(self.module)  # type: ignore[arg-type]
+            except Exception:
+                pass
+        # 显式切断所有引用，让 MCJIT 的可执行内存真正归还。
+        self.engine = None
+        self.module = None
+        self.backing = None
+        self.tm = None
+        self.td = None
+
+    def __enter__(self) -> "JitRuntime":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def load(self, ir_path: Path, st_path: Path) -> None:
+        # 先关掉进程里其它还活着的 runtime，避免可执行内存互相踩。
+        for other in list(JitRuntime._live):
+            other.close()
+        JitRuntime._live.clear()
+
+        ir_text = ir_path.read_text(encoding="utf-8")
+        mod = llvm.parse_assembly(ir_text)
+        # RuSTy's datalayout/triple must be reconciled with the JIT target,
+        # otherwise MCJIT asserts on a mismatch.
+        mod.triple = self.tm.triple
+        mod.data_layout = str(self.tm.target_data)
+        mod.verify()
+
+        backing = llvm.parse_assembly("")
+        backing.triple = self.tm.triple
+        backing.data_layout = str(self.tm.target_data)
+        engine = llvm.create_mcjit_compiler(backing, self.tm)
+        engine.add_module(mod)
+        engine.finalize_object()
+        engine.run_static_constructors()
+
+        self.engine = engine
+        self.module = mod
+        self.backing = backing
+        JitRuntime._live.append(self)
+
+        layouts = layout.parse_layouts(ir_text, mod, self.td)
+        st_text = st_path.read_text(encoding="utf-8-sig")
+        for pou, lay in layouts.items():
+            try:
+                layout.bind_tree(lay, st_text)
+            except ValueError:
+                continue  # POU not declared in this file
+
+            # Instance buffer, generously padded so any padding/alignment is safe.
+            self._buffers[pou] = ctypes.create_string_buffer(lay.total_size + 64)
+            addr = engine.get_function_address(pou)
+            if addr == 0:
+                raise RuntimeError(f"symbol {pou!r} missing from JIT")
+            self._fns[pou] = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(addr)
+        self.layouts = layouts
+
+    @property
+    def pous(self) -> list[str]:
+        return [p for p in self._fns]
+
+    def step(self, pou: str, inputs: dict | None = None) -> dict:
+        """Run exactly one scan of `pou`: set inputs -> call -> read all vars."""
+        lay = self.layouts[pou]
+        buf = self._buffers[pou]
+        if inputs:
+            lay.write(buf, inputs)
+        self._fns[pou](buf)
+        return lay.read(buf)
+
+    def read(self, pou: str) -> dict:
+        return self.layouts[pou].read(self._buffers[pou])
+
+    def snapshot(self, pou: str) -> dict:
+        return lay_read(self.layouts[pou], self._buffers[pou])
+
+
+def lay_read(lay: layout.PouLayout, buf) -> dict:
+    return lay.read(buf)
+
+
+def simulate_in_subprocess(
+    st_path: Path, cycles: int, inputs: dict | None, plc_exe: Path | None = None
+) -> dict:
+    """在独立子进程里跑仿真，把 trace 以 JSON 返回。
+
+    为什么必须隔进程：MCJIT 的可执行内存一旦释放，同一进程内再 create_mcjit_compiler
+    拿到的页可能与上一个 engine 重叠，表现为「嵌套 FB 读到垃圾值」。隔进程是唯一
+    可靠的隔离方式，代价约 200~400ms。
+    """
+    ir_path = st_path.with_suffix(".ll")
+    compile_to_ir(st_path, ir_path, plc_exe or PLC_EXE)
+
+    payload = {"ir": str(ir_path), "st": str(st_path), "cycles": cycles, "inputs": inputs or {}}
+    tmp = Path(tempfile.mkdtemp(prefix="plc-job-"))
+    job = tmp / "job.json"
+    job.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    proc = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "--simulate-job", str(job)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"仿真子进程失败:\n{proc.stdout}\n{proc.stderr}")
+    try:
+        return json.loads(proc.stdout)
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"仿真子进程返回非 JSON:\n{proc.stdout[:1000]}") from e
+
+
+def _simulate_job(job_path: str) -> int:
+    """子进程入口：读 job.json，跑仿真，打印 JSON。"""
+    job = json.loads(Path(job_path).read_text(encoding="utf-8"))
+    rt = JitRuntime()
+    try:
+        rt.load(Path(job["ir"]), Path(job["st"]))
+        if not rt.pous:
+            print(json.dumps({"error": "no POU found"}))
+            return 1
+        pou = rt.pous[0]
+        lay = rt.layouts[pou]
+        drive = job.get("inputs") or {}
+        trace = []
+        for c in range(1, max(1, int(job["cycles"])) + 1):
+            inj = drive.get(str(c)) or drive.get(c) or {}
+            state = rt.step(pou, inj)
+            clean = {}
+            for k, v in state.items():
+                if isinstance(v, dict):
+                    clean[k] = {kk: vv for kk, vv in v.items() if not kk.startswith("__")}
+                else:
+                    clean[k] = v
+            trace.append({"cycle": c, "state": clean})
+        print(
+            json.dumps(
+                {
+                    "pou": pou,
+                    "fields": [{"name": f.name, "type": f.llvm_type, "offset": f.offset} for f in lay.fields],
+                    "trace": trace,
+                },
+                ensure_ascii=False,
+                default=str,
+            )
+        )
+        return 0
+    finally:
+        rt.close()
+
+
+# ------------------------------------------------------------------- main ---
+def main() -> int:
+    if len(sys.argv) >= 3 and sys.argv[1] == "--simulate-job":
+        return _simulate_job(sys.argv[2])
+    return _main_cli()
+
+
+def _main_cli() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("st", help="path to a .st file")
+    ap.add_argument("--cycles", type=int, default=5)
+    ap.add_argument("--pou", help="which PROGRAM to run (default: first)")
+    ap.add_argument("--json", action="store_true", help="emit a JSON trace")
+    ap.add_argument("--keep-ir", action="store_true")
+    args = ap.parse_args()
+
+    src = Path(args.st)
+    if not src.exists():
+        print(f"no such file: {src}", file=sys.stderr)
+        return 2
+
+    print(f"=== 1. validate {src.name} ===")
+    diag = check_st(src)
+    if not diag.ok:
+        print("FAILED")
+        for e in diag.syntax_errors[:10]:
+            print("   ", e)
+        return 1
+    print("OK (no linker needed)")
+
+    tmpdir = Path(tempfile.mkdtemp(prefix="plc-")) if not args.keep_ir else HERE / "out"
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    ir_path = tmpdir / (src.stem + ".ll")
+
+    print(f"=== 2. emit IR -> {ir_path} ===")
+    try:
+        compile_to_ir(src, ir_path)
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(f"OK ({ir_path.stat().st_size} bytes)")
+
+    print("=== 3. JIT load ===")
+    rt = JitRuntime()
+    rt.load(ir_path, src)
+    print(f"OK, POUs: {rt.pous}")
+    pou = args.pou or rt.pous[0]
+    lay = rt.layouts[pou]
+    print(f"using {pou}: " + ", ".join(f"{f.name}@{f.offset}({f.llvm_type})" for f in lay.fields))
+
+    print(f"=== 4. run {args.cycles} scan cycles ===")
+
+    # Drive the POU using whatever BOOL inputs it actually declares, instead of
+    # assuming a fixed variable set.
+    bool_inputs = [f.name for f in lay.fields if f.llvm_type == "i8" and f.nested is None]
+    drive = bool_inputs[0] if bool_inputs else None
+    bench = bool_inputs[1] if len(bool_inputs) > 1 else None
+    print(f"drive: {drive!r} on at c2; {bench!r} on at c{max(3, args.cycles // 2)}")
+
+    trace = []
+    stop_cycle = max(3, args.cycles // 2)
+    for c in range(1, args.cycles + 1):
+        inputs = {}
+        if drive and c == 2:
+            inputs[drive] = 1
+        if bench and c == stop_cycle:
+            inputs[bench] = 1
+        state = rt.step(pou, inputs)
+        trace.append({"cycle": c, "state": state})
+        keys = [f.name for f in lay.fields]
+        parts = []
+        for k in keys:
+            v = state[k]
+            parts.append(f"{k}={{...}}" if isinstance(v, dict) else f"{k}={v}")
+        print(f"  c{c}: " + "  ".join(parts))
+
+    # --- assertions, derived from the ST symbols that actually exist ---
+    print("=== 5. assert ===")
+    by_cycle = {t["cycle"]: t["state"] for t in trace}
+    checks: list[tuple[str, bool]] = []
+
+    if drive and "Alarm" in by_cycle[1]:
+        checks.append(("c1 Alarm off (input low)", by_cycle[1]["Alarm"] == 0))
+        checks.append((f"Alarm asserts by c{args.cycles}", any(by_cycle[c]["Alarm"] == 1 for c in by_cycle)))
+    elif drive and "Motor" in by_cycle[1]:
+        checks.append(("c1 Motor off (Start=0)", by_cycle[1]["Motor"] == 0))
+        checks.append(("c3 Motor on (Start=1, Stop=0)", by_cycle[3]["Motor"] == 1))
+        if bench and stop_cycle in by_cycle:
+            checks.append((f"c{stop_cycle} Motor off after {bench}", by_cycle[stop_cycle]["Motor"] == 0))
+
+    # Any timer-ish nested FB: report its ET progression as evidence.
+    for f in lay.fields:
+        if f.nested is not None:
+            q = [t["state"][f.name].get("ET") for t in trace if isinstance(t["state"].get(f.name), dict)]
+            print(f"  info {f.name}.ET per cycle: {q}")
+            checks.append((f"{f.name} instance rendered", all(x is not None for x in q)))
+
+    ok = all(passed for _, passed in checks) if checks else False
+    for label, passed in checks:
+        print(f"  {'PASS' if passed else 'FAIL'}  {label}")
+
+    if args.json:
+        print(json.dumps({"pou": pou, "trace": trace, "passed": ok}, indent=2, default=str))
+
+    if not args.keep_ir:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    print("\nRESULT:", "PASS" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

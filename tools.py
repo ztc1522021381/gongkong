@@ -1,0 +1,561 @@
+"""PLC agent 的工具集。
+
+设计原则（这些会写进答辩材料）：
+1. 语义级工具，不是 bash。agent 拿不到任意命令执行权。
+2. 每个工具都返回「可定位」的信息：文件/行/列/周期号。
+3. 刻意不支持的危险操作，在 TOOL_ALLOWLIST 之外直接拒绝。
+4. 所有工具同步实现，由 agent loop 用 asyncio.to_thread 包起来 ——
+   因为 plc.exe 是阻塞子进程，硬 async 化只会自找麻烦。
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+# 这些操作永远不会出现在工具表里。答辩时的设计声明。
+FORBIDDEN = frozenset(
+    {
+        "write_plc",       # 直接写真实 PLC
+        "force_device",    # 强制设备点位
+        "mouse_click",     # 模拟鼠标
+        "keyboard_input",  # 模拟键盘
+        "delete_file",     # 删文件
+        "shell",           # 任意命令
+    }
+)
+
+
+@dataclass
+class ToolResult:
+    ok: bool
+    content: str                # 给模型看的
+    data: dict = field(default_factory=dict)   # 给 UI / 断言看的
+
+    def as_message(self, call_id: str, name: str) -> dict:
+        return {
+            "role": "tool",
+            "tool_call_id": call_id,
+            "name": name,
+            "content": self.content,
+        }
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    parameters: dict            # JSON Schema
+    fn: Callable[..., ToolResult]
+
+    def schema(self) -> dict:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.parameters,
+            },
+        }
+
+
+class ToolBox:
+    """工具注册表 + 工作区守卫。"""
+
+    def __init__(self, project_dir: Path, plc_exe: Path | None = None):
+        self.project_dir = Path(project_dir).resolve()
+        self.project_dir.mkdir(parents=True, exist_ok=True)
+        self.plc_exe = Path(plc_exe) if plc_exe else self._find_plc()
+        self.tools: dict[str, Tool] = {}
+        self.audit: list[dict] = []
+        self.current_source: str = ""
+        self.current_name: str = "program.st"
+        self._snapshots: list[tuple[str, str]] = []
+
+    # ---------------------------------------------------------- guardrails ---
+    def _find_plc(self) -> Path:
+        for cand in (Path(__file__).parent / "bin" / "plc.exe", Path("bin/plc.exe")):
+            if cand.exists():
+                return cand.resolve()
+        raise FileNotFoundError("找不到 bin/plc.exe，请先下载 RuSTy 编译器")
+
+    def _safe_path(self, rel: str) -> Path:
+        """把相对路径限制在项目目录内。这是治理层的第一道闸。"""
+        p = (self.project_dir / rel).resolve()
+        if not p.is_relative_to(self.project_dir):
+            raise PermissionError(f"路径越界，拒绝访问项目目录外: {rel}")
+        return p
+
+    def _log(self, tool: str, args: dict, ok: bool, note: str = "") -> None:
+        self.audit.append({"tool": tool, "args": args, "ok": ok, "note": note})
+
+    # ------------------------------------------------------------ register ---
+    def register(self, tool: Tool) -> None:
+        if tool.name in FORBIDDEN:
+            raise ValueError(f"禁止注册危险工具: {tool.name}")
+        self.tools[tool.name] = tool
+
+    def schemas(self) -> list[dict]:
+        return [t.schema() for t in self.tools.values()]
+
+    def call(self, name: str, args: dict) -> ToolResult:
+        tool = self.tools.get(name)
+        if tool is None:
+            return ToolResult(False, f"未知工具 {name!r}，可用: {list(self.tools)}")
+        try:
+            result = tool.fn(**args)
+        except TypeError as e:
+            result = ToolResult(False, f"参数错误: {e}")
+        except PermissionError as e:
+            self._log(name, args, False, str(e))
+            return ToolResult(False, f"被治理层拒绝: {e}")
+        except Exception as e:  # noqa: BLE001
+            result = ToolResult(False, f"{type(e).__name__}: {e}")
+        self._log(name, args, result.ok)
+        return result
+
+
+# ============================================================== tools impl ==
+def build_toolbox(project_dir: Path, run_plc_module) -> ToolBox:
+    """run_plc_module 是 run_plc.py，用于复用校验/JIT 逻辑。"""
+    box = ToolBox(project_dir)
+
+    # ------------------------------------------------------- validate_st ---
+    def _clean(source: str) -> str:
+        """剥掉 BOM 和常见不可见前缀，避免 RuSTy 把第一个 POU 吞掉。"""
+        return source.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+
+    def validate_st(source: str) -> ToolResult:
+        """语法 + 类型校验。不需要 linker，秒级返回。"""
+        source = _clean(source)
+        box.current_source = source
+        tmp = Path(tempfile.mkdtemp(prefix="plc-val-"))
+        try:
+            f = tmp / "check.st"
+            f.write_text(source, encoding="utf-8")
+            diag = run_plc_module.check_st(f, box.plc_exe)
+            if diag.ok:
+                return ToolResult(True, "OK：语法与类型检查全部通过。", {"errors": []})
+
+            errors = []
+            for line in diag.raw.splitlines():
+                line = line.strip()
+                if "error[" not in line and ": error" not in line:
+                    continue
+                # 形如 `\\?\E:\...\check.st:6:12:{6:12-6:17}: error[E007]: msg`
+                # 注意：Windows 路径本身含冒号，所以必须从右往左定位
+                code = ""
+                if "error[" in line:
+                    pre, _, tail = line.partition("error[")
+                    code, _, after = tail.partition("]")
+                    msg = after.lstrip(": ").strip()
+                    line = pre + msg
+                else:
+                    msg = line
+                loc: dict = {}
+                if code:
+                    # `{6:12-6:17}` 是最可靠的坐标，优先用它
+                    m = re.search(r"\{(\d+):(\d+)-", line)
+                    if m:
+                        loc = {"line": int(m.group(1)), "col": int(m.group(2))}
+                errors.append({"code": code, **loc, "message": msg})
+
+            summary = "\n".join(
+                f"- {e.get('line','?')}:{e.get('col','?')} [{e['code']}] {e['message']}"
+                for e in errors[:12]
+            )
+            return ToolResult(
+                False,
+                f"校验失败，共 {len(errors)} 个错误：\n{summary}",
+                {"errors": errors},
+            )
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    box.register(
+        Tool(
+            name="validate_st",
+            description=(
+                "校验 IEC 61131-3 结构化文本（ST）代码的语法与类型。"
+                "失败时返回带行列号的错误码。改完代码必须调用本工具确认。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string", "description": "完整的 ST 源码"}
+                },
+                "required": ["source"],
+            },
+            fn=validate_st,
+        )
+    )
+
+    # ------------------------------------------------------ explain_error ---
+    def explain_error(code: str) -> ToolResult:
+        """RuSTy 自带的错误码解释，白捡的知识库。"""
+        proc = subprocess.run(
+            [str(box.plc_exe), "explain", code],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        out = (proc.stdout or "") + (proc.stderr or "")
+        return ToolResult(proc.returncode == 0, out.strip() or f"没有 {code} 的解释")
+
+    box.register(
+        Tool(
+            name="explain_error",
+            description="解释 RuSTy 编译器的一个错误码（如 E007、E052）的含义和常见原因。",
+            parameters={
+                "type": "object",
+                "properties": {"code": {"type": "string", "description": "错误码，如 E007"}},
+                "required": ["code"],
+            },
+            fn=explain_error,
+        )
+    )
+
+    # ------------------------------------------------------- simulate_st ---
+    def simulate_st(
+        source: str,
+        cycles: int = 20,
+        inputs: dict | None = None,
+        expect: dict | None = None,
+    ) -> ToolResult:
+        """跑真实扫描周期。底层：plc.exe --ir -> llvmlite JIT -> 循环调用 Main()。
+
+        inputs: {"cycle_number": {"VAR": value}} —— 在指定周期前写入输入
+        expect: {"cycle_number": {"VAR": value}} —— 在指定周期后断言
+        """
+        source = _clean(source)
+        box.current_source = source
+        tmp = Path(tempfile.mkdtemp(prefix="plc-sim-"))
+        try:
+            st = tmp / "sim.st"
+            st.write_text(source, encoding="utf-8")
+
+            diag = run_plc_module.check_st(st, box.plc_exe)
+            if not diag.ok:
+                return ToolResult(False, "校验未通过，先修语法再仿真：\n" + diag.raw[:2000])
+
+            # 子进程隔离：MCJIT 跨实例会复用可执行内存页，必须隔进程序跑。
+            result = run_plc_module.simulate_in_subprocess(st, max(1, cycles), inputs or {}, box.plc_exe)
+            if "error" in result:
+                return ToolResult(False, f"仿真失败: {result['error']}")
+
+            pou = result["pou"]
+            trace = result["trace"]
+
+            # 断言
+            violations = []
+            if expect:
+                by_cycle = {t["cycle"]: t["state"] for t in trace}
+                for cyc, wanted in expect.items():
+                    cur = by_cycle.get(int(cyc))
+                    if cur is None:
+                        violations.append({"cycle": cyc, "error": "该周期不存在"})
+                        continue
+                    for var, want in wanted.items():
+                        got = _lookup(cur, var)
+                        if got != want:
+                            violations.append(
+                                {"cycle": int(cyc), "var": var, "expected": want, "actual": got}
+                            )
+
+            # 独立判据（阶段 C）：不看 agent 自己写的 expect，按点表里的联锁规则和安全规则扫全程
+            spec_path = Path(box.project_dir) / "spec.json"
+            if spec_path.exists():
+                try:
+                    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+                    import points as _points
+
+                    for e in _points.interlock_events(trace, spec):
+                        if e["severity"] == "violation":
+                            f = e["fails"][0]
+                            violations.append({"cycle": e["cycle"], "kind": "interlock", "name": e["name"], "var": f["tag"], "expected": f["expected"], "actual": f["actual"]})
+                    for s in _points.safety_events(trace, spec):
+                        violations.append({"cycle": s["cycle"], "kind": "safety", "name": s["name"], "var": "/".join(s["actual"].keys()), "expected": "不允许出现", "actual": "、".join(f"{k}={v}" for k, v in s["actual"].items())})
+                except Exception:  # noqa: BLE001 - 点表坏了不能拖垮仿真
+                    pass
+
+            ok = not violations
+            # 压缩 trace：只保留状态变化的周期 + 关键帧
+            compact = _compress_trace(trace)
+
+            if ok:
+                msg = f"仿真通过：{cycles} 个扫描周期，无违约。\n关键轨迹：\n{_fmt_trace(compact)}"
+            else:
+                msg = (
+                    f"仿真失败：{len(violations)} 处违约。\n"
+                    + "\n".join(
+                        f"- 周期 {v['cycle']} {('联锁「' + v['name'] + '」') if v.get('kind') == 'interlock' else ('安全规则「' + v['name'] + '」') if v.get('kind') == 'safety' else ''}变量 {v.get('var')} 期望 {v.get('expected')} 实际 {v.get('actual')}"
+                        for v in violations[:10]
+                    )
+                    + f"\n关键轨迹：\n{_fmt_trace(compact)}"
+                )
+            return ToolResult(ok, msg, {"trace": compact, "violations": violations, "pou": pou})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    box.register(
+        Tool(
+            name="simulate_st",
+            description=(
+                "按 IEC 扫描周期真实运行 ST 程序（编译成机器码后逐周期执行），"
+                "返回变量轨迹与断言结果。用于验证逻辑是否正确。"
+                "如果不给 expect，则只返回轨迹供你观察。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string", "description": "完整的 ST 源码"},
+                    "cycles": {"type": "integer", "description": "扫描周期数，默认 20"},
+                    "inputs": {
+                        "type": "object",
+                        "description": '按周期注入输入，如 {"2": {"Start": 1}} 表示第 2 周期前把 Start 置 1',
+                    },
+                    "expect": {
+                        "type": "object",
+                        "description": '按周期断言输出，如 {"5": {"Motor": 1}} 表示第 5 周期后 Motor 应为 1',
+                    },
+                },
+                "required": ["source"],
+            },
+            fn=simulate_st,
+        )
+    )
+
+    # --------------------------------------------------------- save_file ---
+    def save_file(name: str, source: str) -> ToolResult:
+        """agent 的成果只能落到当前项目的 agent.st（候选版），不直接覆盖 main.st。
+
+        界面上由人决定「接受」（agent.st → main.st，留 .bak）或「回滚」（删 agent.st）。
+        name 参数保留兼容但被忽略：一个项目只有一份候选代码。
+        """
+        p = box.project_dir / "agent.st"
+        if p.exists() and p.read_text(encoding="utf-8") != source:
+            (box.project_dir / "agent.prev.st.bak").write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
+        p.write_text(source, encoding="utf-8")
+        box.current_name = "agent.st"
+        box.current_source = source
+        return ToolResult(
+            True,
+            f"已保存到 {p.name}（{len(source)} 字符）。这是候选版，界面点「接受修改」才会替换 main.st。",
+            {"path": str(p), "candidate": True},
+        )
+
+    box.register(
+        Tool(
+            name="save_file",
+            description="把 ST 源码保存为当前项目的候选版 agent.st（界面接受后才替换 main.st）。只需传 source。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "可省略，固定保存为 agent.st"},
+                    "source": {"type": "string", "description": "完整源码"},
+                },
+                "required": ["source"],
+            },
+            fn=save_file,
+        )
+    )
+
+    # --------------------------------------------------------- read_file ---
+    def read_file(name: str) -> ToolResult:
+        p = box._safe_path(name)
+        if not p.exists():
+            return ToolResult(False, f"文件不存在: {name}")
+        text = p.read_text(encoding="utf-8-sig")
+        return ToolResult(True, text, {"path": str(p)})
+
+    box.register(
+        Tool(
+            name="read_file",
+            description="读取当前项目目录下的文件，如 main.st（当前工程版）或 agent.st（候选版）。",
+            parameters={
+                "type": "object",
+                "properties": {"name": {"type": "string", "description": "文件名"}},
+                "required": ["name"],
+            },
+            fn=read_file,
+        )
+    )
+
+    # ------------------------------------------------------ lookup_docs ---
+    def lookup_docs(topic: str) -> ToolResult:
+        docs = _DOCS
+        key = topic.strip().lower()
+        for k, v in docs.items():
+            if key in k or k in key:
+                return ToolResult(True, v, {"topic": k})
+        return ToolResult(
+            True,
+            "可查的主题：" + "、".join(docs) + "\n\n" + _DOCS["syntax"],
+            {"topics": list(docs)},
+        )
+
+    box.register(
+        Tool(
+            name="lookup_docs",
+            description="查 IEC 61131-3 ST 语法速查（syntax / timer / counter / grammar）。",
+            parameters={
+                "type": "object",
+                "properties": {"topic": {"type": "string", "description": "主题关键词"}},
+                "required": ["topic"],
+            },
+            fn=lookup_docs,
+        )
+    )
+
+    return box
+
+
+# ------------------------------------------------------------------ helper ---
+def _compact(state: dict) -> dict:
+    out = {}
+    for k, v in state.items():
+        if isinstance(v, dict):
+            out[k] = {kk: vv for kk, vv in v.items() if not kk.startswith("__")}
+        else:
+            out[k] = v
+    return out
+
+
+def _lookup(state: dict, dotted: str) -> Any:
+    cur: Any = state
+    for part in dotted.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return None
+        cur = cur[part]
+    return cur
+
+
+def _compress_trace(trace: list[dict]) -> list[dict]:
+    """只保留状态发生变化的周期，避免把 200 周期全塞进 context。"""
+    if not trace:
+        return []
+    kept = [trace[0]]
+    for item in trace[1:]:
+        if item["state"] != kept[-1]["state"]:
+            kept.append(item)
+    # 保证最后一个周期存在
+    if kept[-1]["cycle"] != trace[-1]["cycle"]:
+        kept.append(trace[-1])
+    return kept
+
+
+def _fmt_trace(trace: list[dict]) -> str:
+    lines = []
+    for t in trace[:20]:
+        flat = []
+        for k, v in t["state"].items():
+            if isinstance(v, dict):
+                inner = ",".join(f"{kk}={vv}" for kk, vv in v.items() if kk in ("Q", "ET", "CV"))
+                flat.append(f"{k}{{{inner}}}" if inner else "")
+            else:
+                flat.append(f"{k}={v}")
+        lines.append(f"  c{t['cycle']}: " + " ".join(x for x in flat if x))
+    if len(trace) > 20:
+        lines.append(f"  ... 共 {len(trace)} 个变化点")
+    return "\n".join(lines)
+
+
+# -------------------------------------------------------------- ST 速查表 ---
+_DOCS = {
+    "syntax": """IEC 61131-3 ST 基本语法
+
+PROGRAM Main
+VAR
+    Start : BOOL;      (* 输入 *)
+    Motor : BOOL;      (* 输出 *)
+    n     : INT;
+END_VAR
+    Motor := Start AND NOT Stop;   (* := 是赋值，= 是比较 *)
+    IF Start THEN
+        n := n + 1;
+    ELSIF n > 10 THEN
+        n := 0;
+    ELSE
+        n := n;
+    END_IF;
+END_PROGRAM
+
+注意：
+- 赋值用 :=，比较用 =
+- 每条语句以分号结尾
+- END_IF / END_FOR / END_WHILE 必须有分号
+- 布尔运算：AND OR NOT XOR
+""",
+    "timer": """TON（延时导通）—— RuSTy 自带标准库缺失时，用 ST 自己实现：
+
+FUNCTION_BLOCK TON
+VAR_INPUT
+    IN : BOOL;
+    PT : TIME;
+END_VAR
+VAR_OUTPUT
+    Q : BOOL;
+    ET : TIME;
+END_VAR
+VAR
+    running : BOOL;
+END_VAR
+    IF NOT IN THEN
+        running := FALSE; Q := FALSE; ET := T#0s;
+    ELSE
+        running := TRUE;
+        IF ET < PT THEN
+            ET := ET + T#10ms;
+        ELSE
+            Q := TRUE;
+        END_IF;
+    END_IF;
+END_FUNCTION_BLOCK
+
+调用：T1(IN := Start, PT := T#3s);  然后读 T1.Q / T1.ET
+注意：ET 的推进量取决于你的扫描周期设定。
+""",
+    "counter": """CTU（加计数）：
+
+FUNCTION_BLOCK CTU
+VAR_INPUT
+    CU : BOOL;
+    RESET : BOOL;
+    PV : INT;
+END_VAR
+VAR_OUTPUT
+    Q : BOOL;
+    CV : INT;
+END_VAR
+VAR
+    last : BOOL;
+END_VAR
+    IF RESET THEN
+        CV := 0; Q := FALSE;
+    ELSIF CU AND NOT last THEN
+        CV := CV + 1;
+        IF CV >= PV THEN Q := TRUE; END_IF;
+    END_IF;
+    last := CU;
+END_FUNCTION_BLOCK
+""",
+    "grammar": """支持的语句：
+- 赋值：x := expr;
+- IF ... THEN ... ELSIF ... ELSE ... END_IF;
+- CASE n OF 1: ...; 2: ...; ELSE ...; END_CASE;
+- FOR i := 1 TO 10 BY 1 DO ... END_FOR;
+- WHILE cond DO ... END_WHILE;
+- REPEAT ... UNTIL cond END_REPEAT;
+
+数据类型：BOOL INT DINT REAL TIME
+字面量：T#3s  T#500ms  T#1m30s  16#FF  1.5
+
+不支持（会报错）：
+- 数组 / 结构体 / 指针
+- STRING
+- 自定义 FB 继承
+""",
+}

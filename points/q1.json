@@ -1,0 +1,62 @@
+{
+  "task": "q1",
+  "title": "滚筒洗衣机顺控",
+  "pou_hint": "Washer",
+  "scan_ms": 10,
+  "state_var": "state",
+  "fault_vars": {
+    "AlarmLamp": "报警灯亮 = 程序进入故障态",
+    "Fault": "故障锁存位"
+  },
+  "points": [
+    {"tag": "StartBtn",      "addr": "I0.0", "dir": "DI", "type": "BOOL", "cn": "启动按钮",    "normal": 0},
+    {"tag": "StopBtn",       "addr": "I0.1", "dir": "DI", "type": "BOOL", "cn": "停止按钮",    "normal": 0},
+    {"tag": "DoorLocked",    "addr": "I0.2", "dir": "DI", "type": "BOOL", "cn": "门锁到位",    "normal": 1},
+    {"tag": "LevelLow",      "addr": "I0.3", "dir": "DI", "type": "BOOL", "cn": "低水位",      "normal": 0},
+    {"tag": "LevelHigh",     "addr": "I0.4", "dir": "DI", "type": "BOOL", "cn": "高水位",      "normal": 0},
+    {"tag": "PumpOverload",  "addr": "I0.5", "dir": "DI", "type": "BOOL", "cn": "排水泵过载",  "normal": 0, "alarm": "排水泵热继电器动作"},
+    {"tag": "MotorOverheat", "addr": "I0.6", "dir": "DI", "type": "BOOL", "cn": "电机过热",    "normal": 0, "alarm": "电机过热开关动作"},
+    {"tag": "DoorLock",      "addr": "Q0.0", "dir": "DO", "type": "BOOL", "cn": "门锁电磁铁"},
+    {"tag": "InletValve",    "addr": "Q0.1", "dir": "DO", "type": "BOOL", "cn": "进水电磁阀"},
+    {"tag": "DrainPump",     "addr": "Q0.2", "dir": "DO", "type": "BOOL", "cn": "排水泵"},
+    {"tag": "DrumFwd",       "addr": "Q0.3", "dir": "DO", "type": "BOOL", "cn": "滚筒正转"},
+    {"tag": "DrumRev",       "addr": "Q0.4", "dir": "DO", "type": "BOOL", "cn": "滚筒反转"},
+    {"tag": "Heater",        "addr": "Q0.5", "dir": "DO", "type": "BOOL", "cn": "加热管"},
+    {"tag": "DetergentValve","addr": "Q0.6", "dir": "DO", "type": "BOOL", "cn": "洗涤剂阀"},
+    {"tag": "AlarmLamp",     "addr": "Q0.7", "dir": "DO", "type": "BOOL", "cn": "报警灯"}
+  ],
+  "manual": [
+    {"tag": "StartBtn",      "label": "启动按钮", "mode": "pulse", "width": 3},
+    {"tag": "StopBtn",       "label": "停止按钮", "mode": "pulse", "width": 3},
+    {"tag": "DoorLocked",    "label": "门开/门关", "mode": "toggle"},
+    {"tag": "MotorOverheat", "label": "电机过热", "mode": "toggle"},
+    {"tag": "PumpOverload",  "label": "排水泵过载", "mode": "toggle"},
+    {"tag": "LevelHigh",     "label": "高水位到位", "mode": "toggle"},
+    {"tag": "LevelLow",      "label": "低水位到位", "mode": "toggle"}
+  ],
+  "steps": [
+    {"n": 0, "name": "待机",     "act": "全停，DoorLock 释放",                       "cond": "StartBtn=1 且 DoorLocked=1 → S1"},
+    {"n": 1, "name": "锁门",     "act": "DoorLock 吸合",                            "cond": "DoorLocked=1 → S2"},
+    {"n": 2, "name": "进水",     "act": "InletValve=1，DetergentValve 同开",        "cond": "LevelHigh=1 → S3"},
+    {"n": 3, "name": "加热",     "act": "LevelLow=1 时 Heater=1，累计 60 周期",      "cond": "60 周期到 → S4；LevelLow=0 禁止加热（干烧）"},
+    {"n": 4, "name": "洗涤",     "act": "正转3/停1/反转3/停1 周期",                "cond": "循环 3 次 → S5"},
+    {"n": 5, "name": "排水",     "act": "DrainPump=1",                              "cond": "LevelLow=0 → S6（代码判 NOT LevelLow，疑似缺陷：水位未到低限即脱水）"},
+    {"n": 6, "name": "脱水",     "act": "DrainPump=1 + DrumFwd=1",                  "cond": "tSpin ≥ 120 周期 → S7；DoorLocked=0 立即停滚筒"},
+    {"n": 7, "name": "结束",     "act": "DoorLock 释放，全停",                      "cond": "StopBtn 或 StartBtn → S0"},
+    {"n": 9, "name": "故障停机", "act": "AlarmLamp=1，全部输出清零",                "cond": "StopBtn=1 清 Fault → S0", "branch": "fault"}
+  ],
+  "interlocks": [
+    {"name": "脱水门锁",   "when": "state=6",                "rule": "DoorLocked=0 → 下一周期 DrumFwd=0", "points": ["DoorLocked", "DrumFwd"], "action": "现场关门锁门 → 按停止回 S0 → 重新启动"},
+    {"name": "加热防干烧", "when": "state=3",                "rule": "LevelLow=0 → 下一周期 Heater=0",           "points": ["LevelLow", "Heater"],     "action": "检查水位计/补水 → 按停止回 S0"},
+    {"name": "排水泵过载", "when": "any",                    "rule": "PumpOverload=1 → 下一周期 AlarmLamp=1 且 InletValve=0、DrumFwd=0、Heater=0",       "points": ["PumpOverload", "AlarmLamp"], "action": "现场复位热继电器 → 按停止清故障 → 回 S0"},
+    {"name": "电机过热",   "when": "any",                    "rule": "MotorOverheat=1 → 下一周期 AlarmLamp=1 且 InletValve=0、DrumFwd=0、Heater=0",      "points": ["MotorOverheat", "AlarmLamp"], "action": "等电机冷却 → 复位热保护 → 按停止清故障 → 回 S0"}
+  ],
+  "devices": [
+    {"id": "PLC",   "type": "PLC",     "name": "PLC 主控",        "sub": "S7-200 SMART · 扫描 10 ms", "role": "controller"},
+    {"id": "DI",    "type": "input",   "name": "按钮 / 门锁 / 水位 / 热保护", "sub": "I0.0–I0.6 · DI 硬接线", "role": "input"},
+    {"id": "DO",    "type": "output",  "name": "阀 / 泵 / 滚筒 / 加热",       "sub": "Q0.0–Q0.7 · 继电器",     "role": "output"},
+    {"id": "VFD-01","type": "vfd",      "name": "滚筒变频器",      "sub": "预留 · Modbus RTU",          "role": "reserved", "ports": {"run": "Q0.3", "fault": "I0.6", "freq": "AIW0"}},
+    {"id": "SST-01","type": "softstarter","name": "排水泵软启动器", "sub": "预留 · 硬接线 + 状态字",     "role": "reserved", "ports": {"run": "Q0.2", "bypass": "I0.5"}},
+    {"id": "MCU-01","type": "mcu",      "name": "ESP32 边缘节点",  "sub": "预留 · 串口 / 以太网",        "role": "reserved", "ports": {"rx": "AIW1", "tx": "AIW2"}}
+  ]
+}

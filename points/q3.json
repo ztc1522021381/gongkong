@@ -1,0 +1,60 @@
+{
+  "task": "q3",
+  "title": "合成氨装置开车顺控 + 安全联锁",
+  "pou_hint": "Ammonia",
+  "scan_ms": 10,
+  "state_var": "state",
+  "fault_vars": {
+    "ESD_Trip": "紧急切断动作（锁存）",
+    "AlarmHorn": "氢氮比越限声光报警"
+  },
+  "points": [
+    {"tag": "BedTemp",       "addr": "AIW0", "dir": "AI", "type": "REAL", "cn": "合成塔床层温度", "unit": "℃",  "min": 300, "max": 550, "normal": 400},
+    {"tag": "SysPress",      "addr": "AIW1", "dir": "AI", "type": "REAL", "cn": "系统压力",       "unit": "MPa", "min": 0,   "max": 20,  "normal": 0},
+    {"tag": "H2N2",          "addr": "AIW2", "dir": "AI", "type": "REAL", "cn": "氢氮比",         "unit": "",    "min": 1.5, "max": 4,   "normal": 2.8},
+    {"tag": "CompressorRun", "addr": "I0.0", "dir": "DI", "type": "BOOL", "cn": "循环压缩机运行", "normal": 1},
+    {"tag": "PurgeDone",     "addr": "I0.1", "dir": "DI", "type": "BOOL", "cn": "氮气置换合格",   "normal": 0},
+    {"tag": "StartBtn",      "addr": "I0.2", "dir": "DI", "type": "BOOL", "cn": "启动按钮",       "normal": 0},
+    {"tag": "StopBtn",       "addr": "I0.3", "dir": "DI", "type": "BOOL", "cn": "停车按钮",       "normal": 0},
+    {"tag": "FeedValve",     "addr": "Q0.0", "dir": "DO", "type": "BOOL", "cn": "原料气进料阀"},
+    {"tag": "QuenchValve",   "addr": "Q0.1", "dir": "DO", "type": "BOOL", "cn": "冷激气调节阀"},
+    {"tag": "VentValve",     "addr": "Q0.2", "dir": "DO", "type": "BOOL", "cn": "放空阀"},
+    {"tag": "ESD_Trip",      "addr": "Q0.3", "dir": "DO", "type": "BOOL", "cn": "紧急切断"},
+    {"tag": "AlarmHorn",     "addr": "Q0.4", "dir": "DO", "type": "BOOL", "cn": "声光报警"}
+  ],
+  "manual": [
+    {"tag": "StartBtn",      "label": "启动",       "mode": "pulse", "width": 3},
+    {"tag": "StopBtn",       "label": "停车",       "mode": "pulse", "width": 3},
+    {"tag": "PurgeDone",     "label": "置换合格",   "mode": "toggle"},
+    {"tag": "CompressorRun", "label": "压缩机运行", "mode": "toggle"},
+    {"tag": "BedTemp",       "label": "床层温度",   "mode": "analog", "key": "BedTemp"},
+    {"tag": "SysPress",      "label": "系统压力",   "mode": "analog", "key": "SysPress"}
+  ],
+  "steps": [
+    {"n": 0, "name": "停车态", "act": "VentValve=1，FeedValve=0",                 "cond": "StartBtn=1 且 ESD_Trip=0 → S1"},
+    {"n": 1, "name": "置换",   "act": "VentValve=1，等 PurgeDone",                 "cond": "PurgeDone=1 → S2；StopBtn → S6"},
+    {"n": 2, "name": "升压",   "act": "SysPress 升到 8 MPa",                      "cond": "SysPress ≥ 8 → S3；StopBtn → S6"},
+    {"n": 3, "name": "升温",   "act": "CompressorRun=1，BedTemp 升到 420℃",       "cond": "BedTemp ≥ 420 → S4；StopBtn → S6"},
+    {"n": 4, "name": "投料",   "act": "PurgeDone=1 时 FeedValve=1",               "cond": "→ S5；StopBtn → S6"},
+    {"n": 5, "name": "正常运行", "act": "FeedValve=1；BedTemp>450 开 QuenchValve；SysPress>12 开 VentValve", "cond": "StopBtn → S6"},
+    {"n": 6, "name": "停车",   "act": "VentValve=1，回 S0",                       "cond": "→ S0"},
+    {"n": 0, "name": "ESD 联锁", "act": "ESD_Trip=1 锁存，FeedValve 强制 0",       "cond": "StopBtn=1 且故障消失 → 复位", "branch": "fault", "id": "esd"}
+  ],
+  "interlocks": [
+    {"name": "床层超温",   "when": "any",     "rule": "BedTemp > 530 → 下一周期 ESD_Trip=1 且 FeedValve=0",     "points": ["BedTemp", "ESD_Trip", "FeedValve"], "action": "确认 ESD 已切料 → 排查温升原因 → 故障消失后按停车复位"},
+    {"name": "系统超压",   "when": "any",     "rule": "SysPress > 15 持续 10s → 下一周期 ESD_Trip=1 且 FeedValve=0", "points": ["SysPress", "ESD_Trip", "FeedValve"], "action": "确认 ESD 已切料 → 检查放空阀 → 降压后按停车复位"},
+    {"name": "压力高放空", "when": "any",     "rule": "SysPress > 12 → 下一周期 VentValve=1",                         "points": ["SysPress", "VentValve"],             "action": "放空阀应自动打开泄压；若未开检查阀位反馈"},
+    {"name": "压缩机停机", "when": "state 2–5", "rule": "CompressorRun=0 → ESD_Trip=1",                          "points": ["CompressorRun", "ESD_Trip"], "action": "重启压缩机 → 故障消失后按停车复位"},
+    {"name": "置换未合格", "when": "any",     "rule": "PurgeDone=0 时 FeedValve 必须为 0",                        "points": ["PurgeDone", "FeedValve"],     "action": "继续氮气置换直到 O₂<0.5% → 再投料"},
+    {"name": "氢氮比越限", "when": "any",     "rule": "H2N2 < 2.0 或 > 3.2 → AlarmHorn=1",                         "points": ["H2N2", "AlarmHorn"],           "action": "调整补充气比例 → 比值回 2.8–3.0 报警自消"}
+  ],
+  "devices": [
+    {"id": "PLC",    "type": "PLC",        "name": "PLC 主控",       "sub": "S7-200 SMART · 扫描 10 ms", "role": "controller"},
+    {"id": "AI",     "type": "input",      "name": "温度 / 压力 / 氢氮比", "sub": "AIW0–AIW2 · 4–20 mA",  "role": "input"},
+    {"id": "DI",     "type": "input",      "name": "压缩机 / 置换 / 按钮", "sub": "I0.0–I0.3 · DI",        "role": "input"},
+    {"id": "DO",     "type": "output",     "name": "进料 / 冷激 / 放空 / ESD", "sub": "Q0.0–Q0.4 · 继电器", "role": "output"},
+    {"id": "VFD-03", "type": "vfd",        "name": "循环压缩机变频器", "sub": "预留 · Modbus RTU",        "role": "reserved", "ports": {"run": "Q0.5", "status": "I0.0", "speed": "AIW3"}},
+    {"id": "SST-03", "type": "softstarter", "name": "锅炉给水泵软启动", "sub": "预留 · 硬接线",             "role": "reserved", "ports": {"run": "Q0.6", "bypass": "I0.4"}},
+    {"id": "MCU-03", "type": "mcu",        "name": "ESP32 气体分析节点", "sub": "预留 · 串口 / 4–20 mA",   "role": "reserved", "ports": {"rx": "AIW4", "tx": "AIW5"}}
+  ]
+}

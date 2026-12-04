@@ -1,0 +1,873 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>工业智能体初级 · 仿真回放</title>
+<style>
+  :root{
+    --bg:#0b0f14; --panel:#141a21; --panel2:#1a212a; --line:#2b3441;
+    --text:#e6edf3; --dim:#8b949e; --ok:#3fb950; --bad:#f85149; --warn:#d29922;
+    --accent:#58a6ff;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--text);overflow:hidden;display:flex;flex-direction:column;
+       font:13px/1.55 "Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif}
+
+  /* ---------------- header ---------------- */
+  header{flex:none;display:flex;align-items:center;gap:12px;padding:9px 18px;
+         background:var(--panel);border-bottom:1px solid var(--line)}
+  .logo{width:26px;height:26px;border-radius:6px;background:linear-gradient(135deg,#1f6feb,#58a6ff);
+         display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700}
+  h1{font-size:15px;margin:0;font-weight:600;white-space:nowrap}
+  h1 em{font-style:normal;font-size:11px;color:var(--dim);font-weight:400;margin-left:8px}
+  .sub{color:var(--dim);font-size:11.5px;white-space:nowrap}
+  .spacer{flex:1}
+  .badge{display:inline-flex;align-items:center;font-size:11px;padding:3px 10px;border-radius:10px;
+         background:#21262d;color:var(--dim);border:1px solid var(--line);white-space:nowrap}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--dim);display:inline-block;margin-right:6px}
+  .badge.live{color:var(--ok);border-color:rgba(63,185,80,.35)}
+  .badge.live .dot{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+  .badge.alarm{color:var(--bad);border-color:rgba(248,81,73,.4)}
+  .badge.alarm .dot{background:var(--bad);box-shadow:0 0 8px var(--bad)}
+  .badge.hold{color:var(--warn);border-color:rgba(210,153,34,.4)}
+  .badge.hold .dot{background:var(--warn)}
+
+  button{background:#21262d;color:var(--text);border:1px solid var(--line);border-radius:7px;
+         padding:6px 13px;font-size:12.5px;font-family:inherit;cursor:pointer;white-space:nowrap}
+  button:hover{border-color:var(--accent);color:#fff}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.on{background:#1f6feb;border-color:#1f6feb;color:#fff}
+  button.ghost{border-style:dashed;color:var(--dim)}
+  button.run{border-color:rgba(63,185,80,.5);color:#7ee787}
+  button.run:hover{background:rgba(63,185,80,.12)}
+  button.stop{border-color:rgba(248,81,73,.45);color:#ff9a94}
+  button.stop:hover{background:rgba(248,81,73,.12)}
+  button.pause{border-color:rgba(210,153,34,.45);color:#e3b341}
+  button.pause:hover{background:rgba(210,153,34,.12)}
+  button.plc{border-color:rgba(88,166,255,.35);background:#182230;font-family:Consolas,"Microsoft YaHei",monospace}
+  button.plc:hover{background:#1b2b3d}
+  button.plc.on{border-color:rgba(63,185,80,.55);color:#7ee787;background:#12251a}
+  button.plc.hot{background:#2a1614;border-color:var(--bad);color:#ff9a94}
+  button.agent{border-color:rgba(210,153,34,.5);color:#e3b341}
+  button.agent:hover{background:rgba(210,153,34,.12)}
+
+  /* ---------------- 控制条 ---------------- */
+  .ctrlbar{flex:none;display:flex;align-items:center;gap:14px;padding:8px 18px;
+           background:#101620;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  .grp{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .grp>label{font-size:10.5px;color:var(--dim);letter-spacing:.5px;white-space:nowrap}
+  .sep{width:1px;height:22px;background:var(--line)}
+  .prog{margin-left:auto;display:flex;align-items:center;gap:10px;min-width:320px}
+  .prog .ptxt{font-size:11.5px;color:var(--dim);white-space:nowrap}
+  .prog .ptxt b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+  .prog .pbar{flex:1;height:6px;border-radius:3px;background:#21262d;overflow:hidden;min-width:90px}
+  .prog .pbar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#1f6feb,#3fb950);
+       border-radius:3px;transition:width .2s}
+  .prog .pbar>i.bad{background:linear-gradient(90deg,#d29922,#f85149)}
+
+  /* ---------------- shell ---------------- */
+  .shell{flex:1;min-height:0;display:flex}
+  .rail{width:212px;flex:none;background:#0d131a;border-right:1px solid var(--line);
+        display:flex;flex-direction:column;padding:10px 8px;gap:1px}
+  .railgrp{font-size:10px;color:#59626e;letter-spacing:1.2px;padding:10px 10px 5px}
+  .navi{display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:7px;border:0;
+        background:transparent;color:#9aa4af;font-size:12.5px;text-align:left;width:100%;
+        cursor:pointer;font-family:inherit;position:relative}
+  .navi:hover{background:#151d27;color:#e6edf3;border-color:transparent}
+  .navi.on{background:linear-gradient(90deg,rgba(88,166,255,.20),rgba(88,166,255,.05));color:#fff;font-weight:600}
+  .navi.on::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2px;
+        background:var(--accent);border-radius:2px}
+  .navi .nv{margin-left:auto;font-size:10px;color:#59626e;font-weight:400}
+  .navi svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.6;flex:none;opacity:.9}
+  .railfoot{margin-top:auto;padding:9px 10px;font-size:10px;color:#4d5560;line-height:1.6;
+        border-top:1px solid #1b222c}
+
+  /* 项目区（左栏顶部）：点一个项目 = 切换整套点表/代码/用例 */
+  .plabel{font-size:11px;color:var(--dim);letter-spacing:1px}
+  #projSel{background:#0d131a;color:var(--text);border:1px solid var(--line);border-radius:7px;
+           padding:6px 8px;font-family:inherit;font-size:12.5px;max-width:230px}
+  #projList{display:flex;flex-direction:column;gap:1px;max-height:34vh;overflow:auto}
+  .proj{display:flex;align-items:center;gap:7px;padding:7px 10px;border-radius:7px;border:0;background:transparent;
+        color:#9aa4af;font-size:12px;text-align:left;width:100%;cursor:pointer;font-family:inherit;position:relative}
+  .proj:hover{background:#151d27;color:#e6edf3}
+  .proj.on{background:linear-gradient(90deg,rgba(88,166,255,.20),rgba(88,166,255,.05));color:#fff;font-weight:600}
+  .proj.on::before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:2px;background:var(--accent);border-radius:2px}
+  .proj .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .proj .mk{font-size:9px;padding:1px 5px;border-radius:4px;border:1px solid var(--line);color:#59626e;flex:none}
+  .proj .mk.inf{color:#e3b341;border-color:rgba(210,153,34,.5);background:rgba(210,153,34,.08)}
+  .proj .mk.ex{color:#7ee787;border-color:rgba(63,185,80,.4);background:rgba(63,185,80,.08)}
+  .proj .del{opacity:0;border:0;background:transparent;color:#59626e;font-size:11px;cursor:pointer;padding:0 2px;flex:none}
+  .proj:hover .del{opacity:1} .proj .del:hover{color:#ff9a94}
+  .railimp{margin:4px 6px 2px;padding:6px 8px;font-size:11px;border-style:dashed;color:#7d8590;width:calc(100% - 12px)}
+  .railimp:hover{color:#fff}
+  .inf{display:inline-block;font-size:10px;padding:1px 6px;border-radius:4px;color:#e3b341;
+       border:1px solid rgba(210,153,34,.5);background:rgba(210,153,34,.08);font-weight:400;letter-spacing:0}
+  tr.inf td{background:rgba(210,153,34,.05)}
+  tr.inf td:first-child::before{content:"◆ ";color:#e3b341;font-size:9px}
+  #dropMask{position:fixed;inset:0;display:none;align-items:center;justify-content:center;z-index:50;
+            background:rgba(13,19,26,.82);backdrop-filter:blur(2px);pointer-events:none}
+  #dropMask.on{display:flex}
+  #dropMask div{border:2px dashed var(--accent);border-radius:14px;padding:28px 48px;color:#fff;font-size:18px;letter-spacing:2px}
+
+  /* 弹窗（模型设置 / 待确认编辑） */
+  .modal-mask{position:fixed;inset:0;background:rgba(13,19,26,.7);display:flex;align-items:center;justify-content:center;z-index:60}
+  .modal{background:var(--panel);border:1px solid var(--line);border-radius:12px;width:560px;max-width:92vw;max-height:88vh;overflow:auto;padding:16px 18px;color:var(--text);font-size:13px}
+  .modal h3{margin:0 0 12px;font-size:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .modal h3 .tag{font-size:10px;color:var(--dim);font-weight:400}
+  .frow{display:flex;align-items:center;gap:10px;margin:7px 0}
+  .frow>label{width:120px;flex:none;color:var(--dim);font-size:12px;text-align:right}
+  .frow input,.frow select{flex:1;background:#0d131a;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-family:Consolas,"Microsoft YaHei",monospace;font-size:12.5px;min-width:0}
+  .frow input[type=number]{width:80px;flex:none}
+  .modal .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+  #llmStatus{font-size:12px;color:var(--dim);white-space:pre-wrap;line-height:1.5}
+  #llmStatus.ok{color:#7ee787} #llmStatus.bad{color:#ff9a94}
+  .ptedit input{background:#0d131a;color:var(--text);border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:12px;font-family:Consolas,"Microsoft YaHei",monospace;width:100%;box-sizing:border-box}
+  .ptedit select{background:#0d131a;color:var(--text);border:1px solid var(--line);border-radius:4px;padding:1px 3px;font-size:12px;width:100%;box-sizing:border-box}
+  .pt.ptedit{display:grid;grid-template-columns:12px 64px 50px minmax(0,1fr) 48px;gap:6px;align-items:center;min-height:34px}
+  .pt.ptedit .addr{width:auto}
+  .pt.ptedit .nm{display:flex;flex-wrap:wrap;gap:2px 6px;align-items:center;min-width:0}
+  .pt.ptedit .nm small{margin:0}
+  .ilrow{display:flex;gap:6px;align-items:center;margin:3px 0}
+  .ilrow input{background:#0d131a;color:var(--text);border:1px solid var(--line);border-radius:4px;padding:3px 6px;font-size:12px;font-family:Consolas,"Microsoft YaHei",monospace;min-width:0}
+  .ilrow .nm{flex:1} .ilrow .ru{flex:2.2}
+  .dsec{margin-top:10px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .dsec>.dh{display:flex;align-items:center;gap:8px;padding:6px 10px;background:#161c24;font-size:12px;font-weight:600}
+  .dsec>.dh small{color:var(--dim);font-weight:400}
+  .dtb{width:100%;border-collapse:collapse;font-size:12px;table-layout:fixed}
+  .dtb th{text-align:left;color:var(--dim);font-weight:500;padding:4px 8px;border-bottom:1px solid var(--line);font-size:11px}
+  .dtb td{padding:4px 8px;border-bottom:1px solid #1b222c;vertical-align:top;word-break:normal;overflow-wrap:break-word}
+  .dtb td .nw{white-space:nowrap}
+  .dtb tr.invalid td{background:rgba(248,81,73,.06)}
+  .dtb tr.del td{color:#8b949e}
+  .dtb tr.del td.unsel{text-decoration:line-through;color:#59626e}
+  .dtb tr input[type=checkbox]{margin:0 4px 0 0;vertical-align:-2px}
+  .dtb tr.add td:first-child{box-shadow:inset 2px 0 0 #3fb950} .dtb tr.mod td:first-child{box-shadow:inset 2px 0 0 #d29922} .dtb tr.del td:first-child{box-shadow:inset 2px 0 0 #f85149}
+  .dtb tr.del td{color:#59626e;text-decoration:line-through}
+  .dtb tr.same td{color:#8b949e}
+  .chg{font-size:10px;padding:0 5px;border-radius:4px;border:1px solid var(--line)}
+  .chg.add{color:#7ee787;border-color:rgba(63,185,80,.4)} .chg.mod{color:#e3b341;border-color:rgba(210,153,34,.4)} .chg.del{color:#ff9a94;border-color:rgba(248,81,73,.4)} .chg.same{color:#59626e}
+  .chg.err{color:#ff9a94;border-color:rgba(248,81,73,.6);background:rgba(248,81,73,.12)} .chg.hold{color:#e3b341;border-color:rgba(210,153,34,.5)}
+  .iss{font-size:12px;line-height:1.6;border-radius:6px;padding:6px 10px;margin-top:4px}
+  .iss.err{color:#ffb3ad;background:rgba(248,81,73,.10);border:1px solid rgba(248,81,73,.45)}
+  .iss.warn{color:#e3b341;background:rgba(210,153,34,.07);border:1px solid rgba(210,153,34,.3)}
+  .iss.note{color:#8b949e;background:transparent;border:1px solid var(--line)}
+  .tres{font-size:11px;padding:1px 6px;border-radius:4px;white-space:nowrap}
+  .tres.pass{color:#7ee787;background:rgba(63,185,80,.12)} .tres.fail{color:#ff9a94;background:rgba(248,81,73,.14)}
+  .tres.weak{color:#e3b341;background:rgba(210,153,34,.14)} .tres.invalid,.tres.error{color:#8b949e;background:#1b222c}
+  .pt.unused .nm small:first-of-type{color:#59626e;text-decoration:line-through}
+  .unusedTag{font-size:9px;color:#ff9a94;border:1px solid rgba(248,81,73,.4);border-radius:4px;padding:0 4px;margin-left:4px}
+
+  /* ---------------- 视图区 ---------------- */
+  .views{flex:1;min-width:0;min-height:0;padding:12px 16px;display:flex;overflow:hidden}
+  .view{flex:1;min-height:0;display:none;flex-direction:column;gap:12px}
+  .view.active{display:flex}
+  /* ---- 趋势预警（路线B）---- */
+  .sigtag{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:999px;font-size:10px;letter-spacing:.4px;
+    background:#2d2a1a;color:#e3b341;border:1px solid #5c5020;font-weight:500}
+  .sigctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px 4px;font-size:12px}
+  .sigctl select{background:#0d131a;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:3px 8px;font-size:12px}
+  .sigctl .btn{background:#212a35;border:1px solid var(--line);color:var(--text);border-radius:6px;padding:3px 10px;font-size:12px;cursor:pointer}
+  .sigctl .btn:hover{border-color:var(--accent)}
+  .sigctl .btn.run{background:#1f3a5f;border-color:#2f5a94;color:#cfe4ff}
+  .sigctl .btn.on{background:#1f3a5f;border-color:#58a6ff;color:#fff}
+  .sigctl .sp{color:var(--dim)}
+  .sigctl .cur{font-variant-numeric:tabular-nums;color:#c9d1d9;min-width:118px}
+  .sigrows{flex:1;min-height:0;display:grid;grid-template-rows:repeat(3,1fr);gap:8px}
+  .sigrow{display:grid;grid-template-columns:190px 1fr 120px 150px 118px;align-items:center;gap:12px;
+    background:var(--panel);border:1px solid var(--line);border-left-width:4px;border-radius:8px;padding:4px 12px 4px 10px}
+  .sigrow.early{border-left-color:var(--bad);background:linear-gradient(90deg,rgba(248,81,73,.14),var(--panel) 45%)}
+  .sigrow.green{border-left-color:var(--ok)}
+  .sigrow.grey{border-left-color:#6e7681}
+  .sigrow .nm{font-size:12.5px}
+  .sigrow .nm small{display:block;color:var(--dim);font-size:10.5px;font-family:Consolas,monospace}
+  .sigrow .val{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.1}
+  .sigrow .val small{font-size:11px;color:var(--dim);font-weight:400;margin-left:3px}
+  .sigrow .m{font-size:11px;color:var(--dim);line-height:1.55;font-variant-numeric:tabular-nums}
+  .sigrow .m b{color:#c9d1d9;font-weight:500}
+  .sigrow .chip{display:inline-block;padding:3px 8px;border-radius:999px;font-size:11px;font-weight:600;text-align:center;white-space:nowrap}
+  .chip.early{background:rgba(248,81,73,.18);color:#ff9a94;border:1px solid #f85149}
+  .chip.green{background:rgba(63,185,80,.14);color:#7ee787;border:1px solid #2ea043}
+  .chip.grey{background:rgba(139,148,158,.14);color:#b6bec8;border:1px solid #6e7681}
+  .chip.yellow{background:rgba(210,153,34,.16);color:#e3b341;border:1px solid #d29922}
+  .sigbars{flex:0 0 auto;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .sigbar{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 12px 9px;font-size:11.5px}
+  .sigbar .h{display:flex;align-items:center;gap:8px;color:var(--dim);margin-bottom:14px;padding-top:6px}
+  .sigbar .h b{color:var(--text);font-weight:600;font-size:12px}
+  .sigbar .track{position:relative;height:14px;border-radius:7px;background:linear-gradient(90deg,#16321d,#1d2a1a 70%,#4a1f1f);overflow:visible}
+  .sigbar .track.g{background:linear-gradient(90deg,#16321d,#1d2a1a 55%,#4a1f1f)}
+  .sigbar .tri{position:absolute;top:-4px;bottom:-4px;width:2px;background:#f85149}
+  .sigbar .tri span{position:absolute;top:-14px;right:0;font-size:10px;color:#ff9a94;white-space:nowrap}
+  .sigbar .dot{position:absolute;top:50%;width:12px;height:12px;border-radius:50%;background:#fff;border:2px solid #0b0f14;transform:translate(-50%,-50%);transition:left .25s}
+  .sigbar .dot.red{background:#f85149}
+  .sigbar .cmp{display:flex;justify-content:space-between;margin-top:5px;font-size:11.5px}
+  .sigbar .cmp .v{font-weight:600}
+  .sigsum{flex:0 0 auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:12px;line-height:1.7}
+  .sigsum .red{background:rgba(248,81,73,.12);border-color:#f85149}
+  .sigsum .steps{display:grid;grid-template-columns:1.35fr 1.6fr 1.2fr;gap:12px}
+  .sigsum .steps b{color:var(--dim);font-weight:500;font-size:10.5px;letter-spacing:.6px;display:block;margin-bottom:2px}
+  table.sig{width:100%;border-collapse:collapse;font-size:11px}
+  table.sig th{color:var(--dim);font-weight:500;padding:3px 8px;border-bottom:1px solid var(--line);text-align:center}
+  table.sig td{padding:3px 8px;text-align:center;font-variant-numeric:tabular-nums;color:#c9d1d9;border-bottom:1px dashed rgba(43,52,65,.6)}
+  table.sig tr.ok td{color:#7ee787}
+  /* ---- 自我改进 RSI（路线B）---- */
+  .rsigrid{flex:1;min-height:0;display:grid;grid-template-columns:1.5fr 1fr;grid-template-rows:1fr auto;gap:8px}
+  .rsichart{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 12px 8px;min-height:0;display:flex;flex-direction:column}
+  .rsichart .h{font-size:11px;color:var(--dim);display:flex;gap:14px;align-items:center}
+  .rsichart .h i{display:inline-block;width:18px;height:3px;border-radius:2px;margin-right:4px;vertical-align:middle}
+  .rsichart svg{flex:1;min-height:0;width:100%}
+  .rsiparams{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 12px 8px;font-size:11.5px;overflow:auto;min-height:0}
+  .rsiparams table{width:100%;border-collapse:collapse}
+  .rsiparams td{padding:4px 6px;border-bottom:1px dashed rgba(43,52,65,.6);font-variant-numeric:tabular-nums;color:#c9d1d9}
+  .rsiparams td:first-child{color:var(--text);font-family:Consolas,monospace;font-size:11px}
+  .rsiparams tr.chg td{background:rgba(88,166,255,.10)}
+  .rsiparams tr.chg td:last-child{color:#79c0ff;font-weight:600}
+  .rsimem{grid-column:1 / span 2;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 12px 8px;overflow:auto;max-height:34vh}
+  .rsimem table{width:100%;border-collapse:collapse;font-size:11.5px}
+  .rsimem th{color:var(--dim);font-weight:500;text-align:left;padding:4px 8px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel)}
+  .rsimem td{padding:5px 8px;border-bottom:1px dashed rgba(43,52,65,.6);vertical-align:top;line-height:1.5}
+  .rsimem td.l{text-align:left;color:#c9d1d9}
+  .rsimem td .k{display:inline-block;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:600}
+  .rsimem td .k.y{background:rgba(63,185,80,.15);color:#7ee787;border:1px solid #2ea043}
+  .rsimem td .k.n{background:rgba(139,148,158,.14);color:#b6bec8;border:1px solid #6e7681}
+
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+         display:flex;flex-direction:column;min-height:0;overflow:hidden}
+  .panel h2{font-size:11px;color:var(--dim);margin:0;padding:8px 12px;border-bottom:1px solid var(--line);
+            font-weight:600;letter-spacing:1px;flex:none;display:flex;align-items:center;gap:8px}
+  .panel h2 .tag{margin-left:auto;font-size:10.5px;letter-spacing:0;font-weight:400;color:var(--dim)}
+  .panel .body{flex:1;min-height:0;overflow:auto;padding:10px 12px}
+  pre.body{margin:0}
+
+  /* ---------------- 汇总 ---------------- */
+  .qrow{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;flex:none}
+  .qcard{display:flex;gap:10px;align-items:center;padding:11px 13px;background:var(--panel);
+         border:1px solid var(--line);border-radius:10px;cursor:default}
+  .qcard:hover{border-color:#3a4553}
+  .qcard .ic{width:34px;height:34px;flex:none;border-radius:8px;display:flex;align-items:center;
+             justify-content:center;background:rgba(88,166,255,.13);color:#79c0ff}
+  .qcard .ic svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.7}
+  .qcard .t{font-size:13px;font-weight:600}
+  .qcard .s{font-size:11px;color:var(--dim);margin-top:1px}
+  .qcard.bad .ic{background:rgba(248,81,73,.13);color:#ff9a94}
+  .qcard.warn .ic{background:rgba(210,153,34,.13);color:#e3b341}
+  .qcard.ok .ic{background:rgba(63,185,80,.13);color:#7ee787}
+
+  .krow{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;flex:none}
+  .kpi{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:11px 14px}
+  .kpi .k{font-size:11px;color:var(--dim)}
+  .kpi .v{font-size:28px;font-weight:700;line-height:1.25;font-variant-numeric:tabular-nums}
+  .kpi .v small{font-size:12px;font-weight:400;color:var(--dim);margin-left:2px}
+  .kpi .h{font-size:10.5px;color:#6e7681}
+  .kpi.danger .v{color:var(--warn)}
+  .split2{flex:1;min-height:0;display:grid;grid-template-columns:1.95fr 1fr;gap:12px}
+  .split3{flex:1;min-height:0;display:grid;gap:12px}
+
+  /* ---------------- 表格 ---------------- */
+  table.dt{width:100%;border-collapse:collapse;font-size:11.5px}
+  table.dt th{color:var(--dim);font-weight:500;text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+  table.dt th:not(:first-child){text-align:right}
+  table.dt td{padding:7px 8px;border-bottom:1px dashed rgba(43,52,65,.65)}
+  table.dt td:not(:first-child){text-align:right;font-variant-numeric:tabular-nums;color:#c9d1d9}
+  table.dt td.mono{font-family:Consolas,monospace;color:#8b949e;white-space:nowrap;text-align:left}
+  table.dt td:nth-child(2){text-align:left}
+  table.dt td.act{text-align:left;color:var(--dim);white-space:normal}
+  table.dt td.l{text-align:left!important}
+  table.dt tr:last-child td{border-bottom:none}
+  .res{display:inline-block;font-size:10.5px;padding:1px 7px;border-radius:5px;white-space:nowrap}
+  .res.ok{background:rgba(63,185,80,.14);color:#7ee787}
+  .res.bad{background:rgba(248,81,73,.14);color:#ff9a94}
+  .res.warn{background:rgba(210,153,34,.14);color:#e3b341}
+
+  /* ---------------- 点表 ---------------- */
+  .pt{display:grid;grid-template-columns:10px 42px 1fr 60px;align-items:center;gap:6px;
+      padding:2px 5px;border-radius:4px;font-size:12px;line-height:1.7}
+  .pt:hover{background:var(--panel2)}
+  .pt .led{width:8px;height:8px;border-radius:50%;background:#2d333b;transition:.2s}
+  .pt .led.on{background:var(--ok);box-shadow:0 0 6px var(--ok)}
+  .pt .led.hot{background:var(--bad);box-shadow:0 0 7px var(--bad)}
+  .pt .addr{color:#79c0ff;font-family:Consolas,monospace;font-size:11.5px}
+  .pt .nm{color:var(--text)}
+  .pt .nm small{color:#5b6470;font-size:10.5px;margin-left:4px}
+  .pt .val{text-align:right;font-variant-numeric:tabular-nums;color:var(--dim)}
+  .pt .val b{color:var(--text)}
+  .pt .val b.hot{color:var(--bad)}
+  .consist{display:flex;align-items:center;gap:7px;margin-top:10px;padding:8px 10px;border-radius:7px;
+           background:#12251a;border:1px solid rgba(63,185,80,.3);font-size:11.5px;color:#7ee787}
+  .consist.bad{background:#2a1614;border-color:rgba(248,81,73,.4);color:#ff9a94}
+  .note{font-size:11.5px;color:var(--dim);line-height:1.7}
+  .note code, .schema{font-family:Consolas,monospace;color:#79c0ff}
+
+  /* ---------------- 流程 ---------------- */
+  .flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+  .node{display:flex;align-items:center;gap:7px;padding:7px 12px;border-radius:7px;
+        background:var(--panel2);border:1px solid var(--line);min-width:86px}
+  .node .sn{font-family:Consolas,monospace;font-size:10.5px;color:var(--dim)}
+  .node .nn{font-size:12.5px;white-space:nowrap}
+  .node.done{background:#12251a;border-color:rgba(63,185,80,.32)}
+  .node.done .nn{color:#7ee787}.node.done .sn{color:rgba(126,231,135,.6)}
+  .node.cur{background:#1a2536;border-color:var(--accent);box-shadow:0 0 0 2px rgba(88,166,255,.18);
+            animation:pulse 1.6s ease-in-out infinite}
+  .node.cur .nn{color:#fff;font-weight:600}
+  .node.bad{background:#2a1614;border-color:var(--bad);box-shadow:0 0 0 2px rgba(248,81,73,.2);
+            animation:pulseBad 1.2s ease-in-out infinite}
+  .node.bad .nn{color:#ff9a94}
+  .node.alarm{background:#251c08;border-color:var(--warn)}
+  .node.alarm .nn{color:#e3b341}
+  .arw{color:#48515c;font-size:13px}
+  @keyframes pulse{0%,100%{box-shadow:0 0 0 2px rgba(88,166,255,.16)}50%{box-shadow:0 0 0 4px rgba(88,166,255,.3)}}
+  @keyframes pulseBad{0%,100%{box-shadow:0 0 0 2px rgba(248,81,73,.18)}50%{box-shadow:0 0 0 5px rgba(248,81,73,.32)}}
+  .flowmeta{display:flex;gap:18px;margin-top:12px;font-size:12px;color:var(--dim);flex-wrap:wrap}
+  .flowmeta b{color:var(--text);font-weight:600}
+
+  /* ---------------- 故障卡 ---------------- */
+  .fcard{border-radius:8px;padding:10px 12px;border:1px solid;margin-bottom:9px}
+  .fcard.bad{background:#1e1211;border-color:rgba(248,81,73,.45)}
+  .fcard.warn{background:#1d1810;border-color:rgba(210,153,34,.4)}
+  .fcard.ok{background:#12251a;border-color:rgba(63,185,80,.35)}
+  .fcard.old{opacity:.75}
+  .fcard .fh{display:flex;align-items:center;gap:8px;margin-bottom:5px}
+  .fcard .chip{font-size:10.5px;padding:2px 7px;border-radius:5px;font-weight:600}
+  .fcard.bad .chip{background:rgba(248,81,73,.16);color:#ff9a94}
+  .fcard.warn .chip{background:rgba(210,153,34,.16);color:#e3b341}
+  .fcard.ok .chip{background:rgba(63,185,80,.16);color:#7ee787}
+  .fcard .cyc{margin-left:auto;font-family:Consolas,monospace;font-size:10.5px;color:var(--dim)}
+  .fcard .ft{font-size:12.5px;margin-bottom:4px}
+  .fcard .ft b{font-family:Consolas,monospace}
+  .fcard .addr{font-family:Consolas,monospace;color:#79c0ff;font-size:11px}
+  .fcard .fr{font-size:11.5px;color:var(--dim)}
+  .fcard .fa{font-size:11.5px;margin-top:6px;padding-top:6px;border-top:1px dashed rgba(255,255,255,.08);color:#c9d1d9}
+  .fcard .fa i{font-style:normal;color:var(--accent)}
+
+  /* ---------------- 代码 / 波形 ---------------- */
+  pre#code{margin:0;padding:12px 14px;flex:1;min-height:0;overflow:auto;
+           font:12.5px/1.55 Consolas,"Cascadia Code",monospace;color:#c9d1d9;white-space:pre}
+  .kw{color:#ff7b72}.num{color:#79c0ff}.num2{color:#79c0ff}.cm{color:#6e7681;font-style:italic}
+  #wave{padding:8px 12px;flex:1;min-height:0;overflow:auto;display:flex;align-items:center;justify-content:center}
+  #wave svg{width:100%;max-width:1080px;height:auto;display:block}
+
+  /* ---------------- 设备块图 ---------------- */
+  .devflow{display:flex;align-items:center;gap:10px;flex-wrap:nowrap}
+  .blk{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:12px 14px;
+       font-size:12px;text-align:center;flex:1;min-width:0}
+  .blk em{display:block;font-style:normal;color:var(--dim);font-size:10.5px;margin-top:3px}
+  .blk.plc{border-color:rgba(88,166,255,.45);background:#16202c}
+  .wire{color:#6e7681;font-size:10.5px;white-space:nowrap;text-align:center}
+  .blk.ghost{border-style:dashed;color:#7d8794;background:transparent}
+  .blk.ghost em{color:#5b6470}
+  .devnote{color:var(--dim);font-size:11.5px;margin-top:10px;line-height:1.6}
+  .schema{margin:10px 0 0;padding:10px 12px;background:#0f151d;border:1px solid var(--line);border-radius:8px;
+          font:11.5px/1.6 Consolas,monospace;color:#9aa4af;white-space:pre;overflow:auto}
+
+  /* ---------------- 趋势 / 耗时 ---------------- */
+  #trend{padding:2px}
+  #trend svg{width:100%;height:auto;display:block}
+  .sec{margin:12px 0 6px;font-size:10.5px;color:#6e7681;letter-spacing:.8px;display:flex;align-items:center;gap:6px}
+  .sec::after{content:"";flex:1;height:1px;background:var(--line)}
+  .latbox{display:flex;flex-direction:column;gap:5px;font-size:11px}
+  .lat{display:flex;align-items:center;gap:6px;color:var(--dim)}
+  .lat .nm{width:88px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .lat .bx{flex:1;height:5px;background:#21262d;border-radius:3px;overflow:hidden}
+  .lat .bx>i{display:block;height:100%;background:linear-gradient(90deg,#1f6feb,#58a6ff)}
+  .lat .ms{width:52px;text-align:right;font-variant-numeric:tabular-nums}
+
+  /* ---------------- 输出 chips ---------------- */
+  .chipset{display:flex;flex-wrap:wrap;gap:7px}
+  .ochip{font-family:Consolas,"Microsoft YaHei",monospace;font-size:11.5px;padding:4px 9px;border-radius:6px;
+         background:rgba(63,185,80,.13);color:#7ee787;border:1px solid rgba(63,185,80,.26)}
+  .ochip.off{border-style:dashed;color:#5b6470;background:transparent}
+
+  /* ---------------- agent 时间线 ---------------- */
+  .agentgrid{flex:1;min-height:0;display:grid;grid-template-columns:1.7fr 1fr;gap:12px}
+  #timeline{padding:8px 12px}
+  .step{display:flex;gap:8px;padding:6px 0;font-size:12.5px;align-items:baseline}
+  .step .ico{width:16px;text-align:center;flex:none}
+  .step .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+  .step .meta{color:var(--dim);font-size:11px;white-space:nowrap;flex:none}
+  .step .lnk{color:var(--accent);cursor:pointer;font-size:11px;margin-left:8px;flex:none}
+  .step .lnk:hover{text-decoration:underline}
+  .step.tool .name{color:var(--accent)}
+  .step.ok .ico{color:var(--ok)}
+  .step.bad .ico{color:var(--bad)}
+  .step.think .name{color:var(--dim);font-style:italic}
+  .fcells{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+  .fcell{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:9px 11px}
+  .fcell .n{font-size:22px;font-weight:700;line-height:1.2}
+  .fcell .l{font-size:11px;color:var(--dim);margin-top:1px}
+  .fcell.cool .n{color:var(--ok)} .fcell.warm .n{color:var(--warn)} .fcell.hot .n{color:var(--bad)}
+  .empty{color:var(--dim);font-size:12px;font-style:italic}
+
+  /* ---------------- footer ---------------- */
+  footer{flex:none;display:flex;align-items:center;gap:16px;padding:8px 18px;
+         background:var(--panel);border-top:1px solid var(--line);flex-wrap:wrap}
+  #verdict{font-size:15px;font-weight:700;white-space:nowrap}
+  .stat{font-size:11px;color:var(--dim);white-space:nowrap}
+  .stat b{color:var(--text);font-size:13px;font-weight:600;margin-left:4px}
+  #speak{font-size:11.5px;color:#9aa4af;flex:1;min-width:180px;border-left:1px solid var(--line);
+         padding-left:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #speak.err{color:#ff9a94}
+  .wm{font-size:10px;color:#4d5560;border:1px dashed #333c48;border-radius:5px;padding:2px 7px;white-space:nowrap}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">PLC</div>
+  <h1>工业智能体初级<em>写 ST → 校验 → 逐周期仿真 → 自己改到通过</em></h1>
+  <span class="spacer"></span>
+  <label class="plabel">项目</label>
+  <select id="projSel" title="选择项目"></select>
+  <button class="ghost" id="btnImport" title="把 .st 文件拖进窗口也可以">＋ 导入 .st</button>
+  <input type="file" id="fileIn" accept=".st,.txt,.iec" style="display:none">
+  <span class="badge" id="stBadge"><span class="dot"></span><span id="stText">待命</span></span>
+  <button class="agent" id="btnAgent">🤖 让 agent 做本题</button>
+  <button class="ghost" id="btnSelf">离线自检</button>
+  <button class="ghost" id="btnLlm" title="大模型接口：任何 OpenAI 兼容服务">⚙ 模型</button>
+</header>
+
+<div id="llmMask" class="modal-mask" style="display:none">
+  <div class="modal">
+    <h3>大模型接口 <span class="tag">OpenAI 兼容 · config/llm.json · 不填就走 .env / DSH 代理</span></h3>
+    <div class="frow"><label>快捷预设</label><select id="llmPreset"></select></div>
+    <div class="frow"><label>显示名</label><input id="llmName" placeholder="如：DeepSeek 官方"></div>
+    <div class="frow"><label>Base URL</label><input id="llmUrl" placeholder="https://api.deepseek.com"></div>
+    <div class="frow"><label>模型</label><input id="llmModel" placeholder="deepseek-chat"></div>
+    <div class="frow"><label>API Key</label><input id="llmKey" type="password" placeholder="留空 = 沿用已保存的"></div>
+    <div class="frow"><label>温度 / max_tokens</label><input id="llmTemp" style="width:70px"> <input id="llmMax" style="width:110px"></div>
+    <div class="frow" id="llmStatus">—</div>
+    <div class="btns"><button id="llmTest">测试连通</button><button id="llmSave" class="run">保存</button><button id="llmReset" class="ghost">恢复默认(.env)</button><button id="llmClose" class="ghost">关闭</button></div>
+  </div>
+</div>
+
+<section class="ctrlbar">
+  <div class="grp">
+    <label>仿真回放</label>
+    <button class="run" id="bStart">▶ 启动</button>
+    <button class="pause" id="bPause">⏸ 暂停</button>
+    <button class="stop" id="bStop">⏹ 停止</button>
+    <button id="bReset">↺ 复位</button>
+  </div>
+  <div class="sep"></div>
+  <div class="grp">
+    <label>手动输入 <span style="letter-spacing:0">下一周期生效</span></label>
+    <span id="manualBox" style="display:contents"></span>
+  </div>
+  <div class="sep"></div>
+  <div class="grp">
+    <label>步进</label>
+    <button id="bPrev">◀</button>
+    <button id="bNext">▶|</button>
+    <button id="bSpeed">1×</button>
+  </div>
+  <div class="prog">
+    <span class="ptxt">第 <b id="pCyc">0</b> / <b id="pTot">0</b> 周期 · 当前步 <b id="pStepTxt">—</b></span>
+    <div class="pbar"><i id="pBar"></i></div>
+  </div>
+</section>
+
+<div class="shell">
+  <aside class="rail">
+    <div class="railgrp">项目</div>
+    <div id="projList"></div>
+    <button class="railimp" id="railImport">＋ 导入 .st / 拖入窗口</button>
+    <div class="railgrp">讲解视图</div>
+    <button class="navi on" data-v="summary">
+      <svg viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+      <span>数据汇总</span><span class="nv" id="nvSummary">概览</span>
+    </button>
+    <button class="navi" data-v="points">
+      <svg viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/><circle cx="1" cy="4" r=".8" fill="currentColor"/><circle cx="1" cy="8" r=".8" fill="currentColor"/><circle cx="1" cy="12" r=".8" fill="currentColor"/></svg>
+      <span>I/O 点表</span><span class="nv" id="nvPoints">—</span>
+    </button>
+    <button class="navi" data-v="flow">
+      <svg viewBox="0 0 16 16"><circle cx="3" cy="8" r="2"/><circle cx="13" cy="8" r="2"/><path d="M5 8h6"/></svg>
+      <span>步序流程</span><span class="nv" id="nvFlow">—</span>
+    </button>
+    <button class="navi" data-v="fault">
+      <svg viewBox="0 0 16 16"><path d="M8 2 15 14H1z"/><path d="M8 6v4M8 11.6v.4"/></svg>
+      <span>故障与台账</span><span class="nv" id="nvFault">0</span>
+    </button>
+    <button class="navi" data-v="code">
+      <svg viewBox="0 0 16 16"><path d="M5.5 3 2 8l3.5 5M10.5 3 14 8l-3.5 5"/></svg>
+      <span>代码与波形</span><span class="nv" id="nvCode">工程版</span>
+    </button>
+    <button class="navi" data-v="agent">
+      <svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="2"/><path d="M8 3V1M5 11v2M11 11v2M6 7h.01M10 7h.01"/></svg>
+      <span>Agent 过程</span><span class="nv" id="nvAgent">未运行</span>
+    </button>
+    <button class="navi" data-v="dev">
+      <svg viewBox="0 0 16 16"><rect x="2" y="3.5" width="12" height="9" rx="1.5"/><path d="M5.5 3.5v9M10.5 3.5v9"/></svg>
+      <span>设备块图</span><span class="nv" id="nvDev">扩展位</span>
+    </button>
+    <button class="navi" data-v="signal">
+      <svg viewBox="0 0 16 16"><path d="M2 13 6 8l3 2 5-7"/><path d="M2 2v12h12"/></svg>
+      <span>趋势预警</span><span class="nv" id="nvSignal">路线B</span>
+    </button>
+    <button class="navi" data-v="rsi">
+      <svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.5"/><path d="M13 2v3h-3"/></svg>
+      <span>自我改进 RSI</span><span class="nv" id="nvRsi">未运行</span>
+    </button>
+    <div class="railfoot" id="railFoot">后端 127.0.0.1:7860<br>—</div>
+  </aside>
+
+  <div class="views">
+
+    <!-- ========== 数据汇总 ========== -->
+    <section class="view active" id="v-summary">
+      <div class="qrow">
+        <div class="qcard" id="qcConsist"><div class="ic"><svg viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/></svg></div>
+          <div><div class="t">点表核对</div><div class="s" id="qcConsistS">加载中…</div></div></div>
+        <div class="qcard" id="qcStep"><div class="ic"><svg viewBox="0 0 16 16"><circle cx="3" cy="8" r="2"/><circle cx="13" cy="8" r="2"/><path d="M5 8h6"/></svg></div>
+          <div><div class="t">仿真进度</div><div class="s" id="qcStepS">—</div></div></div>
+        <div class="qcard" id="qcFault"><div class="ic"><svg viewBox="0 0 16 16"><path d="M8 2 15 14H1z"/><path d="M8 6v4"/></svg></div>
+          <div><div class="t">故障台账</div><div class="s" id="qcFaultS">—</div></div></div>
+        <div class="qcard" id="qcAgent"><div class="ic"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="2"/><path d="M8 3V1"/></svg></div>
+          <div><div class="t">Agent 最近一次</div><div class="s" id="qcAgentS">—</div></div></div>
+      </div>
+
+      <div class="krow">
+        <div class="kpi"><div class="k">通过率</div><div class="v" id="kPass">—</div><div class="h" id="kPassH">agent 历史累计</div></div>
+        <div class="kpi"><div class="k">运行次数</div><div class="v" id="kRuns">—</div><div class="h">所有项目 · out/history.jsonl</div></div>
+        <div class="kpi"><div class="k">平均轮次</div><div class="v" id="kTurns">—</div><div class="h">agent 自己改了几轮</div></div>
+        <div class="kpi"><div class="k">平均耗时</div><div class="v" id="kSecs">—</div><div class="h">含模型 + 仿真</div></div>
+        <div class="kpi danger"><div class="k">累计故障</div><div class="v" id="kFaults">—</div><div class="h" id="kFaultsH">—</div></div>
+      </div>
+
+      <div class="split2">
+        <section class="panel">
+          <h2>最近运行记录<span class="tag">agent 每跑完一题记一行</span></h2>
+          <div class="body" style="padding:0 10px">
+            <table class="dt">
+              <thead><tr><th>时间</th><th style="text-align:left">题</th><th>结果</th><th>轮次</th><th>工具</th><th>耗时</th><th>故障</th></tr></thead>
+              <tbody id="histBody"></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="panel">
+          <h2>运行耗时趋势<span class="tag">最近 8 次</span></h2>
+          <div class="body">
+            <div id="trend"></div>
+            <div class="sec">工具平均耗时<span style="color:#4d5560;letter-spacing:0" id="latTag"></span></div>
+            <div class="latbox" id="latBox"><div class="empty">跑一次 agent 后有数据</div></div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ========== I/O 点表 ========== -->
+    <section class="view" id="v-points">
+      <div class="split3" id="pointsGrid" style="grid-template-columns:1fr 1fr .85fr;flex:0 0 auto">
+        <section class="panel">
+          <h2>DI · 数字量输入<span class="tag" id="diTag">—</span></h2>
+          <div class="body"><div id="diList"></div></div>
+        </section>
+        <section class="panel">
+          <h2>DO · 数字量输出<span class="tag" id="doTag">—</span></h2>
+          <div class="body"><div id="doList"></div></div>
+        </section>
+        <section class="panel">
+          <h2>AI · 模拟量<span class="tag" id="aiTag">—</span></h2>
+          <div class="body">
+            <div id="aiList"></div>
+            <div class="consist" id="consistBox">—</div>
+            <div class="sec">点表从哪来</div>
+            <button class="ghost" id="btnTask" style="margin:2px 0 6px;padding:4px 10px;font-size:12px;border-color:rgba(88,166,255,.4);color:#79c0ff">📋 题面 → AI 草案（逐项确认）</button>
+            <div class="note" id="specNote">每个项目一份 <code>projects/&lt;id&gt;/spec.json</code>（位号 / 地址 / 中文名 / 类型 / 步序 / 联锁），载入时与 ST 的 VAR 段自动核对，缺一个就标红。prompt 里的 I/O 清单也由它生成，只留一份来源。</div>
+            <div id="infBar" style="display:none;margin-top:6px;gap:8px;align-items:center;flex-wrap:wrap">
+              <span class="inf" style="white-space:nowrap">◆ 点表由代码推断 · 待确认</span>
+              <button class="ghost" id="bSaveSpec" style="padding:2px 9px;font-size:11px;white-space:nowrap">✔ 确认并保存到项目</button>
+              <button class="ghost" id="bSpecRestore" title="用 spec.json.bak 换回上一版点表（当前版进 .bak，可再切回）" style="padding:2px 9px;font-size:11px;white-space:nowrap;display:none">↩ 恢复上一版点表</button>
+              <div style="font-size:11px;color:var(--dim);line-height:1.5;flex-basis:100%">DI/DO 归属、地址、中文名都可直接改；黄色 ◆ 是猜的项。联锁规则代码里看不出来——下面是从 IF 条件抽出的「待确认联锁」，确认保留或删掉，也可以手动加一条。</div>
+              <div id="ilEdit" style="flex-basis:100%"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel" style="flex:1 1 auto">
+        <h2>点位跳变<span class="tag">到当前周期为止 · 每个扫描周期比对上一周期</span></h2>
+        <div class="body" style="padding:0 10px">
+          <table class="dt" style="table-layout:fixed">
+            <thead><tr><th style="width:92px">周期</th><th style="width:150px;text-align:left">点位</th><th style="text-align:left">名称</th><th style="width:110px;text-align:left">变化</th><th style="width:80px;text-align:left">类型</th></tr></thead>
+            <tbody id="chgBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <!-- ========== 步序流程 ========== -->
+    <section class="view" id="v-flow">
+      <section class="panel" style="flex:0 0 auto">
+        <h2>步序流程<span class="tag" id="flowTag">—</span></h2>
+        <div class="body">
+          <div class="flow" id="flow"></div>
+          <div class="flowmeta">
+            <span>当前步 <b id="mStep">—</b></span>
+            <span>扫描周期 <b id="mScan">10 ms</b></span>
+            <span>已运行 <b id="mCyc">0</b> 个周期</span>
+            <span>走过 <b id="mVisited">0</b> 步</span>
+            <span id="mWarn">—</span>
+          </div>
+        </div>
+      </section>
+
+      <div style="flex:1;min-height:0;display:grid;grid-template-columns:1.4fr 1fr;gap:12px">
+        <section class="panel">
+          <h2>步序明细<span class="tag">每一步在干什么 · 什么时候往下走</span></h2>
+          <div class="body" style="padding:0 10px">
+            <table class="dt" style="table-layout:fixed">
+              <thead><tr><th style="width:54px">步</th><th style="width:84px">名称</th><th style="text-align:left">本步动作</th><th style="text-align:left">判定与跳转</th><th style="width:66px">状态</th></tr></thead>
+              <tbody id="stepBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <div style="display:flex;flex-direction:column;gap:12px;min-height:0">
+          <section class="panel" style="flex:1 1 auto">
+            <h2>当前故障<span class="tag" id="faultTag">—</span></h2>
+            <div class="body" id="faults"></div>
+          </section>
+          <section class="panel" style="flex:0 0 auto">
+            <h2>本周期输出<span class="tag" id="stepTag">—</span></h2>
+            <div class="body"><div class="chipset" id="outChips"></div></div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== 故障与台账 ========== -->
+    <section class="view" id="v-fault">
+      <section class="panel" style="margin-bottom:10px">
+        <h2>用例执行与覆盖率<span class="tag" id="covTag">还没跑</span>
+          <button class="ghost" id="bRunTests" style="padding:2px 9px;font-size:11px">▶ 全部执行（含变异自检）</button></h2>
+        <div class="body" style="display:grid;grid-template-columns:1.6fr 1fr;gap:14px">
+          <div style="min-width:0">
+            <table class="dt" id="testTable">
+              <thead><tr><th>用例</th><th style="width:88px">结果</th><th style="text-align:left">说明</th></tr></thead>
+              <tbody id="testBody"><tr><td colspan="3" class="empty">spec 里还没有用例：用「📋 题面 → AI 草案」生成，或在点表页手动加</td></tr></tbody>
+            </table>
+          </div>
+          <div id="covBox" style="font-size:12px;line-height:1.7;color:#c9d1d9"></div>
+        </div>
+        <div class="sec" style="padding:0 12px;display:flex;align-items:center;gap:8px">安全规则 <small style="color:var(--dim)">独立于程序"有没有响应"：整个运行过程里出现一次就判红</small>
+          <button class="ghost" id="bSafetySave" style="margin-left:auto;padding:2px 9px;font-size:11px">✔ 保存安全规则</button></div>
+        <div class="body" id="safetyBox" style="padding-top:6px"></div>
+      </section>
+      <div class="split3" style="grid-template-columns:1.7fr 1fr">
+        <section class="panel">
+          <h2>故障台账<span class="tag">out/faults.jsonl · 回放与 agent 运行都会写入</span>
+            <button class="ghost" id="bExport" style="padding:2px 9px;font-size:11px">导出 CSV</button>
+            <button class="ghost" id="bClear" style="padding:2px 9px;font-size:11px">清空本题</button></h2>
+          <div class="body" style="padding:0 10px">
+            <table class="dt" id="logTable">
+              <thead><tr><th>时间</th><th>类型</th><th style="text-align:left">点位 / 联锁</th><th>周期</th><th style="text-align:left">发生了什么</th><th style="text-align:left">你要做什么</th></tr></thead>
+              <tbody id="logBody"></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="panel">
+          <h2>分类统计<span class="tag" id="kindTag">—</span></h2>
+          <div class="body">
+            <div class="latbox" id="kindBox"></div>
+            <div class="sec">处置口径</div>
+            <div class="note" style="line-height:1.9">
+              <b style="color:#ff9a94">代码缺陷</b>：联锁缺失 / 断言违约，程序没按题意做，等 agent 改完再继续。<br>
+              <b style="color:#e3b341">联锁动作</b>：程序响应正确，是设备故障演示——现场复位设备，再按停止回 S0。<br>
+              <b style="color:#79c0ff">注意</b>：故障没排除就按「复位」，程序会立刻再次跳故障态，这是对的。
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ========== 代码与波形 ========== -->
+    <section class="view" id="v-code">
+      <div style="flex:1;min-height:0;display:grid;grid-template-rows:1.15fr 1fr;gap:12px">
+        <section class="panel">
+          <h2>当前 ST 代码<span class="tag" id="codeTag">—</span>
+            <button class="ghost" id="bAccept" style="padding:2px 9px;font-size:11px;border-color:rgba(63,185,80,.5);color:#7ee787;display:none">✔ 接受修改 → main.st</button>
+            <button class="ghost" id="bRollback" style="padding:2px 9px;font-size:11px;border-color:rgba(248,81,73,.4);color:#ff9a94;display:none">✖ 回滚候选版</button>
+            <button class="ghost" id="bUseProject" style="padding:2px 9px;font-size:11px;display:none">只看工程版</button>
+            <button class="ghost" id="bRestore" style="padding:2px 9px;font-size:11px;display:none" title="用 main.st.bak 覆盖回上一版">↺ 恢复上一版</button></h2>
+          <pre id="code"></pre>
+        </section>
+        <section class="panel">
+          <h2>仿真时序<span class="tag" id="waveTag">—</span></h2>
+          <div id="wave"></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ========== Agent 过程 ========== -->
+    <section class="view" id="v-agent">
+      <div class="agentgrid">
+        <section class="panel">
+          <h2>Agent 时间线<span class="tag" id="tlTag">模型每一步：想了什么、调了什么工具、结果如何</span></h2>
+          <div class="body" id="timeline"><div class="empty">点右上角「让 agent 做本题」，它开始写 ST、校验、仿真、自己改</div></div>
+        </section>
+        <div style="display:flex;flex-direction:column;gap:12px;min-height:0">
+          <section class="panel" style="flex:0 0 auto">
+            <h2>本次运行故障<span class="tag">agent 自己踩的坑</span></h2>
+            <div class="body">
+              <div class="fcells">
+                <div class="fcell cool" id="fcSyntax"><div class="n" id="nSyntax">0</div><div class="l">语法/类型</div></div>
+                <div class="fcell cool" id="fcSim"><div class="n" id="nSim">0</div><div class="l">仿真违约</div></div>
+                <div class="fcell cool" id="fcBlock"><div class="n" id="nBlock">0</div><div class="l">治理拦截</div></div>
+                <div class="fcell cool" id="fcTool"><div class="n" id="nTool">0</div><div class="l">工具失败</div></div>
+              </div>
+              <div id="faultList" style="margin-top:8px"><div class="empty">未运行</div></div>
+            </div>
+          </section>
+          <section class="panel" style="flex:1 1 auto">
+            <h2>工具平均耗时<span class="tag">本次运行</span></h2>
+            <div class="body"><div class="latbox" id="agentLat"><div class="empty">未运行</div></div></div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== 设备块图 ========== -->
+    <section class="view" id="v-dev">
+      <section class="panel" style="flex:0 0 auto">
+        <h2>设备块图<span class="tag" id="devTag">—</span></h2>
+        <div class="body">
+          <div class="devflow" id="devMain"></div>
+          <div class="devnote" style="margin-top:8px">灰色虚线块是扩展位：现在只占位不进仿真。加设备 = 在 <b>points/q*.json</b> 的 <b>devices</b> 里加一条记录、把端口映射到点表已有的点位，前端不用改代码。</div>
+          <div class="devflow" id="devExt" style="margin-top:8px"></div>
+          <div class="schema" id="devSchema"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>扩展清单<span class="tag">以后要接什么 · 占哪些点 · 做到哪一步</span></h2>
+        <div class="body" style="padding:0 10px">
+          <table class="dt">
+            <thead><tr><th>设备 / 节点</th><th style="text-align:left">通信方式</th><th style="text-align:left">端口 → 点表</th><th style="text-align:left">做到哪一步</th><th>状态</th></tr></thead>
+            <tbody id="devBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <!-- ========== 趋势预警（路线B）========== -->
+    <section class="view" id="v-signal">
+      <section class="panel" style="flex:0 0 auto">
+        <h2>趋势预警 · 基于 RSI 的早期热故障识别<span class="tag">纯计算 · 不调模型 · 不接 PLC 主链路</span><span class="sigtag">演示数据</span></h2>
+        <div class="sigctl">
+          <span class="sp">数据段</span>
+          <select id="sigDs"></select>
+          <button class="btn run" id="sigPlay">▶ 播放</button>
+          <button class="btn" id="sigStep">▸ 单帧</button>
+          <button class="btn" id="sigPrev">◂ 上一帧</button>
+          <button class="btn" id="sigReset">↺ 重置</button>
+          <span class="cur" id="sigCur">第 0 / 40 帧 · t = 0 min</span>
+          <button class="btn" id="sigScanBtn" title="阈值扫描表：说明阈值不是拍脑袋定的">阈值扫描</button>
+          <button class="btn" id="sigInject" title="把最近一次分析的特征摘要追加进 agent 的输入（6.1 特征注入）">⇢ 特征喂给 agent：关</button>
+          <span class="sp" id="sigDesc"></span>
+        </div>
+      </section>
+
+      <div class="sigrows" id="sigRows"></div>
+
+      <div class="sigbars">
+        <div class="sigbar">
+          <div class="h"><b>左 · 阈值判定</b><span>传统做法：只看有没有碰到跳闸线 125 ℃</span></div>
+          <div class="track"><div class="tri" style="left:100%"><span>跳闸 125 ℃</span></div><div class="dot" id="sigDotT" style="left:0%"></div></div>
+          <div class="cmp"><span id="sigThr">—</span><span class="v" id="sigThrV">—</span></div>
+        </div>
+        <div class="sigbar">
+          <div class="h"><b>右 · RSI 判定</b><span>本方案：看趋势（RSI ≥ 70 且温升 ≥ 0.5 ℃/min 且 R² ≥ 0.85，再确认 5 帧）</span></div>
+          <div class="track g"><div class="tri" style="left:70%"><span>RSI 70</span></div><div class="dot" id="sigDotR" style="left:0%"></div></div>
+          <div class="cmp"><span id="sigRsi">—</span><span class="v" id="sigRsiV">—</span></div>
+        </div>
+      </div>
+
+      <div class="sigsum" id="sigSum">
+        <div class="steps">
+          <div><b>① 测点状态</b><span id="sigS1">—</span></div>
+          <div><b>② 判定依据（算出来的，不是模型说的）</b><span id="sigS2">—</span></div>
+          <div><b>③ 建议</b><span id="sigS3">—</span></div>
+        </div>
+      </div>
+
+      <section class="panel" id="sigScan" style="display:none;flex:0 0 auto">
+        <h2>阈值扫描<span class="tag">同一算法换阈值 → 失效段首次转红帧 / 正常段误报帧数；绿色行同时满足验收 1 和验收 2</span></h2>
+        <div class="body" style="display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:6px 12px">
+          <div><div class="sec" style="margin-top:4px">RSI 上界 × 斜率阈值（确认窗 5 帧）</div><table class="sig" id="sigScanT"></table></div>
+          <div><div class="sec" style="margin-top:4px">确认窗长度（RSI 70 · 斜率 0.5）</div><table class="sig" id="sigScanC"></table></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ========== 自我改进 RSI（路线B）========== -->
+    <section class="view" id="v-rsi">
+      <section class="panel" style="flex:0 0 auto">
+        <h2>递归自我改进（RSI）· 模型不动，反复改进识别 harness<span class="tag">每轮：提案 → 剪枝 → 训练段评测 → 盲测段验证 → 写入记忆</span></h2>
+        <div class="sigctl">
+          <button class="btn run" id="rsiStart">▶ 从拍脑袋初版开始改进（6 轮）</button>
+          <button class="btn" id="rsiStart2" title="接着当前 harness 继续">▸ 接着当前再改 3 轮</button>
+          <button class="btn" id="rsiBase" title="把已验证的阈值装回去">↺ 装回已验证基线</button>
+          <span class="sp" id="rsiMsg">—</span>
+        </div>
+      </section>
+      <div class="rsigrid">
+        <div class="rsichart">
+          <div class="h"><span><i style="background:#58a6ff"></i>训练段得分（模型看得到）</span><span><i style="background:#e3b341"></i>盲测段得分（只记录，不反馈给模型）</span><span id="rsiChartTag" style="margin-left:auto"></span></div>
+          <svg id="rsiChart" viewBox="0 0 600 220" preserveAspectRatio="none"></svg>
+        </div>
+        <div class="rsiparams">
+          <div class="sec" style="margin-top:2px">当前 harness（蓝色行 = 已被改进；基线 = 人工验证值）</div>
+          <table id="rsiParams"></table>
+          <div class="note" id="rsiTpl" style="margin-top:6px"></div>
+        </div>
+        <div class="rsimem">
+          <div class="sec" style="margin-top:2px">改进记忆（模型每轮都能看到之前改了什么、为什么、结果如何）</div>
+          <table>
+            <thead><tr><th style="width:36px">轮</th><th style="width:165px">改了什么</th><th>理由</th><th>预期</th><th style="width:80px">训练分</th><th style="width:60px">盲测分</th><th style="width:150px">结果</th></tr></thead>
+            <tbody id="rsiMem"><tr><td colspan="7" class="empty">还没跑。点「从拍脑袋初版开始改进」。</td></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</div>
+
+<footer>
+  <div id="verdict" style="color:var(--dim)">待命</div>
+  <div class="stat">轮次<b id="mTurns">—</b></div>
+  <div class="stat">工具<b id="mTools">—</b></div>
+  <div class="stat">耗时<b id="mSecs">—</b></div>
+  <div class="stat" title="本次运行消耗的 token（输入+输出）">tokens<b id="mTok">—</b></div>
+  <div id="speak">点「启动」看仿真自己往下走；回放中点手动输入，程序从下一周期响应你的操作。</div>
+  <span class="wm" id="ver">—</span>
+</footer>
+
+<div id="taskMask" class="modal-mask" style="display:none">
+  <div class="modal" style="width:960px">
+    <h3>题面 → AI 草案 <span class="tag">只生成草案，不碰 spec.json；勾选哪段才应用哪段</span>
+      <span id="taskProj" style="font-size:11px;color:var(--dim);font-weight:400;margin-left:auto"></span></h3>
+    <div class="frow" style="align-items:flex-start"><label>题面</label>
+      <textarea id="taskText" rows="7" style="flex:1;background:#0d131a;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:8px;font-family:Consolas,'Microsoft YaHei',monospace;font-size:12.5px" placeholder="粘贴评委给的题面：工艺描述、I/O 清单、步序、联锁要求、要验证的点。有 task.md 会自动带入。"></textarea></div>
+    <div class="btns" style="justify-content:flex-start">
+      <button id="taskSave" class="ghost">保存为 task.md</button>
+      <button id="taskGen" class="run">🤖 生成草案（约 1–2 分钟）</button>
+      <button id="taskCancel" class="ghost" style="display:none">✖ 取消生成</button>
+      <button id="taskDraftGet" class="ghost">载入上次草案</button>
+      <span id="taskStatus" style="font-size:12px;color:var(--dim);align-self:center"></span>
+      <button id="taskClose" class="ghost" style="margin-left:auto">关闭</button>
+    </div>
+    <div id="taskIssues" style="display:none;margin-top:8px"></div>
+    <div id="taskDiff" style="margin-top:8px"></div>
+    <div class="btns" id="taskApplyBar" style="display:none">
+      <span style="font-size:12px;color:var(--dim);align-self:center;margin-right:auto">勾选要应用的段落；没勾的原样保留</span>
+      <button id="taskApply" class="run">✔ 应用勾选项 → 写入 spec.json</button>
+      <small style="color:var(--dim);align-self:center">旧版自动存为 spec.json.bak，点表页可「恢复上一版」</small>
+    </div>
+  </div>
+</div>
+<div id="dropMask"><div>松开鼠标 · 导入为项目并生成点表草案</div></div>
+<script src="/app.js"></script>
+</body>
+</html>

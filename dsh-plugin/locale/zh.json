@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "PLC 实验台",
+    "description": "为 DeepSeek Harness 提供 IEC 61131-3 工具：校验结构化文本、在真实扫描周期运行时上执行、并对变量轨迹做断言。定时器与计数器需自行用 ST 实现，且没有任何工具能触及真实 PLC。",
+    "detail": "docs/DETAIL.md"
+  }
+}

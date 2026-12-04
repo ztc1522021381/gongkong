@@ -1,0 +1,12 @@
+# Register the PLC tool set. Toggle this row off in Plugin Manager to remove
+# the tools from every agent without uninstalling the package.
+- insert:
+    - id: dsh-plc-lab
+      name: dsh-plc-lab
+      config:
+        # 传给 python 的解释器。留空则依次尝试：engine/.venv、系统 python。
+        pythonPath: ''
+        # plc.exe 与引擎脚本所在目录。留空则用包内 engine/。
+        engineDir: ''
+        # 单次工具调用的超时（毫秒）。
+        timeoutMs: 120000

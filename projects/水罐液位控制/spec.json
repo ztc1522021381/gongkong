@@ -1,0 +1,336 @@
+{
+  "pou_hint": "",
+  "points": [
+    {
+      "tag": "FillBtn",
+      "dir": "DI",
+      "type": "BOOL",
+      "addr": "I0.0",
+      "cn": "启动按钮",
+      "unit": "",
+      "min": 0,
+      "max": 1,
+      "normal": 0,
+      "alarm": ""
+    },
+    {
+      "tag": "DrainBtn",
+      "dir": "DI",
+      "type": "BOOL",
+      "addr": "I0.1",
+      "cn": "排水按钮",
+      "unit": "",
+      "min": 0,
+      "max": 1,
+      "normal": 0,
+      "alarm": ""
+    },
+    {
+      "tag": "LevelHigh",
+      "dir": "DI",
+      "type": "BOOL",
+      "addr": "I0.2",
+      "cn": "高液位开关",
+      "unit": "",
+      "min": 0,
+      "max": 1,
+      "normal": 0,
+      "alarm": "高液位"
+    },
+    {
+      "tag": "LevelLow",
+      "dir": "DI",
+      "type": "BOOL",
+      "addr": "I0.3",
+      "cn": "低液位开关",
+      "unit": "",
+      "min": 0,
+      "max": 1,
+      "normal": 0,
+      "alarm": "低液位"
+    },
+    {
+      "tag": "FillValve",
+      "dir": "DO",
+      "type": "BOOL",
+      "addr": "Q0.0",
+      "cn": "进水阀",
+      "unit": "",
+      "min": 0,
+      "max": 1,
+      "normal": 0,
+      "alarm": ""
+    },
+    {
+      "tag": "DrainValve",
+      "dir": "DO",
+      "type": "BOOL",
+      "addr": "Q0.1",
+      "cn": "排水阀",
+      "unit": "",
+      "min": 0,
+      "max": 1,
+      "normal": 0,
+      "alarm": ""
+    }
+  ],
+  "interlocks": [
+    {
+      "name": "空罐禁进水",
+      "rule": "LevelLow=1 → 下一周期 FillValve=0",
+      "when": "any",
+      "action": "低液位联锁，禁止开启进水阀，防止空罐进水"
+    },
+    {
+      "name": "高液位超时停进水",
+      "rule": "LevelHigh=1 持续 10s → 下一周期 FillValve=0、Fault=1",
+      "when": "any",
+      "action": "高液位持续10秒未停进水，强制关闭进水阀并置故障位"
+    },
+    {
+      "name": "故障锁定",
+      "rule": "Fault=1 → 下一周期 FillValve=0",
+      "when": "any",
+      "action": "故障未复位前禁止进水"
+    },
+    {
+      "name": "故障复位",
+      "rule": "DrainBtn=1 → 下一周期 Fault=0",
+      "when": "any",
+      "action": "按排水按钮复位故障位"
+    },
+    {
+      "name": "LevelLow 触发",
+      "when": "any",
+      "points": [
+        "LevelLow"
+      ],
+      "cond": "LevelLow",
+      "effect": "回 S0",
+      "rule": "LevelLow → 回 S0",
+      "action": "现场排查该输入后复位",
+      "inferred": true
+    }
+  ],
+  "internal": [
+    "state",
+    "t"
+  ],
+  "title": "水罐液位控制",
+  "steps": [
+    {
+      "n": 0,
+      "name": "待机",
+      "act": "FillValve=0；DrainValve=0",
+      "cond": "FillBtn=1 → S1；DrainBtn=1 → S2"
+    },
+    {
+      "n": 1,
+      "name": "进水",
+      "act": "FillValve=1；DrainValve=0",
+      "cond": "LevelHigh=1 → S2"
+    },
+    {
+      "n": 2,
+      "name": "排水",
+      "act": "DrainValve=1；FillValve=0",
+      "cond": "LevelLow=1 → S0"
+    }
+  ],
+  "devices": [
+    {
+      "id": "PLC",
+      "type": "PLC",
+      "name": "PLC 主控",
+      "sub": "扫描 10 ms",
+      "role": "controller"
+    },
+    {
+      "id": "DI",
+      "type": "input",
+      "name": "数字量输入",
+      "sub": "4 点",
+      "role": "input"
+    },
+    {
+      "id": "DO",
+      "type": "output",
+      "name": "数字量输出",
+      "sub": "2 点",
+      "role": "output"
+    }
+  ],
+  "id": "水罐液位控制",
+  "inferred": false,
+  "safety": [],
+  "state_var": "state",
+  "scan_ms": 10,
+  "code_source": "project",
+  "manual": [
+    {
+      "tag": "FillBtn",
+      "label": "启动按钮",
+      "mode": "pulse",
+      "width": 3
+    },
+    {
+      "tag": "DrainBtn",
+      "label": "排水按钮",
+      "mode": "pulse",
+      "width": 3
+    },
+    {
+      "tag": "LevelHigh",
+      "label": "高液位开关",
+      "mode": "toggle",
+      "width": 3
+    },
+    {
+      "tag": "LevelLow",
+      "label": "低液位开关",
+      "mode": "toggle",
+      "width": 3
+    }
+  ],
+  "tests": [
+    {
+      "name": "正常流程",
+      "injections": {
+        "1": {
+          "FillBtn": 1
+        },
+        "2": {
+          "FillBtn": 0
+        },
+        "30": {
+          "LevelHigh": 1
+        },
+        "33": {
+          "LevelHigh": 0
+        },
+        "60": {
+          "LevelLow": 1
+        },
+        "63": {
+          "LevelLow": 0
+        }
+      },
+      "cycles": 200,
+      "expect": {
+        "2": {
+          "FillValve": 1
+        },
+        "31": {
+          "FillValve": 0,
+          "DrainValve": 1
+        },
+        "61": {
+          "DrainValve": 0
+        }
+      }
+    },
+    {
+      "name": "空罐禁止进水",
+      "injections": {
+        "1": {
+          "LevelLow": 1
+        },
+        "3": {
+          "FillBtn": 1
+        },
+        "4": {
+          "FillBtn": 0
+        }
+      },
+      "cycles": 100,
+      "expect": {
+        "4": {
+          "FillValve": 0
+        },
+        "6": {
+          "FillValve": 0
+        }
+      }
+    },
+    {
+      "name": "待机直接排水",
+      "injections": {
+        "1": {
+          "DrainBtn": 1
+        },
+        "2": {
+          "DrainBtn": 0
+        },
+        "30": {
+          "LevelLow": 1
+        },
+        "33": {
+          "LevelLow": 0
+        }
+      },
+      "cycles": 100,
+      "expect": {
+        "2": {
+          "DrainValve": 1
+        },
+        "31": {
+          "DrainValve": 0
+        }
+      }
+    },
+    {
+      "name": "高液位超时置故障",
+      "injections": {
+        "1": {
+          "FillBtn": 1
+        },
+        "2": {
+          "FillBtn": 0
+        },
+        "10": {
+          "LevelHigh": 1
+        }
+      },
+      "cycles": 200,
+      "expect": {
+        "110": {
+          "Fault": 1,
+          "FillValve": 0
+        }
+      }
+    },
+    {
+      "name": "DrainBtn复位故障",
+      "injections": {
+        "1": {
+          "FillBtn": 1
+        },
+        "2": {
+          "FillBtn": 0
+        },
+        "10": {
+          "LevelHigh": 1
+        },
+        "150": {
+          "DrainBtn": 1
+        },
+        "151": {
+          "DrainBtn": 0
+        }
+      },
+      "cycles": 250,
+      "expect": {
+        "110": {
+          "Fault": 1
+        },
+        "151": {
+          "Fault": 0
+        }
+      }
+    }
+  ],
+  "fault_vars": {
+    "Fault": "高液位持续10秒仍未停止进水，强制关闭进水阀并置位；需按DrainBtn复位"
+  },
+  "prompt": "水罐液位控制（评委题面）\n\n现场有一座 5 m³ 水罐，配进水阀 FillValve、排水阀 DrainValve，罐顶装高液位开关 LevelHigh，罐底装低液位开关 LevelLow。操作面板上有启动按钮 FillBtn、排水按钮 DrainBtn。\n\n要求：\n1) 按下 FillBtn，进水阀打开；液位升到高液位（LevelHigh=1）时停止进水。\n2) 停止进水后打开排水阀；液位降到低液位（LevelLow=1）时关排水阀，回待机。\n3) 待机状态下按 DrainBtn 可直接排水，排到低液位自动停。\n4) 联锁：\n   a. LevelLow=1 时不允许开进水阀（防止空罐进水）；\n   b. 高液位持续 10 秒仍未停止进水时，强制关闭进水阀并置故障位 Fault。\n5) Fault 为 DO 点，置位后需按 DrainBtn 复位。\n6) 按钮为点动（脉冲），液位开关为电平信号。"
+}

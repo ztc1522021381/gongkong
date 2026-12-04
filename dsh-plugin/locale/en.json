@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "PLC lab",
+    "description": "IEC 61131-3 tools for DeepSeek Harness: compile-check Structured Text, run it on a real scan-cycle runtime, and assert on the resulting variable trace. Timer and counter blocks are written in ST rather than shipped, and no tool can reach a physical PLC.",
+    "detail": "docs/DETAIL.md"
+  }
+}

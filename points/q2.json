@@ -1,0 +1,60 @@
+{
+  "task": "q2",
+  "title": "流水线分拣控制",
+  "pou_hint": "Sort",
+  "scan_ms": 10,
+  "state_var": "state",
+  "fault_vars": {
+    "LampRed": "红灯亮 = 安全联锁动作或堵料",
+    "errCode": "1=安全联锁 2=堵料 E02"
+  },
+  "points": [
+    {"tag": "PartAtEntry", "addr": "I0.0", "dir": "DI", "type": "BOOL", "cn": "入口光电",    "normal": 0},
+    {"tag": "PartAtSort",  "addr": "I0.1", "dir": "DI", "type": "BOOL", "cn": "分拣位光电",  "normal": 0},
+    {"tag": "HeightHigh",  "addr": "I0.2", "dir": "DI", "type": "BOOL", "cn": "高度检测(高)","normal": 0},
+    {"tag": "CylUp",       "addr": "I0.3", "dir": "DI", "type": "BOOL", "cn": "气缸伸出到位","normal": 0},
+    {"tag": "CylDown",     "addr": "I0.4", "dir": "DI", "type": "BOOL", "cn": "气缸复位到位","normal": 1},
+    {"tag": "VfdReady",    "addr": "I0.5", "dir": "DI", "type": "BOOL", "cn": "变频器就绪",  "normal": 1},
+    {"tag": "SafetyDoor",  "addr": "I0.6", "dir": "DI", "type": "BOOL", "cn": "安全门闭合",  "normal": 1, "alarm": "安全门被打开"},
+    {"tag": "EStop",       "addr": "I0.7", "dir": "DI", "type": "BOOL", "cn": "急停(常闭)",  "normal": 1, "alarm": "急停被按下"},
+    {"tag": "StartBtn",    "addr": "I1.0", "dir": "DI", "type": "BOOL", "cn": "启动按钮",    "normal": 0},
+    {"tag": "StopBtn",     "addr": "I1.1", "dir": "DI", "type": "BOOL", "cn": "停止按钮",    "normal": 0},
+    {"tag": "BeltRun",     "addr": "Q0.0", "dir": "DO", "type": "BOOL", "cn": "传送带运行"},
+    {"tag": "CylPushA",    "addr": "Q0.1", "dir": "DO", "type": "BOOL", "cn": "A 路推料"},
+    {"tag": "CylPushB",    "addr": "Q0.2", "dir": "DO", "type": "BOOL", "cn": "B 路推料"},
+    {"tag": "LampGreen",   "addr": "Q0.3", "dir": "DO", "type": "BOOL", "cn": "运行绿灯"},
+    {"tag": "LampRed",     "addr": "Q0.4", "dir": "DO", "type": "BOOL", "cn": "故障红灯"}
+  ],
+  "manual": [
+    {"tag": "StartBtn",    "label": "启动按钮", "mode": "pulse", "width": 3},
+    {"tag": "StopBtn",     "label": "停止按钮", "mode": "pulse", "width": 3},
+    {"tag": "PartAtEntry", "label": "入口有料", "mode": "pulse", "width": 200},
+    {"tag": "HeightHigh",  "label": "高件",     "mode": "toggle"},
+    {"tag": "SafetyDoor",  "label": "开门/关门", "mode": "toggle"},
+    {"tag": "EStop",       "label": "急停",     "mode": "toggle"},
+    {"tag": "VfdReady",    "label": "变频器就绪","mode": "toggle"}
+  ],
+  "steps": [
+    {"n": 0,  "name": "待机",     "act": "带停、缸收、灯灭",                            "cond": "StartBtn=1 且 CylDown=1 且 VfdReady=1 → S10"},
+    {"n": 10, "name": "运行",     "act": "BeltRun=1，绿灯",                             "cond": "PartAtEntry=1 → S20"},
+    {"n": 20, "name": "定位",     "act": "BeltRun=1，tPos 计时 2s",                       "cond": "tPos ≥ 2000 → S30"},
+    {"n": 30, "name": "分拣",     "act": "BeltRun=0；HeightHigh=1 推 A 路否则推 B 路",     "cond": "CylUp=1 且 tCyl ≥ 500 → 计数+1；满 10 件 → S40，否则 → S35"},
+    {"n": 35, "name": "工件离开", "act": "BeltRun=1",                                    "cond": "入口与分拣位均无件 → S10"},
+    {"n": 40, "name": "批次完成", "act": "BeltRun=0，绿灯常亮",                            "cond": "StopBtn=1 → S0"},
+    {"n": 60, "name": "故障停机", "act": "红灯亮，带停缸收",                              "cond": "StopBtn=1 → S0", "branch": "fault"}
+  ],
+  "interlocks": [
+    {"name": "安全门",     "when": "any",     "rule": "SafetyDoor=0 → 下一周期 BeltRun=0、LampRed=1",  "points": ["SafetyDoor", "BeltRun", "LampRed"], "action": "关好安全门 → 按停止复位 → 重新启动"},
+    {"name": "急停",       "when": "any",     "rule": "EStop=0 → 下一周期 BeltRun=0、LampRed=1",      "points": ["EStop", "BeltRun", "LampRed"],       "action": "复位急停按钮 → 按停止复位 → 重新启动"},
+    {"name": "气缸未复位", "when": "state=0", "rule": "CylDown=0 时禁止启动",                          "points": ["CylDown", "BeltRun"],               "action": "检查气缸复位行程/气压 → 再按启动"},
+    {"name": "堵料 E02",   "when": "state 10–35", "rule": "PartAtEntry=1 持续 5s → 下一周期 BeltRun=0、LampRed=1","points": ["PartAtEntry", "LampRed"],         "action": "清理入口堵料 → 按停止复位 → 重新启动"}
+  ],
+  "devices": [
+    {"id": "PLC",    "type": "PLC",        "name": "PLC 主控",       "sub": "S7-200 SMART · 扫描 10 ms", "role": "controller"},
+    {"id": "DI",     "type": "input",      "name": "光电 / 气缸 / 安全", "sub": "I0.0–I1.1 · DI 硬接线",  "role": "input"},
+    {"id": "DO",     "type": "output",     "name": "带 / 缸 / 三色灯",   "sub": "Q0.0–Q0.4 · 继电器",     "role": "output"},
+    {"id": "VFD-02", "type": "vfd",        "name": "主带变频器",       "sub": "预留 · Modbus RTU",          "role": "reserved", "ports": {"run": "Q0.0", "ready": "I0.5", "freq": "AIW0"}},
+    {"id": "SST-02", "type": "softstarter", "name": "推料气泵软启动",   "sub": "预留 · 硬接线",              "role": "reserved", "ports": {"run": "Q0.5", "bypass": "I1.2"}},
+    {"id": "MCU-02", "type": "mcu",        "name": "STM32 视觉节点",   "sub": "预留 · 以太网 / Modbus TCP", "role": "reserved", "ports": {"trigger": "Q0.6", "result": "AIW1"}}
+  ]
+}
