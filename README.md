@@ -64,6 +64,20 @@ LLM（DeepSeek，经本地代理） ──► 决定调哪个工具
 
 ---
 
+## 3.1 从 GitHub 克隆要注意
+
+`bin/plc.exe`（122MB，RuSTy 编译器）走 **Git LFS**。直接 `git clone` 前先装 LFS：
+
+```bash
+git lfs install          # 只需一次
+git clone https://github.com/ztc1522021381/industrial-agent-junior.git
+```
+
+没装 LFS 的话，拿到的是 134 字节的指针文件，界面能开但编译/仿真全失败 —— 这时补一句 `git lfs pull` 即可。
+如果你拿的是本地 ZIP 包（`工业智能体初级-v12.zip`），文件是完整的，跳过这一步。
+
+---
+
 ## 4. 三种用法（同一套工具，三种宿主）
 
 **A. 独立 CLI**
