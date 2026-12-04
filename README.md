@@ -70,7 +70,7 @@ LLM（DeepSeek，经本地代理） ──► 决定调哪个工具
 
 ```bash
 git lfs install          # 只需一次
-git clone https://github.com/ztc1522021381/industrial-agent-junior.git
+git clone https://github.com/ztc1522021381/gongkong.git
 ```
 
 没装 LFS 的话，拿到的是 134 字节的指针文件，界面能开但编译/仿真全失败 —— 这时补一句 `git lfs pull` 即可。
@@ -101,7 +101,7 @@ stdio + newline-delimited JSON-RPC 2.0，客户端配置片段见 `mcp_server.py
 ## 5. 目录
 
 ```
-industrial-agent-junior/
+gongkong/
 ├── setup.ps1 / setup.bat      首次安装
 ├── launch.ps1 / launch.vbs    一键启动（窗口隐藏）
 ├── run.bat                    命令行入口
