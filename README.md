@@ -9,6 +9,48 @@
 
 ---
 
+## 0.1 多方向工作台（v16）
+
+控制台顶部有**方向切换**：PLC / 嵌入式 / 化工工艺。切到哪个方向，提示词、可用工具、
+专有视图、主题色就换成那个方向的一套；对话框、模型选择、Agent 循环、验收三态、
+审计和历史是三个方向共用的。
+
+```
+gongkong/
+├── directions.py              方向注册表：扫描 directions/ 自动加载
+├── directions/
+│   ├── plc/                   direction.yaml · prompt.md · judge.py
+│   ├── embedded/              建设中占位
+│   └── chem/                  建设中占位（含责任边界）
+```
+
+**加方向不改内核**：往 `directions/` 加一个目录就行，内核（agent 循环、llm、
+工具注册与治理层、verdict 三态框架）一行都不用改。
+`tools/check_direction_extensibility.py` 验证这一点。
+
+### 三条硬规则
+
+1. **没有 `judge.py` 的方向不能上架** —— 结论只能由验证器给出。标 `status: available`
+   但没有 judge 的方向，加载器直接报错。
+2. **方向不能自带前端代码** —— 只能声明要哪些平台渲染器（`code` / `table` /
+   `timeseries` / `verdict` / `acceptance` / `log` / `file` / `diff` / `diagram` / `markdown`）。
+3. **方向 id 必须与目录名一致**，且在白名单内。
+
+### 建设中方向
+
+嵌入式与化工当前是 `status: building`：控制台显示「建设中」占位，**不允许运行**，
+`/api/run` 会明确拒绝并说明原因。化工方向的责任边界写在
+`directions/chem/direction.yaml` 的 `planned.responsibility_boundary` 里 ——
+不输出可直接用于现场的报警值/联锁值/安全阀整定值，不替代 HAZOP/LOPA/SIL 定级。
+
+### 状态按会话隔离
+
+`LAST_CODE` / `JOBS` / `VIEW_BASE` 不再是进程级单例，键是 `(session, task)`。
+前端每个标签页生成一个 session id（存 sessionStorage），所有请求自动带上。
+两个人同时用同一个项目不会互相覆盖「最近提交的代码」。
+
+---
+
 ## 0. 结论模型：「通过」到底指什么
 
 这是本项目的核心口径，工具层、收尾层、统计层、界面共用 `verdict.py` 一处定义。
@@ -53,7 +95,7 @@ else:                                                     UNDETERMINED
 
 ```json
 {
-  "acceptance_version": 1,
+  "acceptance_version": 2,
   "run_id": "20261205T001852Z-q2-a3f1",
   "project_id": "q2",
   "verdict": "undetermined",
@@ -69,23 +111,60 @@ else:                                                     UNDETERMINED
   "rules": [{"id": "q2/interlock/气缸未复位", "kind": "interlock", "state": "unparseable",
              "parse_error": "expected trigger with comparator and arrow", "fails": []}],
   "rules_summary": {"rules_total": 4, "rules_passed": 0, "rules_unparseable": 1, "rules_uncovered": 3},
+  "rules_declared": 4,
+  "content_sha256": "…",
   "scenes": {"ran": false, "reason": "tests empty", "results": []},
   "mutants": {"ran": false, "killed": 0, "tried": 0},
   "consistency": {"ok": true}, "validate": {"ok": true},
-  "agent": {"turns": 6, "tool_calls": 11, "degraded": false}
+  "agent": {"turns": 6, "tool_calls": 11, "timed_out": false, "finished": true},
+  "vertical": {"id": "plc"}
 }
 ```
 
-### 接受闸门
+- `rules_declared`：规格声明的规则条数。判定器交回的条数必须与之相等，否则未判定。
+- `content_sha256`：整包哈希（不含自身），写入后不可修改。
 
-`registry.accept_agent_code()` 在最近一次 `acceptance.verdict ≠ pass` 时**默认拒绝**。
-`force=True` 需要界面上二次确认，并且一定写 `out/accept.jsonl` 审计。
+### 接受闸门（三条）
+
+1. 验收包**只能由 worker 写入** —— `POST /api/code/accept` 请求体里的 `acceptance` 一律忽略（可伪造）。
+2. 接受时比对验收包里的 `code_sha256` 与当前 `agent.st` 的哈希，不一致就拒绝（防止验收的是旧代码）。
+3. `verdict ≠ pass` 时默认拒绝；`force=True` 需界面二次确认，并一定写 `out/accept.jsonl` 审计。
+
 文案固定：「接受只会把 agent.st 写入 main.st，不会把未判定改成通过」。
 
 ### 旧通过记录何时作废
 
 `history.jsonl` 里没有 `acceptance_version` 的行是旧口径（`bool(ran)` 驱动通过），
 界面显式标「旧口径，不可用于验收」，也不计入新通过率。
+
+### 全仓只有一处「通过」定义
+
+`verdict.decide_verdict` 是唯一的出处。任何入口都只能读验收包，不能自己算：
+
+| 入口 | 以前 | 现在 |
+|---|---|---|
+| 网页主链路 | 已用三态 | 不变 |
+| `eval.py` | 最后一次 simulate ok 且没报错 | 读 `simulate_st` 返回的 verdict |
+| `dsh-plugin` | `"passed": not violations` | 调用 `verdict.decide_verdict` |
+
+`tests/test_golden_verdict_chain.py::test_single_source_of_pass_definition` 守住这条。
+
+### 判定链金样例
+
+`tests/test_golden_verdict_chain.py`（25 项）+ `tests/golden/verdict_chain.json`：
+
+- 四个项目规则条数冻结（4/4/6/5）
+- 每条规则喂三种轨迹：满足→`executed_pass`、违反→`executed_fail`、未触发→`uncovered`
+- 整次三态：全满足→pass、任一违反→fail、任一未触发→undetermined
+- 空轨迹与条数不符都必须未判定
+
+平台化每搬一次代码都必须让金样例原样通过。更新快照只在**故意**改判定口径时做
+（`tools/freeze_golden.py`），并在提交信息里写明原因。
+
+### 超时不再回放旧记录
+
+「录播」是比赛演示逻辑，工作台里会误导人，已从产品里删掉。
+超时如实标 `undetermined`，理由写 `run_timeout`。
 
 ---
 
@@ -198,11 +277,15 @@ gongkong/
 ├── launch.ps1 / launch.vbs    一键启动（窗口隐藏）
 ├── run.bat                    命令行入口
 ├── web.py                     控制台入口（真正的实现拆在 webapp/：路由/接口/agent 运行/来源校验/统计口径）
-├── webapp/                    server.py 路由与 SSE · api.py 接口 · runner.py agent 运行与验收包 · security.py 来源校验/Host 白名单/ticket · history.py 三态统计
+├── webapp/                    server.py 路由与 SSE · api.py 接口 · runner.py agent 运行与验收包 · security.py 来源校验/Host 白名单/ticket · state.py 按会话隔离 · history.py 三态统计
 ├── web/                       index.html + app.js（原生 JS，无构建）
-├── verdict.py                 结论模型：规则四态 + 整次三态 + 结构化校验 + 验收包
+├── directions.py              方向注册表：扫描 directions/ 自动加载，无 judge 不得上架
+├── directions/plc/            direction.yaml · prompt.md · judge.py（第一个方向）
+├── directions/embedded/       建设中占位
+├── directions/chem/           建设中占位（含责任边界）
+├── verdict.py                 结论模型：规则四态 + 整次三态 + 结构化校验 + 验收包（全仓唯一的「通过」定义）
 ├── compiler_probe.py          编译器可用性探针（识别 LFS 指针 / 缺失 / 过小）
-├── agent.py                   loop（无花招）；提示词写明「只有 verdict=pass 才允许宣称完成」
+├── agent.py                   loop（无花招）；提示词按方向读 directions/<id>/prompt.md
 ├── llm.py                     OpenAI 兼容适配层
 ├── tools.py                   6 个工具 + 治理层；simulate_st 返回规则四态与三态 verdict
 ├── run_plc.py                 校验 → IR → JIT → 扫描周期 → 断言（子进程全部带超时）
@@ -213,8 +296,9 @@ gongkong/
 ├── proxy.py                   OpenAI 兼容代理（--dsh / --mock / 直连）
 ├── mcp_server.py              MCP stdio 服务器（零依赖）
 ├── selftest.py                离线自检（CLI 与控制台共用）
-├── tools/                     migrate_specs.py 结构化迁移 · check_cases.py 实跑用例 · check_undetermined.py 未判定底线 · e2e_check.py 端到端 · trace_case.py 单用例轨迹
+├── tools/                     migrate_specs.py 结构化迁移 · check_cases.py 实跑用例 · check_undetermined.py 未判定底线 · e2e_check.py 端到端 · trace_case.py 单用例轨迹 · check_direction_extensibility.py 方向扩展性 · freeze_golden.py 金样例快照
 ├── tests/                     pytest：纯 Python 部分不需要 plc.exe，编译器相关按 compiler_status 真跳过
+│   └── golden/                判定链金样例快照
 ├── dsh-plugin/                DSH 插件（含 engine/bridge.py；engine/layout.py 只是转发根目录那份）
 ├── bin/plc.exe                RuSTy 1.0.8 编译器（122MB，GitHub 上由 Git LFS 托管）
 ├── projects/                  例题与生成物（含「水罐液位控制」）
@@ -430,12 +514,14 @@ gongkong/
 ### 实测数字
 
 ```
-pytest                    171 passed
+pytest                    218 passed
 selftest.py               12/12 通过（编译器 sha256=26b8a0f8…）
 test_bridge.py            7/7 通过
 tools/check_cases.py      22 条用例全绿 · 变异 62/217 · 19 条联锁全覆盖
 tools/check_undetermined.py  4 个项目全部 undetermined，工具文案无「仿真通过」
 tools/e2e_check.py        12/12 通过（Host 白名单 / 三道写校验 / ticket 单次使用 / 接受闸门 / 审计）
+tools/check_direction_extensibility.py  10/10（新增方向只加目录，未改内核）
+tests/test_golden_verdict_chain.py  25 项（判定链金样例）
 ```
 
 ---
@@ -467,3 +553,5 @@ MIT，见 [LICENSE](LICENSE)。
 | 2026-12-04 | v14 | 界面重做：顶栏只放身份与主操作、底部一条仪器带；靛紫渐变主色、胶囊按钮、卡片悬停与按压反馈、视图切换动画；砍掉标语与说明性标签；窄屏自适应；联锁编辑对所有项目开放 |
 | 2026-12-04 | v13 | 按评审意见加固：项目名白名单、写接口令牌与来源校验、子进程超时、录播不计通过率、点表读失败显式报错、删除按钮与设备页路径修正、RSI 更名阈值自搜索、自检可失败、pytest + CI、许可证、去掉重复文件 |
 | 2026-12-05 | v15 | **工业级改进方案落地**：结论三态与规则四态（`verdict.py`）贯通工具/收尾/统计/界面；19 条联锁全部结构化（4 条曾静默跳过）；22 条激励用例进主闭环 + 变异自检；验收包 `acceptance.json` 落盘；接受候选版闸门 + 强制审计；编译器 LFS 指针识别 + 双 CI job；Host 白名单 + `/api/run` 一次性 ticket；趋势页强制「演示」徽章；agent 提示词改为「只有 verdict=pass 才允许宣称完成」；`run_tests` 进收尾；水罐补 `Fault` 实现 |
+| 2026-12-05 | v16 阶段 0 | **全仓只剩一处「通过」定义**：`decide_verdict(rules=[])` 空规则集返回 pass 的漏洞修掉（要求条数等于规格声明）；CI `pipefail`；验收包不接受调用方传入 + 接受时比对 `code_sha256`；`eval.py` 与 `dsh-plugin` 改为读统一判定；删 `specgen` 重复的 `scenario_ok`；`selftest` UTF-8 输出；判定链金样例 25 项 |
+| 2026-12-05 | v16 阶段 1 | **多方向骨架**：`directions/` + `direction.yaml` 规范 + 加载器；PLC 提示词与验收器搬进 `directions/plc/`；嵌入式与化工占位（含化工责任边界）；无 `judge.py` 不得上架；方向不能自带前端代码；超时不再回放旧记录（录播删除）；状态按 `(session, task)` 隔离；前端方向切换 + 模型下拉 + 方向欢迎区 |

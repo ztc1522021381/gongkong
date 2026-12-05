@@ -1,5 +1,81 @@
 # 从这里开始（给 TC）
 
+## 零之二、2026-12-05 v16 平台化（阶段 0 + 阶段 1）
+
+按《平台化重构方案》与《改进建议与开发规划》执行。两份文档的差异：架构方案要
+monorepo + FastAPI + React（阶段 0-7 大工程）；改进建议要「不新建平台，在现控制台
+加方向层」（阶段 1-6，务实）。**改进建议是架构方案的收敛版**，本轮按改进建议落地，
+同时吸收架构方案里几条立刻该修的硬伤。
+
+### 阶段 0：全仓只剩一处「通过」定义（提交 3096733）
+
+| 硬伤（复核报告指出、方案 1.3 / 4.11 要求） | 修法 |
+|---|---|
+| `decide_verdict(rules=[])` 直接返回 pass | 要求规则条数等于规格声明的条数（`expected_rule_count`），不等即未判定；规格有规则但判定器一条没交回也是未判定 |
+| CI 吞失败（`pytest \| tee` 退出码取 tee 的，恒为 0） | 加 `set -o pipefail` |
+| `api.py` 读请求体里的 `acceptance`（可伪造） | 只读服务端留档；接受时比对 `code_sha256` 与当前 `agent.st` |
+| `eval.py` 自己算通过（最后一次 simulate ok 且没报错） | 读 `simulate_st` 返回的 verdict 三态 |
+| `dsh-plugin` 只看 `violations`（`"passed": not violations`） | 调用 `verdict.decide_verdict`；`passed` 只在 verdict==pass 时为真 |
+| `specgen.py` 的 `scenario_ok` 定义两次（445 / 532 行） | 删掉死代码 |
+| `selftest.py` 在 Windows GBK 控制台抛 UnicodeEncodeError 崩掉 | stdout/stderr 重配 UTF-8 |
+| `server.py` 的 `do_GET` 注解写成 `-> noqa` | 改成 `-> None` |
+
+**判定链金样例**（`tests/test_golden_verdict_chain.py` 25 项 + `tests/golden/verdict_chain.json`）：
+四个项目规则条数冻结、每条规则喂三种轨迹（满足/违反/未触发）、整次三态、空轨迹与条数不符
+都必须未判定、单测检查 eval/dsh-plugin 不再自己算通过。
+平台化每搬一次代码都必须让金样例原样通过；更新快照只在**故意**改口径时做。
+
+验收包升到 v2：新增 `rules_declared`、`content_sha256`。
+
+### 阶段 1：多方向骨架（提交 971a8b1）
+
+```
+directions/<id>/
+    direction.yaml   名称、图标、主题色、欢迎语、推荐指令、工具清单、可选模型、验收器入口
+    prompt.md        方向系统提示词
+    judge.py         方向验收器（输出与 verdict.py 同一套三态）
+    tools/ views/ samples/   （可选）
+```
+
+**三条硬规则**：
+
+1. 没有 `judge.py` 的方向不能标 `available` —— 结论只能由验证器给出
+2. 方向不能自带前端代码，只能声明平台已有的渲染器
+3. 方向 id 必须与目录名一致
+
+**本轮落地**：
+
+- `directions.py`：加载器、清单校验、`public()` 展示配置
+- `directions/plc/`：PLC 提示词从 `agent.py` 搬出，加 `judge.py`
+- `directions/embedded/`、`directions/chem/`：建设中占位（化工含责任边界）
+- `agent.py`：提示词按方向读，**循环本身不动**
+- `runner.py`：按方向装配；**超时不再回放旧记录**（录播从产品里删掉），如实标未判定
+- `state.py`：`LAST_CODE`/`JOBS`/`VIEW_BASE` 从进程级单例改成按 `(session, task)` 隔离
+- 前端：顶栏方向切换 + 模型下拉（认证清单内）+ 方向欢迎区（主题色注入 CSS 变量）
+
+**验收**：
+
+```
+pytest 218 passed · selftest 12/12 · bridge 7/7 · e2e 12/12
+check_cases 22 条用例全绿 · 19 条联锁全覆盖
+check_undetermined 四项目全部未判定
+check_direction_extensibility 10/10 —— 新增方向只加目录，未改内核一行
+金样例 25 项
+```
+
+### 还没做（后续阶段）
+
+- 阶段 2：通用外壳（会话/历史、文件、工具面板、产物记录）+ 右侧按产物类型渲染 + app.js 按方向拆模块 + Linux 编译器与 Docker
+- 阶段 3：嵌入式方向（PlatformIO / cppcheck / Unity / Renode / SVD）
+- 阶段 4：化工方向（CoolProp / Cantera / 守恒校验），先写清责任边界
+- 阶段 5：多人共用（视部署方式决定做不做）
+- 阶段 6：持续接入（接入清单化，回归测试随版本存档）
+
+**明确不做**：统一网关、多租户、商家后台（改进建议原话）；趋势/调参不进新平台
+（架构方案 6.2 第 7 条）；不手写 MCP 协议（要用就用官方 SDK）。
+
+---
+
 ## 零之一、2026-12-05 v15 工业级改进方案（先读这段）
 
 按 `gongkong-工业级改进方案(1).pdf` 逐项落地。**核心只有一句：先让「通过」只在「每条安全规则都被激励打到且检查通过」时出现；做不到就显示未判定。**
