@@ -17,12 +17,53 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 import verdict as V
 
 LFS_MAGIC = b"version https://git-lfs.github.com/spec/v1"
 MIN_REAL_BYTES = 1_000_000
+
+# 编译器可执行文件名按平台选：Windows 用 plc.exe，Linux/macOS 用 plc。
+# 环境变量 PLC_EXE 可以显式覆盖（部署时指向任意位置）。
+COMPILER_NAMES = {
+    "win32": ("plc.exe",),
+    "linux": ("plc", "plc-linux-x86_64"),
+    "darwin": ("plc",),
+}
+
+
+def compiler_name() -> tuple[str, ...]:
+    """当前平台该找哪些文件名。"""
+    import os
+
+    env = (os.environ.get("PLC_EXE") or "").strip()
+    if env:
+        return (env,)
+    return COMPILER_NAMES.get(sys.platform, ("plc", "plc.exe"))
+
+
+def find_compiler(root: Path | None = None) -> Path:
+    """找编译器：环境变量 PLC_EXE > bin/<平台名> > 仓库根的 bin/ > 当前目录的 bin/。
+
+    找不到时返回最可能的那条路径（不抛异常）—— 调用方用 compiler_status() 判断可用性。
+    """
+    import os
+
+    base = Path(root) if root else Path(__file__).resolve().parent
+    names = compiler_name()
+    env = (os.environ.get("PLC_EXE") or "").strip()
+    if env:
+        return Path(env)
+    cands: list[Path] = []
+    for n in names:
+        cands.append(base / "bin" / n)
+        cands.append(Path("bin") / n)
+    for c in cands:
+        if c.exists():
+            return c.resolve()
+    return cands[0]
 
 
 def _parse_pointer(head: bytes) -> dict:

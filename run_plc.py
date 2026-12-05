@@ -19,10 +19,12 @@ from pathlib import Path
 
 import llvmlite.binding as llvm
 
+import compiler_probe
 import layout
 
 HERE = Path(__file__).resolve().parent
-PLC_EXE = HERE / "bin" / "plc.exe"
+# 编译器路径按平台选（Windows: bin/plc.exe，Linux: bin/plc），也可用环境变量 PLC_EXE 覆盖
+PLC_EXE = compiler_probe.find_compiler(HERE)
 
 # 子进程超时（秒）。plc.exe 正常 1–3 秒返回；给足余量，但绝不能无限等：
 # 超时会杀掉子进程并抛 PlcTimeout，由工具层转成「工具失败」回给模型/界面。

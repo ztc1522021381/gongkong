@@ -94,10 +94,19 @@ class ToolBox:
 
     # ---------------------------------------------------------- guardrails ---
     def _find_plc(self) -> Path:
-        for cand in (Path(__file__).parent / "bin" / "plc.exe", Path("bin/plc.exe")):
-            if cand.exists():
-                return cand.resolve()
-        raise FileNotFoundError("找不到 bin/plc.exe，请先下载 RuSTy 编译器")
+        """找编译器：环境变量 PLC_EXE > bin/<平台名> > 当前目录的 bin/。
+
+        Windows 用 bin/plc.exe，Linux 用 bin/plc —— 不能写死一个名字。
+        """
+        import compiler_probe
+
+        p = compiler_probe.find_compiler(Path(__file__).parent)
+        if p.exists():
+            return p.resolve()
+        raise FileNotFoundError(
+            f"找不到编译器（{compiler_probe.compiler_name()}）：试过 {p}。"
+            "请把 RuSTy 放进 bin/，或用环境变量 PLC_EXE 指定路径。"
+        )
 
     def _safe_path(self, rel: str) -> Path:
         """把相对路径限制在项目目录内。这是治理层的第一道闸。"""

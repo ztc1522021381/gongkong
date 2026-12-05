@@ -29,9 +29,9 @@ def run_checks() -> list[dict]:
     def step(name: str, ok, detail: str = "") -> None:
         out.append({"name": name, "ok": bool(ok), "detail": detail})
 
-    plc = HERE / "bin" / "plc.exe"
+    plc = compiler_probe.find_compiler(HERE)
     cst = compiler_probe.compiler_status(plc)
-    step("编译器 plc.exe", cst["ok"],
+    step(f"编译器 {plc.name}", cst["ok"],
          f"sha256={cst.get('sha256')}" if cst["ok"] else f"不可用：{cst['reason']}"
          + (f"（LFS 指针 oid={cst.get('pointer_oid')}，声明大小 {cst.get('pointer_declared_size')}）"
             if cst.get("pointer") else ""))
