@@ -74,6 +74,52 @@
   .db-sugs button:hover{border-color:var(--dir-primary,var(--accent))}
   .db-note{margin-top:8px;font-size:11.5px;color:var(--warn);line-height:1.5}
 
+  /* 左栏会话历史（通用项） */
+  .runrow{display:block;width:100%;text-align:left;background:transparent;border:1px solid transparent;
+          border-radius:var(--r2);padding:5px 8px;margin-bottom:2px;cursor:pointer;color:var(--text)}
+  .runrow:hover{border-color:var(--line);background:var(--s2)}
+  .runrow .res{font-size:10px}
+  .runrow .nm{display:block;font-size:12px;margin:2px 0}
+  .runrow .ms{font-size:10.5px;color:var(--dim)}
+
+  /* ---------------- 右侧结果预览区（阶段 2）---------------- */
+  #resultPanel{flex:none;width:0;overflow:hidden;background:var(--s1);border-left:1px solid var(--line);
+               transition:width var(--t);display:flex;flex-direction:column}
+  #resultPanel.open{width:420px}
+  .rp-head{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}
+  .rp-head .tag{margin-left:auto}
+  #panelTabs{flex:none;display:flex;gap:4px;flex-wrap:wrap;padding:8px 12px 0}
+  .rd-tab{background:var(--s2);border:1px solid var(--line);border-radius:var(--r2);padding:4px 10px;
+          font-size:11.5px;color:var(--dim);cursor:pointer}
+  .rd-tab.on{color:var(--text);border-color:var(--dir-primary,var(--accent))}
+  #panelBody{flex:1;min-height:0;overflow:auto;padding:10px 12px;font-size:12px;line-height:1.6}
+  .rd-title{font-size:13px;font-weight:600;margin-bottom:8px}
+  .rd-meta{color:var(--dim);font-size:11px;margin:6px 0}
+  .rd-note{color:var(--warn);font-size:11px;margin-top:6px;line-height:1.5}
+  .rd-h{margin:10px 0 6px;font-size:13px}
+  .rd-p{margin:4px 0}
+  .rd-li{margin:2px 0 2px 8px;color:#aab0bd}
+  .rd-pre{background:#12141a;border:1px solid var(--line);border-radius:var(--r2);padding:8px 10px;
+          overflow:auto;font-family:Consolas,monospace;font-size:11.5px;line-height:1.55;margin:6px 0}
+  .rd-code{background:#1b1e26;border-radius:3px;padding:1px 4px;font-family:Consolas,monospace;font-size:11px}
+  .rd-table{margin:6px 0}
+  .rd-kv{display:flex;gap:10px;margin:3px 0}
+  .rd-kv>span{color:var(--dim);min-width:88px}
+  .rd-diff{background:#12141a;border:1px solid var(--line);border-radius:var(--r2);overflow:auto}
+  .rd-dl{font-family:Consolas,monospace;font-size:11px;padding:1px 8px;white-space:pre}
+  .rd-dl.add{background:#0f2a1b;color:#7ee2b0}
+  .rd-dl.del{background:#2a1216;color:#ff8a96}
+  .rd-verdict{padding:8px 10px;border-radius:var(--r2);margin-bottom:8px}
+  .rd-verdict.ok{background:#0f211a;border:1px solid #1f6b45;color:#7ee2b0}
+  .rd-verdict.bad{background:#2a1216;border:1px solid #a3202c;color:#ff8a96}
+  .rd-verdict.warn{background:#231c0d;border:1px solid #7a5a12;color:#f5c56a}
+  .rd-reasons{margin-top:4px;color:var(--dim);font-size:11px}
+  .rd-svg svg{max-width:100%;height:auto}
+  .rd-log{max-height:320px}
+  #panelToggle{position:absolute;right:0;top:52px;z-index:5;background:var(--s2);border:1px solid var(--line);
+               border-right:none;border-radius:var(--r2) 0 0 var(--r2);padding:4px 8px;font-size:11px;
+               color:var(--dim);cursor:pointer}
+
   /* ---------------- 侧栏 ---------------- */
   .shell{flex:1;min-height:0;display:flex}
   .rail{width:206px;flex:none;background:var(--s1);border-right:1px solid var(--line);
@@ -574,10 +620,14 @@
 
 <div class="shell">
   <aside class="rail">
+    <!-- 通用项（三个方向共用）：会话历史 + 产物。工具面板已去掉：
+         客户不需要选工具，Agent 自己决定；工具调用以步骤卡片显示在对话里。 -->
+    <div class="railgrp">通用</div>
+    <div id="runList"><div class="empty" style="padding:4px 10px">还没有运行记录</div></div>
     <div class="railgrp">项目</div>
     <div id="projList"></div>
     <button class="railimp" id="railImport">导入 .st 或拖入窗口</button>
-    <div class="railgrp">视图</div>
+    <div class="railgrp">方向视图</div>
     <button class="navi on" data-v="summary">
       <svg viewBox="0 0 16 16"><path d="M2 7.5 8 2.5l6 5V14H2z"/></svg>
       <span>首页</span>
@@ -979,7 +1029,17 @@
     </section>
 
   </main>
+
+  <!-- 右侧结果预览区：按产物类型渲染，默认收起，Agent 产出结果时自动展开 -->
+  <aside id="resultPanel">
+    <div class="rp-head">
+      <b>结果</b><span class="tag" id="panelTag">无产物</span>
+    </div>
+    <div id="panelTabs"></div>
+    <div id="panelBody"><div class="empty">跑一次 Agent 后，这里会出现产物：代码、点表、轨迹、结论、验收包。</div></div>
+  </aside>
 </div>
+<button id="panelToggle" title="展开/收起结果面板">◂ 展开结果</button>
 
 <footer class="dock">
   <div class="grp">
@@ -1031,6 +1091,14 @@
   </div>
 </div>
 <div id="dropMask"><div>松开鼠标 · 导入为项目</div></div>
+<!-- 模块化前端（阶段 2）：加载顺序即依赖顺序
+     core（$ / esc / 请求封装 / 会话）→ state（S）→ renderers（平台渲染器）
+     → panel（右侧结果区）→ directions（方向切换）→ app（业务逻辑） -->
+<script src="/js/core.js"></script>
+<script src="/js/state.js"></script>
+<script src="/js/renderers.js"></script>
+<script src="/js/panel.js"></script>
+<script src="/js/directions.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

@@ -341,6 +341,25 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             pkg_path = None
             sys.stderr.write(f"[web] 写验收包失败：{e}\n")
 
+        # 产物落盘：方向包只产出平台定义的结果类型，前端按类型渲染（阶段 2）
+        artifact_metas: list[dict] = []
+        try:
+            import results as _R
+
+            pkg["_path"] = str(pkg_path) if pkg_path else ""
+            arts = _R.plc_artifacts(
+                task_id=task_id, source=src, spec=spec or {}, trace=None,
+                acceptance=pkg, verdict=verdict, reasons=reasons, rules=rule_recs,
+                code_path=code_path,
+            )
+            for a in arts:
+                try:
+                    artifact_metas.append(_R.write_artifact(ROOT, session_id or "default", run_id, a))
+                except (_R.ResultError, OSError) as e:
+                    sys.stderr.write(f"[web] 产物 {a.get('type')} 落盘失败：{e}\n")
+        except Exception as e:  # noqa: BLE001 - 产物失败不影响结论
+            sys.stderr.write(f"[web] 构造产物失败：{type(e).__name__}: {e}\n")
+
         ind = sim_state.get("independent") or {}
         ind = dict(ind)
         ind.update(V.rule_counts(rule_recs))
@@ -389,6 +408,7 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             "vertical": direction_id or "plc",
             "acceptance_path": str(pkg_path) if pkg_path else None,
             "acceptance": pkg,
+            "artifacts": artifact_metas,
             "rules_summary": V.rule_counts(rule_recs),
             "rules_line": V.rules_line(rule_recs),
             "independent": ind,

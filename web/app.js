@@ -10,126 +10,16 @@
    回放模型：trace 是确定性的，手动输入 = 往注入表追加 {周期: {变量: 值}}，
    从第 0 周期整体重算，指针不动。
    ============================================================ */
-const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const COLS = ["#7c6cff","#3ecf8e","#f5a524","#ff5c6c","#a394ff","#5fd4e0","#f78ac0","#ffd76a","#ffb26b","#c4a8ff"];
 window.addEventListener("error", (e) => { const el = $("speak"); if (el) { el.textContent = "脚本错误：" + e.message + " @" + (e.filename || "").split("/").pop() + ":" + e.lineno; el.className = "err"; } });
 window.addEventListener("unhandledrejection", (e) => { const el = $("speak"); if (el) { el.textContent = "异步错误：" + (e.reason && e.reason.message || e.reason); el.className = "err"; } });
 
-const S = {
-  task: "q1", spec: null, code: "", codeSource: "",
-  trace: [], summary: null, inj: {}, cycles: 0, fromAgent: false,
-  cur: 0, playing: false, speed: 1, timer: null,
-  agentBusy: false, agentTraces: 0, busyReplay: false,
-  projects: [],
-  // 会话 id：每个标签页一个，后端状态按 (session, task) 隔离
-  session: sessionStorage.getItem("gk_session") || (() => {
-    const s = (Math.random().toString(36) + Math.random().toString(36)).replace(/[^a-z0-9]/g, "").slice(0, 16);
-    sessionStorage.setItem("gk_session", s);
-    return s;
-  })(),
-  directions: [], direction: "plc", dirCfg: null,
-};
 
 /* ---------------- 方向：顶栏切换 + 主题 + 欢迎区 ---------------- */
-async function loadDirections() {
-  try {
-    const r = await getJSON("/api/directions");
-    S.directions = r.directions || [];
-    const def = r.default || "plc";
-    const saved = sessionStorage.getItem("gk_direction");
-    S.direction = (S.directions.find(d => d.id === saved) || S.directions.find(d => d.id === def) || S.directions[0] || {}).id || "plc";
-  } catch (e) { S.directions = []; }
-  applyDirection();
-}
-function applyDirection() {
-  const cfg = S.directions.find(d => d.id === S.direction) || null;
-  S.dirCfg = cfg;
-  const sel = $("dirSel");
-  if (sel) {
-    sel.innerHTML = S.directions.map(d =>
-      `<option value="${esc(d.id)}"${d.id === S.direction ? " selected" : ""}${d.available ? "" : " disabled"}>` +
-      `${esc(d.name)}${d.available ? "" : "（建设中）"}</option>`).join("") || '<option value="">（没有方向）</option>';
-  }
-  if (!cfg) { $("dirBanner").style.display = "none"; return; }
-  sessionStorage.setItem("gk_direction", cfg.id);
-  // 主题色注入 CSS 变量 —— 组件只引用变量，不写死颜色
-  const th = cfg.theme || {};
-  document.documentElement.style.setProperty("--dir-primary", th.primary || "");
-  document.documentElement.style.setProperty("--dir-accent", th.accent || "");
-  $("dirLogo").textContent = cfg.icon || "PLC";
-  $("dirLogo").title = cfg.name;
-  const banner = $("dirBanner");
-  banner.style.display = "";
-  $("dirWelcome").textContent = cfg.welcome || "";
-  const sugs = cfg.suggestions || [];
-  $("dirSugs").innerHTML = sugs.map(s => `<button data-sug="${esc(s)}">${esc(s)}</button>`).join("");
-  $("dirSugs").querySelectorAll("button").forEach(b => {
-    b.onclick = () => { const ta = $("heroIn"); if (ta) { ta.value = b.dataset.sug; ta.focus(); } };
-  });
-  $("dirNote").textContent = cfg.disclaimer || "";
-  $("dirNote").style.display = cfg.disclaimer ? "" : "none";
-  // 模型下拉：只列该方向认证清单里的模型
-  const ms = $("modelSel");
-  const cert = (cfg.models || {}).certified || [];
-  const dflt = (cfg.models || {}).default || "";
-  ms.innerHTML = cert.length
-    ? cert.map(m => `<option value="${esc(m)}"${m === dflt ? " selected" : ""}>${esc(m)}</option>`).join("")
-    : '<option value="">（按全局配置）</option>';
-  // 建设中方向：不能运行 Agent
-  $("btnAgent").disabled = !cfg.available;
-  $("btnAgent").title = cfg.available ? "" : (cfg.unavailable_reason || "该方向建设中");
-  // 方向专有视图：PLC 之外的视图不显示
-  const own = new Set((cfg.views || []).map(v => v.id));
-  document.querySelectorAll(".navi").forEach(b => {
-    const v = b.dataset.v;
-    const plcOnly = ["points", "flow", "fault", "code", "dev"];
-    if (plcOnly.includes(v) && !own.has(v)) b.style.display = "none";
-    else b.style.display = "";
-  });
-}
 
 /* ---------------- 小工具 ---------------- */
-const curState = () => (S.cur > 0 && S.trace[S.cur - 1]) ? S.trace[S.cur - 1].state : {};
-const curStepLabel = () => { if (!S.spec || S.cur === 0) return "—"; const st = curState(); return stepName(st[S.spec.state_var], isFaultState(st)); };  // 顶栏/页脚同一口径
-const isNum = (v) => typeof v === "number";
-const bit = (v) => (isNum(v) ? (v >= 0.5 ? 1 : 0) : (v ? 1 : 0));
-function speak(msg, err) {
-  const el = $("speak"); el.textContent = msg; el.className = err ? "err" : "";
-  el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");   // 每条消息都淡入一次，看得见反馈
-}
 /* 按钮忙碌态：禁用 + 转圈，结束后恢复原文字 */
-function busy(btn, on, label) {
-  if (!btn) return;
-  if (on) { btn.dataset.label = btn.textContent; btn.disabled = true; btn.innerHTML = '<span class="spin"></span>' + (label || "处理中"); }
-  else { btn.disabled = false; if (btn.dataset.label) btn.textContent = btn.dataset.label; }
-}
 /* 写接口要带启动时生成的令牌（后端注入在 index.html 的 meta 里）；别的网页读不到它 */
-const CSRF = (document.querySelector('meta[name="csrf-token"]') || {}).content || "";
 /* 所有请求自动带上 session：后端状态按 (session, task) 隔离，两个人同时用不串 */
-function withSession(url) {
-  if (!url || url.includes("session=")) return url;
-  return url + (url.includes("?") ? "&" : "?") + "session=" + encodeURIComponent(S.session);
-}
-async function getJSON(url) {
-  const r = await fetch(withSession(url), {cache: "no-store"});
-  const txt = await r.text();
-  try {
-    const d = txt ? JSON.parse(txt) : {};
-    if (!r.ok && !d.error) d.error = "HTTP " + r.status + " " + r.statusText;
-    return d;
-  } catch (e) { throw new Error("HTTP " + r.status + "：" + (txt || r.statusText).slice(0, 120)); }
-}
-async function postJSON(url, body) {
-  const b = Object.assign({session: S.session}, body || {});
-  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json", "X-CSRF-Token": CSRF}, body: JSON.stringify(b)});
-  const txt = await r.text();
-  try {
-    const d = txt ? JSON.parse(txt) : {};
-    if (!r.ok && !d.error) d.error = "HTTP " + r.status + " " + r.statusText;
-    return d;
-  } catch (e) { return {error: "HTTP " + r.status + "：" + (txt || r.statusText).slice(0, 120)}; }
-}
 
 function stepName(n, fault) {
   const s = (S.spec?.steps || []).find(x => x.n === n && (!!x.branch === !!fault));
@@ -640,17 +530,7 @@ function renderWave() {
 }
 
 /* ---------- 代码 ---------- */
-function hl(src) {
-  const KW = /\b(PROGRAM|END_PROGRAM|FUNCTION_BLOCK|END_FUNCTION_BLOCK|VAR|VAR_INPUT|VAR_OUTPUT|END_VAR|IF|THEN|ELSE|ELSIF|END_IF|FOR|TO|DO|END_FOR|WHILE|CASE|OF|END_CASE|TRUE|FALSE|AND|OR|NOT|XOR|MOD|REAL|BOOL|INT|TIME|T#[0-9a-zms]+)\b/g;
-  const parts = String(src).split(/(\(\*[\s\S]*?\*\)|\/\/[^\n]*)/g);
-  return parts.map((seg, i) => {
-    if (i % 2 === 1) return '<span class="cm">' + esc(seg) + "</span>";
-    let h = esc(seg);
-    h = h.replace(KW, '<span class="kw">$&</span>');
-    h = h.replace(/(?<![\w#])(\d+(?:\.\d+)?)(?![\w])/g, '<span class="num2">$1</span>');
-    return h;
-  }).join("");
-}
+/* hl() 已搬进 js/renderers.js（code 渲染器也要用） */
 function renderCode() {
   $("code").innerHTML = hl(S.code || "（没有代码）");
   const cand = S.codeSource === "agent";
@@ -802,12 +682,7 @@ function renderLog() {
 }
 
 /* ---------- Agent 过程 ---------- */
-const VCN = {pass: "通过", fail: "未通过", undetermined: "未判定"};
 const VCLS = {pass: "ok", fail: "bad", undetermined: "warn"};
-const RCN = {
-  executed_pass: ["已执行且通过", "ok"], executed_fail: ["已执行但失败", "bad"],
-  unparseable: ["无法解析", "bad"], uncovered: ["未覆盖（触发条件从未成立）", "warn"],
-};
 function renderAcceptance(pkg) {
   const tag = $("accTag"), body = $("accBody"), banner = $("accBanner");
   if (!pkg) {
@@ -979,6 +854,8 @@ async function runAgent(task, prompt) {
           addStep(v === "pass" ? "ok" : (v === "fail" ? "bad" : "warn"), "≡", "结论原因", m.verdict_reason.slice(0, 6).join("；"));
         }
         if (m.acceptance) { S.acceptance = m.acceptance; renderAcceptance(m.acceptance); }
+        // 产物：跑完自动载入并展开右侧结果区（阶段 2）
+        if (m.run_id) onRunFinished(m.run_id);
         speak((m.text || "") + (m.candidate ? " · 候选版已存为 agent.st，到「代码与波形」接受或回滚" : ""));
         if (m.faults) renderAgentFaults(m.faults);
         if (m.source) { $("code").innerHTML = hl(m.source); }
@@ -1004,6 +881,7 @@ async function doneAgent(ok, msg, degraded, verdict) {
   if ($("agentLat").textContent.trim() === "运行中…") $("agentLat").innerHTML = '<div class="empty">本次没有工具耗时数据</div>';
   if (S.agentTraces === 0 && !ok && !msg && !degraded) speak("Agent 没跑完：确认模型代理（18080）已启动", true);
   await loadCode(); await loadStatsHistory(); await loadAcceptance(); loadFaultRows();
+  await loadRuns();   // 会话历史刷新
   if (msg) speak(msg, true);
   renderTop();
 }
@@ -1128,6 +1006,7 @@ function showView(v) {
 document.querySelectorAll(".navi").forEach(b => { b.onclick = () => showView(b.dataset.v); });
 $("projSel").onchange = (e) => loadTask(e.target.value);
 $("dirSel").onchange = (e) => { S.direction = e.target.value; applyDirection(); };
+$("panelToggle").onclick = () => togglePanel();
 $("btnImport").onclick = pickFile; $("railImport").onclick = pickFile;
 $("fileIn").onchange = (e) => { readFiles(e.target.files); e.target.value = ""; };
 /* 整窗拖拽：拖进来显示遮罩，松手就导入 */

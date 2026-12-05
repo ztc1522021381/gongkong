@@ -25,6 +25,14 @@ PORT = 7860
 HOST = "127.0.0.1"
 MAX_BODY = 4 * 1024 * 1024   # 写请求体上限 4MB（题面/点表草案足够用）
 
+# 内联 favicon：不给的话浏览器自动请求会 404，控制台显示成红色错误
+_FAVICON = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    b'<rect width="32" height="32" rx="8" fill="#6d5efc"/>'
+    b'<text x="16" y="21" font-size="13" font-family="sans-serif" font-weight="700" '
+    b'fill="#fff" text-anchor="middle">PLC</text></svg>'
+)
+
 
 def _qs(qs: str) -> dict:
     """解析 query string 并做 URL 解码（中文项目 id 必须解码）。"""
@@ -79,8 +87,24 @@ class Handler(BaseHTTPRequestHandler):
             html = (WEB_DIR / "index.html").read_text(encoding="utf-8").replace(META_PLACEHOLDER, TOKEN)
             self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
             return
+        if path == "/favicon.ico":
+            # 浏览器会自动请求；不给就 404，控制台里会显示成一条红色错误。
+            self._send(200, _FAVICON, "image/svg+xml")
+            return
         if path == "/app.js":
             self._send(200, (WEB_DIR / "app.js").read_bytes(), "application/javascript; charset=utf-8")
+            return
+        # 模块化后的前端脚本：web/js/*.js。只允许 js 目录内的 .js，路径越界一律 404。
+        if path.startswith("/js/"):
+            rel = path[len("/js/"):]
+            if "/" in rel or "\\" in rel or not rel.endswith(".js") or rel.startswith("."):
+                self._fail(404, "not found")
+                return
+            target = (WEB_DIR / "js" / rel).resolve()
+            if not target.is_file() or not target.is_relative_to((WEB_DIR / "js").resolve()):
+                self._fail(404, "not found")
+                return
+            self._send(200, target.read_bytes(), "application/javascript; charset=utf-8")
             return
         if path == "/api/run":
             # ticket 走 query（EventSource 不能自定义请求头）

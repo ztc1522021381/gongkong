@@ -1,4 +1,4 @@
-"""控制台的 JSON 接口。每个函数返回要序列化成 JSON 的 dict。
+﻿"""控制台的 JSON 接口。每个函数返回要序列化成 JSON 的 dict。
 
 约定：
 - 项目 id 一律过 registry.project_dir() 白名单，非法名抛 ValueError（server 转 400）。
@@ -16,6 +16,7 @@ import llm
 import points
 import registry
 import replay
+import results as R
 import specgen
 import threshold_search as tune_mod
 import trend as signal_mod
@@ -104,6 +105,49 @@ def directions(params: dict | None = None) -> dict:
     import directions as D
 
     return {"directions": D.list_public(), "default": D.default_id()}
+
+
+def artifacts_list(params: dict) -> dict:
+    """某次运行的产物清单（右侧结果面板按类型渲染）。"""
+    run_id = params.get("run_id") or ""
+    if not run_id:
+        raise ValueError("缺少 run_id")
+    return {"artifacts": R.list_artifacts(ROOT, _sid(params), run_id)}
+
+
+def artifact_get(params: dict) -> dict:
+    key = params.get("object_key") or ""
+    if not key:
+        raise ValueError("缺少 object_key")
+    return {"artifact": R.read_artifact(ROOT, key)}
+
+
+def runs_list(params: dict) -> dict:
+    """当前会话的运行记录（会话历史用）。"""
+    sid = _sid(params) or "default"
+    base = ROOT / "out" / "sessions" / sid / "runs"
+    out = []
+    if base.is_dir():
+        for d in sorted(base.iterdir(), reverse=True):
+            acc = d / "acceptance.json"
+            if not acc.exists():
+                continue
+            try:
+                pkg = json.loads(acc.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                continue
+            out.append({
+                "run_id": pkg.get("run_id") or d.name,
+                "project_id": pkg.get("project_id"),
+                "verdict": pkg.get("verdict"),
+                "verdict_cn": pkg.get("verdict_cn"),
+                "verdict_reason": pkg.get("verdict_reason") or [],
+                "started_at": pkg.get("started_at"),
+                "finished_at": pkg.get("finished_at"),
+                "vertical": (pkg.get("vertical") or {}).get("id"),
+                "artifacts": len(R.list_artifacts(ROOT, sid, d.name)),
+            })
+    return {"runs": out[:50], "session": sid}
 
 
 def acceptance_latest(params: dict) -> dict:
@@ -492,6 +536,9 @@ def project_delete(body: dict) -> dict:
 GET_ROUTES = {
     "/api/directions": directions,
     "/api/projects": projects,
+    "/api/runs": runs_list,
+    "/api/artifacts": artifacts_list,
+    "/api/artifact": artifact_get,
     "/api/llm/config": llm_config,
     "/api/history": history,
     "/api/stats": stats,
