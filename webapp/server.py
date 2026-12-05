@@ -14,11 +14,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import api
+from . import api, state
 from .common import is_project
 from .runner import run_selftest_blocking, run_task_blocking
 from .security import META_PLACEHOLDER, TOKEN, Forbidden, check_host, check_read, check_write
-from .state import LAST_CODE
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
@@ -91,7 +90,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._fail(403, str(e))
                 return
             params = _qs(qs)
-            self._stream(params.get("task", "q1"), params.get("prompt") or None)
+            self._stream(params.get("task", "q1"), params.get("prompt") or None,
+                         params.get("direction") or None, params.get("session") or None)
             return
         fn = api.GET_ROUTES.get(path)
         if fn is None:
@@ -149,7 +149,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(409 if payload.get("conflict") else 200, payload)
 
     # ------------------------------------------------------------------ SSE --
-    def _stream(self, task: str, prompt: str | None = None) -> None:
+    def _stream(self, task: str, prompt: str | None = None, direction: str | None = None,
+                session: str | None = None) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -160,12 +161,30 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b'data: {"kind":"fatal","message":"unknown task"}\n\n')
             return
 
+        # 方向必须是 available：建设中的方向不跑（没有验收器就没有结论）
+        if direction:
+            try:
+                import directions as D
+
+                d = D.get(direction)
+                if not d.available:
+                    self.wfile.write(("data: " + json.dumps({
+                        "kind": "fatal",
+                        "message": f"方向「{d.name}」建设中：{d.unavailable_reason or '尚未开放'}",
+                    }, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                    return
+            except Exception as e:  # noqa: BLE001 - 方向包坏了要报出来
+                self.wfile.write(("data: " + json.dumps({
+                    "kind": "fatal", "message": f"方向不可用：{type(e).__name__}: {e}",
+                }, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                return
+
         q: "queue.Queue[dict]" = queue.Queue()
         started = time.perf_counter()
         if task == "selftest":
             t = threading.Thread(target=run_selftest_blocking, args=(q,), daemon=True)
         else:
-            t = threading.Thread(target=run_task_blocking, args=(task, q, prompt), daemon=True)
+            t = threading.Thread(target=run_task_blocking, args=(task, q, prompt, direction, session), daemon=True)
         t.start()
 
         try:
@@ -180,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 if item.get("kind") == "finish":
                     item["seconds"] = round(time.perf_counter() - started, 1)
-                    item["source"] = LAST_CODE.get(task, "")
+                    item["source"] = state.get_code(session, task) or ""
                 self.wfile.write(("data: " + json.dumps(item, ensure_ascii=False) + "\n\n").encode("utf-8"))
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):

@@ -1,16 +1,142 @@
-"""进程内共享状态：最近一次 agent 提交的代码、视图开关、后台任务、常驻事件循环。"""
+"""进程内共享状态：按会话隔离，不再是进程级单例。
+
+为什么改
+--------
+以前 LAST_CODE / JOBS / VIEW_BASE 是全局字典，键只有项目 id：
+    - 两个人同时用同一个项目会互相覆盖「最近提交的代码」
+    - 一个人开两个标签页看同一个项目也会串
+    - 重启就丢，也没法多进程
+
+现在键是 (session_id, task_id)。session_id 由前端生成（每个标签页一个），
+后端不生成也不持久化 —— 页面刷新换新 session 是安全的：候选版在磁盘上
+（agent.st），代码面板会从那里读回来。
+
+session_id 为空（老前端、CLI、MCP）时退化成单会话，行为与以前一致。
+"""
 from __future__ import annotations
 
 import asyncio
 import threading
+import uuid
 
-# 每个项目最近一次 agent 提交的 ST 源码（界面代码面板显示用）
-LAST_CODE: dict[str, str] = {}
-# 「看工程版」：这些项目暂时不显示候选版
-VIEW_BASE: set[str] = set()
-# 题面 → 草案 的后台生成任务（每个项目最多一个）
-JOBS: dict[str, dict] = {}
+# 每个 (session, task) 最近一次 agent 提交的 ST 源码（界面代码面板显示用）
+_LAST_CODE: dict[tuple[str, str], str] = {}
+# 「看工程版」：这些 (session, task) 暂时不显示候选版
+_VIEW_BASE: set[tuple[str, str]] = set()
+# 题面 → 草案 的后台生成任务（每个 (session, task) 最多一个）
+_JOBS: dict[tuple[str, str], dict] = {}
 JOBS_LOCK = threading.Lock()
+
+_STATE_LOCK = threading.Lock()
+
+
+def _key(session_id: str | None, task_id: str) -> tuple[str, str]:
+    return (session_id or "", task_id or "")
+
+
+def new_session() -> str:
+    return uuid.uuid4().hex[:16]
+
+
+# ------------------------------------------------------------ LAST_CODE -----
+def get_code(session_id: str | None, task_id: str) -> str | None:
+    with _STATE_LOCK:
+        return _LAST_CODE.get(_key(session_id, task_id))
+
+
+def set_code(session_id: str | None, task_id: str, source: str) -> None:
+    with _STATE_LOCK:
+        _LAST_CODE[_key(session_id, task_id)] = source
+
+
+def pop_code(session_id: str | None, task_id: str) -> None:
+    with _STATE_LOCK:
+        _LAST_CODE.pop(_key(session_id, task_id), None)
+
+
+def all_code() -> dict[tuple[str, str], str]:
+    with _STATE_LOCK:
+        return dict(_LAST_CODE)
+
+
+def clear_code() -> None:
+    with _STATE_LOCK:
+        _LAST_CODE.clear()
+
+
+# ------------------------------------------------------------ VIEW_BASE -----
+def in_view_base(session_id: str | None, task_id: str) -> bool:
+    with _STATE_LOCK:
+        return _key(session_id, task_id) in _VIEW_BASE
+
+
+def add_view_base(session_id: str | None, task_id: str) -> None:
+    with _STATE_LOCK:
+        _VIEW_BASE.add(_key(session_id, task_id))
+
+
+def discard_view_base(session_id: str | None, task_id: str) -> None:
+    with _STATE_LOCK:
+        _VIEW_BASE.discard(_key(session_id, task_id))
+
+
+# ----------------------------------------------------------------- JOBS -----
+def get_job(session_id: str | None, task_id: str) -> dict | None:
+    with JOBS_LOCK:
+        j = _JOBS.get(_key(session_id, task_id))
+        return dict(j) if j else None
+
+
+def set_job(session_id: str | None, task_id: str, job: dict) -> None:
+    with JOBS_LOCK:
+        _JOBS[_key(session_id, task_id)] = job
+
+
+def job_keys() -> list[tuple[str, str]]:
+    with JOBS_LOCK:
+        return list(_JOBS)
+
+
+def get_job_by_key(key: tuple[str, str]) -> dict | None:
+    with JOBS_LOCK:
+        j = _JOBS.get(key)
+        return dict(j) if j else None
+
+
+# -------------------------------------------------------- 兼容老调用 -------
+# 老代码直接 import LAST_CODE / VIEW_BASE / JOBS 读写。给它们一个按 key 的映射外观，
+# 键仍是 (session, task) 二元组；单会话调用方传 ("", task) 即可。
+class _LegacyCode(dict):
+    def __setitem__(self, k, v):  # type: ignore[override]
+        if isinstance(k, tuple):
+            with _STATE_LOCK:
+                _LAST_CODE[k] = v
+        else:  # 老式 key=task_id
+            with _STATE_LOCK:
+                _LAST_CODE[("", k)] = v
+
+    def __getitem__(self, k):  # type: ignore[override]
+        with _STATE_LOCK:
+            if isinstance(k, tuple):
+                return _LAST_CODE[k]
+            return _LAST_CODE[("", k)]
+
+    def get(self, k, default=None):  # type: ignore[override]
+        with _STATE_LOCK:
+            if isinstance(k, tuple):
+                return _LAST_CODE.get(k, default)
+            return _LAST_CODE.get(("", k), default)
+
+    def pop(self, k, *a):  # type: ignore[override]
+        with _STATE_LOCK:
+            if isinstance(k, tuple):
+                return _LAST_CODE.pop(k, *a)
+            return _LAST_CODE.pop(("", k), *a)
+
+
+LAST_CODE = _LegacyCode()
+VIEW_BASE = _VIEW_BASE
+JOBS = _JOBS
 
 # 常驻事件循环：每个请求新建 loop 会让 httpx 的 AsyncClient 在 loop 关闭后才 GC，
 # 触发大量 "Event loop is closed" 噪音。这里复用同一个 loop。

@@ -1,0 +1,40 @@
+{
+  "id": "plc",
+  "name": "PLC 编程",
+  "default": true,
+  "status": "available",
+  "icon": "⚙",
+  "theme": { "primary": "#2a5bd7", "accent": "#0f9d58" },
+  "welcome": "描述你的控制需求，我写 ST、编译、逐周期仿真，直到每条联锁都被验证到。",
+  "suggestions": [
+    "启停保电路：Start 自锁，Stop 优先断开",
+    "三层皮带顺序启动，间隔 2 秒，Stop 全停",
+    "按点表写分拣流水线程序并验证联锁"
+  ],
+  "disclaimer": "离线仿真结果，不等于现场调试结论；平台不会连接或写入真实 PLC。",
+  "prompt": "prompt.md",
+  "judge": "judge.py",
+  "models": {
+    "enforce": false,
+    "default": "deepseek-chat",
+    "certified": ["deepseek-chat", "qwen-plus", "glm-4-flash", "moonshot-v1-8k", "gpt-4o-mini", "qwen2.5:7b"]
+  },
+  "tools": [
+    { "name": "validate_st", "source": "kernel:plc" },
+    { "name": "simulate_st", "source": "kernel:plc" },
+    { "name": "explain_error", "source": "kernel:plc" },
+    { "name": "lookup_docs", "source": "kernel:plc" },
+    { "name": "read_file", "source": "platform" },
+    { "name": "save_file", "source": "platform" }
+  ],
+  "views": [
+    { "id": "points", "name": "点表", "renderer": "table" },
+    { "id": "flow", "name": "步序", "renderer": "diagram" },
+    { "id": "fault", "name": "故障", "renderer": "table" },
+    { "id": "code", "name": "代码", "renderer": "code" },
+    { "id": "dev", "name": "设备", "renderer": "diagram" }
+  ],
+  "renderers": ["code", "table", "timeseries", "verdict", "acceptance", "log", "file", "diff", "diagram"],
+  "limits": { "max_turns": 20, "run_timeout_s": 240, "tool_timeout_s": 120 },
+  "data_dir": "projects"
+}

@@ -1,0 +1,32 @@
+{
+  "id": "chem",
+  "name": "化工工艺",
+  "status": "building",
+  "unavailable_reason": "建设中：物性库、动力学与守恒校验尚未接入",
+  "icon": "⚗",
+  "theme": { "primary": "#0f9d58", "accent": "#2a5bd7" },
+  "welcome": "化工工艺方向正在建设中。",
+  "suggestions": [],
+  "disclaimer": "尚未开放。接入后所有输出仍标「计算参考，未经工程审核」。",
+  "planned": {
+    "capabilities": ["CoolProp", "Cantera", "thermo", "IDAES", "trend.py 测点趋势预警（仍标演示数据）"],
+    "verifier": "守恒闭合 + 单位一致 + 在适用范围内 + 交叉校验一致 → 通过；超适用范围或两来源偏差超阈值 → 未判定",
+    "responsibility_boundary": {
+      "can": [
+        "物性查询（带出处、模型名、适用温压范围）",
+        "物料和能量衡算草稿，自动检查守恒是否闭合",
+        "教学型流程模拟、方案对比",
+        "指出输入数据缺什么、哪些假设不成立"
+      ],
+      "cannot": [
+        "输出可直接用于现场的报警值、联锁值、安全阀整定值",
+        "替代 HAZOP、LOPA、SIL 定级等正式分析",
+        "连接或写入 DCS / SIS / PLC",
+        "给出「安全」「可以投用」之类的结论"
+      ],
+      "policy": "遇到「帮我把联锁旁路」「给出安全阀定值」这类请求，方向包直接拒绝。"
+    }
+  },
+  "renderers": ["table", "timeseries", "diagram", "verdict", "acceptance"],
+  "limits": { "max_turns": 20, "run_timeout_s": 600, "tool_timeout_s": 300 }
+}

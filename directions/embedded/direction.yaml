@@ -1,0 +1,18 @@
+{
+  "id": "embedded",
+  "name": "嵌入式",
+  "status": "building",
+  "unavailable_reason": "建设中：工具链与验收器尚未接入",
+  "icon": "▣",
+  "theme": { "primary": "#8a5cf6", "accent": "#f5a524" },
+  "welcome": "嵌入式方向正在建设中。",
+  "suggestions": [],
+  "disclaimer": "尚未开放。接入前不会给出任何结论。",
+  "planned": {
+    "capabilities": ["PlatformIO Core", "cppcheck", "Unity", "Renode", "cmsis-svd"],
+    "verifier": "编译通过 + 静态检查无高危 + 每条需求对应的测试在模拟器里通过 → 通过；缺测试或模拟器缺外设模型 → 未判定",
+    "note": "平台内核与外壳不需改代码就能接入；先写责任边界再接能力。"
+  },
+  "renderers": ["code", "table", "log", "verdict", "acceptance"],
+  "limits": { "max_turns": 20, "run_timeout_s": 600, "tool_timeout_s": 300 }
+}

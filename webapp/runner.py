@@ -34,9 +34,10 @@ import trend as signal_mod
 import verdict as V
 from tools import build_toolbox
 
+from . import state
 from .common import jsonable, task_meta
 from .history import AUDIT, append_history, read_history
-from .state import LAST_CODE, LOOP, VIEW_BASE
+from .state import LOOP
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENT_TIMEOUT = 240  # 秒：超过就切录播，别让全场等
@@ -119,7 +120,14 @@ def resolve_prompt(task_id: str, prompt: str | None) -> str:
     return task_meta(task_id)["prompt"] or registry.load_task_text(task_id) or _NO_PROMPT
 
 
-def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None = None) -> None:
+def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None = None,
+                      direction_id: str | None = None, session_id: str | None = None) -> None:
+    """跑一次 agent。
+
+    direction_id：按方向读提示词与工具清单；不给就用默认方向（PLC）。
+    session_id：状态按 (session, task) 隔离，几个人同时用不串。
+    循环本身不随方向变化 —— 三个方向共用同一个运行时内核。
+    """
     tracker = FaultTracker()
     started = time.time()
     started_iso = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started))
@@ -134,11 +142,11 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
                 payload["content"] = (v or "")[:4000]
             else:
                 payload[k] = jsonable(v)
-        # 记录最后一次 ST 源码，供右侧代码面板显示
+        # 记录最后一次 ST 源码，供右侧代码面板显示（按 session+task 隔离）
         if ev.kind == "tool_call" and ev.data.get("name") in ("validate_st", "simulate_st"):
             src = (ev.data.get("args") or {}).get("source")
             if src:
-                LAST_CODE[task_id] = src
+                state.set_code(session_id, task_id, src)
                 payload["source"] = src
         if ev.kind == "tool_result":
             tracker.feed(ev.kind, ev.data.get("name", ""), bool(ev.data.get("ok")), ev.data, ev.data.get("content", ""))
@@ -148,7 +156,7 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             data = ev.data.get("data") or {}
             if name == "validate_st":
                 sim_state["validate_ok"] = ok
-                if ok and LAST_CODE.get(task_id) != sim_state["src"]:  # 代码又变了，之前的仿真结果作废
+                if ok and state.get_code(session_id, task_id) != sim_state["src"]:  # 代码又变了，之前的仿真结果作废
                     sim_state["sim_ok"] = None
                     sim_state["rules"] = []
                     sim_state["rules_summary"] = None
@@ -156,7 +164,7 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
                     sim_state["verdict"] = None
             elif name == "simulate_st":
                 sim_state["sim_ok"] = ok and not (data.get("violations") or [])
-                sim_state["src"] = LAST_CODE.get(task_id)
+                sim_state["src"] = state.get_code(session_id, task_id)
                 sim_state["violations"] = data.get("violations") or []
                 sim_state["sim_cycles"] = data.get("cycles") or sim_state["sim_cycles"]
                 sim_state["independent"] = data.get("independent") or sim_state["independent"]
@@ -183,7 +191,9 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
     async def main() -> str:
         cfg = llm.LlmConfig.load(str(ROOT))
         box = build_toolbox(registry.project_dir(task_id), run_plc)  # 锁到当前项目目录（已过白名单）
-        ag = agent_mod.build_agent(llm.make_stream_fn(cfg), box, emit, max_turns=20)
+        # 提示词按方向读 directions/<id>/prompt.md；循环本身不动
+        ag = agent_mod.build_agent(llm.make_stream_fn(cfg), box, emit, max_turns=20,
+                                   direction_id=direction_id)
         stats["ag"] = ag
         stats["box"] = box
         text_prompt = resolve_prompt(task_id, prompt)
@@ -195,19 +205,20 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
 
     try:
         meta = task_meta(task_id)
-        VIEW_BASE.discard(task_id)
+        state.discard_view_base(session_id, task_id)
         q.put({"kind": "start", "task": task_id, "label": meta["label"], "inferred": meta["inferred"],
                "prompt": (prompt or "").strip()[:200]})
 
         fut = asyncio.run_coroutine_threadsafe(main(), LOOP)
-        degraded = False
+        timed_out = False
         try:
             text = fut.result(timeout=AGENT_TIMEOUT)
         except TimeoutError:
+            # 超时就是未判定 —— 不再回放旧记录（那是比赛演示逻辑，工作台里会误导人）
             fut.cancel()
-            degraded = True
+            timed_out = True
             text = ""
-            q.put({"kind": "degrade", "message": f"agent 超过 {AGENT_TIMEOUT}s 未完成，已切到该项目最近一次历史记录（录播）"})
+            q.put({"kind": "degrade", "message": f"agent 超过 {AGENT_TIMEOUT}s 未完成，本次结论为未判定"})
         except Exception as exc:  # noqa: BLE001 - 模型/网络错误也要有结论
             fut.cancel()
             raise exc
@@ -221,7 +232,7 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
                 sys.stderr.write(f"[web] 写审计文件失败：{e}\n")
 
         # ---------------- 结论：规则四态 + 场景用例 + 变异 + 编译器 ----------------
-        src = LAST_CODE.get(task_id) or registry.agent_source(task_id) or ""
+        src = state.get_code(session_id, task_id) or registry.agent_source(task_id) or ""
         spec: dict | None = None
         cons_ok: bool | None = None
         cons_detail: dict = {}
@@ -285,18 +296,22 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
         validate_ok = sim_state.get("validate_ok")
         # 规格声明的规则条数：判定器交回的记录数必须与之相等，否则未判定
         expected = len((spec or {}).get("interlocks") or []) + len((spec or {}).get("safety") or [])
-        dec = V.decide_verdict(
-            rules=rule_recs,
-            scenes=scenes,
-            validate_ok=validate_ok if validate_ok is not None else False,
-            consistency_ok=cons_ok,
-            consistency_error=cons_error,
-            compiler=compiler,
-            agent_ok=bool(text),
-            degraded=degraded,
-            spec_error=spec_error,
-            expected_rule_count=expected,
-        )
+        if timed_out:
+            # 超时如实标未判定，不再回放旧记录
+            dec = {"verdict": V.UNDETERMINED, "reasons": [f"run_timeout:agent 超过 {AGENT_TIMEOUT}s 未完成"]}
+        else:
+            dec = V.decide_verdict(
+                rules=rule_recs,
+                scenes=scenes,
+                validate_ok=validate_ok if validate_ok is not None else False,
+                consistency_ok=cons_ok,
+                consistency_error=cons_error,
+                compiler=compiler,
+                agent_ok=bool(text),
+                degraded=False,
+                spec_error=spec_error,
+                expected_rule_count=expected,
+            )
         verdict = dec["verdict"]
         reasons = dec["reasons"]
 
@@ -316,8 +331,9 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             consistency={"ok": cons_ok, "error": cons_error, "detail": cons_detail},
             validate={"ok": validate_ok},
             agent={"turns": getattr(ag, "turns_used", 0), "tool_calls": getattr(ag, "tool_calls_total", 0),
-                   "degraded": degraded, "finished": bool(text)},
+                   "timed_out": timed_out, "finished": bool(text)},
             expected_rule_count=expected,
+            vertical={"id": direction_id or "plc"},
         )
         try:
             pkg_path = V.write_acceptance(ROOT, pkg)
@@ -331,43 +347,20 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
         ind["verdict"] = verdict
         sim_ok = verdict == V.PASS          # sim_ok 只在 pass 时为真，不再是「没抓到违约」
 
-        if degraded:
-            # 录播：只回放上一次"完整跑完"的记录，本次没有结论 —— verdict 一律 undetermined
-            hist = next((r for r in read_history(200) if r.get("task") == task_id and not r.get("degraded")), None)
-            row = {
-                "task": task_id, "label": meta["label"],
-                "ok": False, "sim_ok": False, "verified": False, "degraded": True,
-                "verdict": V.UNDETERMINED, "verdict_reason": reasons,
-                "acceptance_version": V.ACCEPTANCE_VERSION, "run_id": run_id,
-                "turns": getattr(ag, "turns_used", 0), "tool_calls": getattr(ag, "tool_calls_total", 0),
-                "seconds": secs, "at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "faults": tracker.summary(), "audit": len(getattr(box, "audit", []) or []),
-                "tokens": getattr(ag, "usage_total", {}).get("total_tokens", 0),
-                "reason": f"agent 超过 {AGENT_TIMEOUT}s 未完成", "replay_of": hist,
-            }
-            append_history(row)
-            last = "通过" if (hist or {}).get("ok") else "未通过"
-            q.put({
-                "kind": "finish", "ok": False, "sim_ok": False, "verified": False, "degraded": True,
-                "verdict": V.UNDETERMINED, "verdict_cn": V.VERDICT_CN[V.UNDETERMINED], "verdict_reason": reasons,
-                "run_id": run_id, "acceptance_path": str(pkg_path) if pkg_path else None,
-                "turns": row["turns"], "tool_calls": row["tool_calls"], "seconds": secs,
-                "text": f"【录播 · 本次未验证】{meta['label']} 上一次完整运行：{last}",
-                "faults": row["faults"], "replay_of": hist,
-            })
-            return
-
+        # 超时与正常路径走同一个出口：超时只是 verdict=undetermined，不再有「录播」分支
         row = {
             "task": task_id,
             "label": meta["label"],
             "ok": verdict == V.PASS,
             "sim_ok": sim_ok,
-            "verified": True,
+            "verified": not timed_out,
+            "timed_out": timed_out,
             "verdict": verdict,
             "verdict_cn": V.VERDICT_CN[verdict],
             "verdict_reason": reasons,
             "acceptance_version": V.ACCEPTANCE_VERSION,
             "run_id": run_id,
+            "vertical": direction_id or "plc",
             "independent": ind,
             "rules_summary": V.rule_counts(rule_recs),
             "scenes_ran": scenes.get("ran"),
@@ -387,11 +380,13 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             "kind": "finish",
             "ok": row["ok"],
             "sim_ok": sim_ok,
-            "verified": True,
+            "verified": not timed_out,
+            "timed_out": timed_out,
             "verdict": verdict,
             "verdict_cn": V.VERDICT_CN[verdict],
             "verdict_reason": reasons,
             "run_id": run_id,
+            "vertical": direction_id or "plc",
             "acceptance_path": str(pkg_path) if pkg_path else None,
             "acceptance": pkg,
             "rules_summary": V.rule_counts(rule_recs),

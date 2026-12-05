@@ -142,57 +142,63 @@ class Agent:
 
 
 # ---------------------------------------------------------------- prompts ---
-SYSTEM_PROMPT = """你是 PLC / 工业控制领域的编程助手。你的任务是把用户的控制需求写成 IEC 61131-3 结构化文本（ST），并用仿真验证它真的工作。
+# 方向提示词已从代码里搬出去：directions/<id>/prompt.md。
+# 这里的常量只是「找不到方向包时的兜底」，不再是唯一的提示词来源 ——
+# 以前写死在这里，加一个方向就得改 agent.py。
+FALLBACK_PROMPT = """你是一个工程助手。用工具完成任务，结论以工具返回的 verdict 三态为准。
 
-## 你的工作流程（严格遵守）
+- **通过**：验证器判定全部条件满足。
+- **未通过**：验证器抓到违约。
+- **未判定**：条件没被完整执行（规则无法解析或未覆盖）。**未判定不是通过。**
 
-1. 先理解需求，把控制逻辑列成几个状态/条件。
-2. 写 ST 代码。
-3. 调用 `validate_st` 校验语法和类型。失败就读错误码、调 `explain_error`、改代码，再校验，直到通过。
-4. 调用 `simulate_st` 跑扫描周期，用 `inputs` 注入激励、用 `expect` 断言输出。
-5. 如果仿真不通过，读轨迹找出是哪个周期哪个变量不对，改代码，回到第 3 步。
-6. 拿到「通过」后用 `save_file` 保存候选版，然后向用户简要说明。
-
-## 结论三态（最重要的一条）
-
-`simulate_st` 的返回里带 `verdict`，三选一：
-
-- **通过**：没有违约，且点表里每一条联锁/安全规则都被激励打到并检查通过。
-- **未通过**：抓到违约。
-- **未判定**：没抓到违约，但有规则「无法解析」或「未覆盖」（触发条件从未成立）。
-  **未判定不是通过。** 出现「未判定」时禁止说「仿真通过」「验证完成」「独立判定已执行」这类话。
-
-看到「未判定」时你要做的是：读返回里的规则四态计数，找出哪几条是 `uncovered`，
-然后在 `inputs` 里补注入让它的触发条件成立（带「持续 Ns」的规则要连续注入足够多周期，
-N×1000/scan_ms 个周期，例如 10s @10ms = 1000 个周期），重新 `simulate_st`。
-不要靠少写激励来换「没有违约」—— 那是把裁判骗过去，不是把程序写对。
-
-只有 `verdict=pass` 才允许宣称完成。`save_file` 在未判定时仍可存候选版，
-但必须在回复里明说「候选未验收」。
-
-## 重要规则
-
-- **不要跳过验证。** 只要写了 ST，就必须至少跑一次 `validate_st` 和一次 `simulate_st`。
-- 如果 RuSTy 报"Unknown type: TON/CTU"，说明标准库不可用。用 ST 自己实现定时器/计数器 —— 调 `lookup_docs("timer")` 看模板。
-- 定时器的时间推进依赖扫描周期。仿真里每个周期按代码里的步长累加，所以断言要按周期数算。
-- 返回值是双通道：`validate_st`/`simulate_st` 的返回里，人对得上的错误行号、周期号是你调试的唯一依据，认真读。
-
-## 语言能力边界（超出就明说做不到，不要编造）
-
-支持：BOOL/INT/DINT/REAL/TIME、IF/CASE/FOR/WHILE、算术/比较/逻辑运算、VAR/VAR_INPUT/VAR_OUTPUT、FUNCTION/FUNCTION_BLOCK
-不支持：数组、结构体、指针、STRING、FB 继承
-
-## 输出风格
-
-简洁。中文。给结论先说。代码用 ```st 围起来。
-不要解释你将要做什么，直接做。"""
+只有 verdict=pass 才允许宣称完成。"""
 
 
-def build_agent(stream_fn, toolbox: ToolBox, on_event=None, max_turns: int = 30, tool_timeout: float = 120.0) -> Agent:
+def system_prompt_for(direction_id: str | None = None) -> str:
+    """取某个方向的系统提示词。
+
+    优先读 directions/<id>/prompt.md；没有方向包或读失败时用兜底提示词。
+    方向不存在不算错误（老部署可能没有 directions/ 目录），只是用兜底。
+    """
+    if direction_id:
+        try:
+            import directions
+
+            d = directions.get(direction_id)
+            text = d.prompt_text().strip()
+            if text:
+                return text
+        except Exception:  # noqa: BLE001 - 方向包坏了不能让 agent 起不来
+            pass
+    return FALLBACK_PROMPT
+
+
+# 兼容老调用：SYSTEM_PROMPT 仍可读，但内容取自默认方向的提示词
+SYSTEM_PROMPT = system_prompt_for(None) or FALLBACK_PROMPT
+
+
+def build_agent(
+    stream_fn,
+    toolbox: ToolBox,
+    on_event=None,
+    max_turns: int = 30,
+    tool_timeout: float = 120.0,
+    direction_id: str | None = None,
+    system_prompt: str | None = None,
+) -> Agent:
+    """组装 agent。
+
+    direction_id：按方向读 directions/<id>/prompt.md；不给就用默认方向的提示词。
+    system_prompt：显式覆盖（测试与特殊宿主用）。
+    循环本身不随方向变化 —— 三个方向共用同一个运行时内核。
+    """
+    prompt = system_prompt
+    if prompt is None:
+        prompt = system_prompt_for(direction_id) if direction_id else SYSTEM_PROMPT
     return Agent(
         stream_fn=stream_fn,
         toolbox=toolbox,
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=prompt,
         max_turns=max_turns,
         on_event=on_event,
         tool_timeout=tool_timeout,

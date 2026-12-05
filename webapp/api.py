@@ -20,8 +20,9 @@ import specgen
 import threshold_search as tune_mod
 import trend as signal_mod
 
+from . import state
 from .history import compute_stats, read_history
-from .state import JOBS, JOBS_LOCK, LAST_CODE, VIEW_BASE
+from .state import JOBS_LOCK
 
 ROOT = Path(__file__).resolve().parent.parent
 LLM_JSON = ROOT / "config" / "llm.json"
@@ -45,6 +46,12 @@ def _pid(value) -> str:
         raise ValueError("缺少项目 id")
     registry.project_dir(pid)  # 非法名在这里就拦掉
     return pid
+
+
+def _sid(params: dict | None) -> str:
+    """会话 id：前端每个标签页一个，状态按 (session, task) 隔离。"""
+    v = (params or {}).get("session")
+    return v.strip()[:64] if isinstance(v, str) else ""
 
 
 def _llm_public() -> dict:
@@ -75,13 +82,14 @@ def stats(params: dict | None = None) -> dict:
 
 def project_points(params: dict) -> dict:
     task = _pid(params.get("task") or "q1")
+    sid = _sid(params)
     spec = registry.load_spec(task)
-    src = LAST_CODE.get(task) or registry.load_source(task)
+    src = state.get_code(sid, task) or registry.load_source(task)
     demo = replay.DEMO.get(task) or spec.get("demo") or {"cycles": 200, "injections": {}}
     return {
         **spec,
         "consistency": points.check_consistency(spec, src),
-        "code_source": "agent" if LAST_CODE.get(task) else "project",
+        "code_source": "agent" if state.get_code(sid, task) else "project",
         "demo": demo,
         "fault_rows": replay.read_faults(task, 50),
         "has_spec_bak": (registry.project_dir(task) / "spec.json.bak").exists(),
@@ -89,6 +97,13 @@ def project_points(params: dict) -> dict:
         "test_results": registry.load_test_results(task),
         "spec_hash": registry.spec_hash(spec),
     }
+
+
+def directions(params: dict | None = None) -> dict:
+    """方向列表与展示配置。前端外壳按这些字段参数化页面，不写死任何方向的样式。"""
+    import directions as D
+
+    return {"directions": D.list_public(), "default": D.default_id()}
 
 
 def acceptance_latest(params: dict) -> dict:
@@ -116,7 +131,8 @@ def acceptance_get(params: dict) -> dict:
 
 def code(params: dict) -> dict:
     task = _pid(params.get("task") or "q1")
-    cand = None if task in VIEW_BASE else (LAST_CODE.get(task) or registry.agent_source(task))
+    sid = _sid(params)
+    cand = None if state.in_view_base(sid, task) else (state.get_code(sid, task) or registry.agent_source(task))
     base = registry.load_source(task)
     return {
         "task": task,
@@ -152,8 +168,7 @@ def spec_draft(params: dict) -> dict:
 
 def spec_draft_status(params: dict) -> dict:
     pid = params.get("id") or ""
-    with JOBS_LOCK:
-        job = dict(JOBS.get(pid) or {})
+    job = state.get_job(_sid(params), pid) or {}
     running = bool(job) and not job.get("done") and not job.get("cancelled")
     return {
         "running": running,
@@ -203,7 +218,7 @@ def replay_run(body: dict) -> dict:
     except (TypeError, ValueError):
         cycles = 600
     cycles = max(1, min(cycles, 5000))
-    src = body.get("code") or LAST_CODE.get(task) or registry.load_source(task)
+    src = body.get("code") or state.get_code(_sid(body), task) or registry.load_source(task)
     try:
         r = replay.run(task, src, cycles, body.get("injections") or {})
     except Exception as e:  # noqa: BLE001 - 编译错误/注入错误都回给前端显示
@@ -252,9 +267,10 @@ def faults_clear(body: dict) -> dict:
 
 def code_reset(body: dict) -> dict:
     task = body.get("task") or ""
-    LAST_CODE.pop(task, None)
+    sid = _sid(body)
+    state.pop_code(sid, task)
     if body.get("view") == "base":
-        VIEW_BASE.add(task)  # 只看不删候选版
+        state.add_view_base(sid, task)  # 只看不删候选版
     return {"ok": True}
 
 
@@ -296,12 +312,12 @@ def spec_draft_start(body: dict) -> dict:
         raise ValueError("没有题面：请在弹窗里粘贴题面文字")
     if (body.get("text") or "").strip():
         registry.save_task_text(pid, body["text"])
-    with JOBS_LOCK:
-        old = JOBS.get(pid)
-        if old and not old.get("done"):
-            return {"error": "这个项目正在生成，等它完成或先取消", "conflict": True}
-        job = {"pid": pid, "t0": time.time(), "done": False, "cancelled": False, "draft": None, "error": None}
-        JOBS[pid] = job
+    sid = _sid(body)
+    old = state.get_job(sid, pid)
+    if old and not old.get("done"):
+        return {"error": "这个项目正在生成，等它完成或先取消", "conflict": True}
+    job = {"pid": pid, "t0": time.time(), "done": False, "cancelled": False, "draft": None, "error": None}
+    state.set_job(sid, pid, job)
 
     def _work(job=job, pid=pid, text=text, src=src, cur=cur):
         try:
@@ -322,10 +338,11 @@ def spec_draft_start(body: dict) -> dict:
 
 def spec_draft_cancel(body: dict) -> dict:
     pid = body.get("id") or ""
-    with JOBS_LOCK:
-        job = JOBS.get(pid)
-        if job and not job.get("done"):
-            job["cancelled"] = True
+    sid = _sid(body)
+    job = state.get_job(sid, pid)
+    if job and not job.get("done"):
+        job["cancelled"] = True
+        state.set_job(sid, pid, job)
     return {"ok": True}
 
 
@@ -426,7 +443,7 @@ def code_save(body: dict) -> dict:
         raise PermissionError("例题不允许直接覆盖；可让 agent 生成候选版再接受")
     if source.strip() and source.strip() != base.strip():
         registry.save_source(pid, source)  # 内部留 main.st.bak
-    LAST_CODE.pop(pid, None)
+    state.pop_code(_sid(body), pid)
     return {"ok": True, "id": pid}
 
 
@@ -457,8 +474,9 @@ def code_action(act: str, body: dict) -> dict:
     else:
         fn = {"rollback": registry.rollback_agent_code, "restore": registry.restore_backup}[act]
         r = fn(pid)
-    LAST_CODE.pop(pid, None)
-    VIEW_BASE.discard(pid)
+    sid = _sid(body)
+    state.pop_code(sid, pid)
+    state.discard_view_base(sid, pid)
     return r
 
 
@@ -472,6 +490,7 @@ def project_delete(body: dict) -> dict:
 
 # 路由表：路径 → 函数。GET 的函数收 params（query），POST 的收 body（JSON）。
 GET_ROUTES = {
+    "/api/directions": directions,
     "/api/projects": projects,
     "/api/llm/config": llm_config,
     "/api/history": history,

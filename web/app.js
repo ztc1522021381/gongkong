@@ -22,7 +22,72 @@ const S = {
   cur: 0, playing: false, speed: 1, timer: null,
   agentBusy: false, agentTraces: 0, busyReplay: false,
   projects: [],
+  // 会话 id：每个标签页一个，后端状态按 (session, task) 隔离
+  session: sessionStorage.getItem("gk_session") || (() => {
+    const s = (Math.random().toString(36) + Math.random().toString(36)).replace(/[^a-z0-9]/g, "").slice(0, 16);
+    sessionStorage.setItem("gk_session", s);
+    return s;
+  })(),
+  directions: [], direction: "plc", dirCfg: null,
 };
+
+/* ---------------- 方向：顶栏切换 + 主题 + 欢迎区 ---------------- */
+async function loadDirections() {
+  try {
+    const r = await getJSON("/api/directions");
+    S.directions = r.directions || [];
+    const def = r.default || "plc";
+    const saved = sessionStorage.getItem("gk_direction");
+    S.direction = (S.directions.find(d => d.id === saved) || S.directions.find(d => d.id === def) || S.directions[0] || {}).id || "plc";
+  } catch (e) { S.directions = []; }
+  applyDirection();
+}
+function applyDirection() {
+  const cfg = S.directions.find(d => d.id === S.direction) || null;
+  S.dirCfg = cfg;
+  const sel = $("dirSel");
+  if (sel) {
+    sel.innerHTML = S.directions.map(d =>
+      `<option value="${esc(d.id)}"${d.id === S.direction ? " selected" : ""}${d.available ? "" : " disabled"}>` +
+      `${esc(d.name)}${d.available ? "" : "（建设中）"}</option>`).join("") || '<option value="">（没有方向）</option>';
+  }
+  if (!cfg) { $("dirBanner").style.display = "none"; return; }
+  sessionStorage.setItem("gk_direction", cfg.id);
+  // 主题色注入 CSS 变量 —— 组件只引用变量，不写死颜色
+  const th = cfg.theme || {};
+  document.documentElement.style.setProperty("--dir-primary", th.primary || "");
+  document.documentElement.style.setProperty("--dir-accent", th.accent || "");
+  $("dirLogo").textContent = cfg.icon || "PLC";
+  $("dirLogo").title = cfg.name;
+  const banner = $("dirBanner");
+  banner.style.display = "";
+  $("dirWelcome").textContent = cfg.welcome || "";
+  const sugs = cfg.suggestions || [];
+  $("dirSugs").innerHTML = sugs.map(s => `<button data-sug="${esc(s)}">${esc(s)}</button>`).join("");
+  $("dirSugs").querySelectorAll("button").forEach(b => {
+    b.onclick = () => { const ta = $("heroIn"); if (ta) { ta.value = b.dataset.sug; ta.focus(); } };
+  });
+  $("dirNote").textContent = cfg.disclaimer || "";
+  $("dirNote").style.display = cfg.disclaimer ? "" : "none";
+  // 模型下拉：只列该方向认证清单里的模型
+  const ms = $("modelSel");
+  const cert = (cfg.models || {}).certified || [];
+  const dflt = (cfg.models || {}).default || "";
+  ms.innerHTML = cert.length
+    ? cert.map(m => `<option value="${esc(m)}"${m === dflt ? " selected" : ""}>${esc(m)}</option>`).join("")
+    : '<option value="">（按全局配置）</option>';
+  // 建设中方向：不能运行 Agent
+  $("btnAgent").disabled = !cfg.available;
+  $("btnAgent").title = cfg.available ? "" : (cfg.unavailable_reason || "该方向建设中");
+  // 方向专有视图：PLC 之外的视图不显示
+  const own = new Set((cfg.views || []).map(v => v.id));
+  document.querySelectorAll(".navi").forEach(b => {
+    const v = b.dataset.v;
+    const plcOnly = ["points", "flow", "fault", "code", "dev"];
+    if (plcOnly.includes(v) && !own.has(v)) b.style.display = "none";
+    else b.style.display = "";
+  });
+}
 
 /* ---------------- 小工具 ---------------- */
 const curState = () => (S.cur > 0 && S.trace[S.cur - 1]) ? S.trace[S.cur - 1].state : {};
@@ -41,8 +106,13 @@ function busy(btn, on, label) {
 }
 /* 写接口要带启动时生成的令牌（后端注入在 index.html 的 meta 里）；别的网页读不到它 */
 const CSRF = (document.querySelector('meta[name="csrf-token"]') || {}).content || "";
+/* 所有请求自动带上 session：后端状态按 (session, task) 隔离，两个人同时用不串 */
+function withSession(url) {
+  if (!url || url.includes("session=")) return url;
+  return url + (url.includes("?") ? "&" : "?") + "session=" + encodeURIComponent(S.session);
+}
 async function getJSON(url) {
-  const r = await fetch(url, {cache: "no-store"});
+  const r = await fetch(withSession(url), {cache: "no-store"});
   const txt = await r.text();
   try {
     const d = txt ? JSON.parse(txt) : {};
@@ -51,7 +121,8 @@ async function getJSON(url) {
   } catch (e) { throw new Error("HTTP " + r.status + "：" + (txt || r.statusText).slice(0, 120)); }
 }
 async function postJSON(url, body) {
-  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json", "X-CSRF-Token": CSRF}, body: JSON.stringify(body)});
+  const b = Object.assign({session: S.session}, body || {});
+  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json", "X-CSRF-Token": CSRF}, body: JSON.stringify(b)});
   const txt = await r.text();
   try {
     const d = txt ? JSON.parse(txt) : {};
@@ -859,6 +930,7 @@ async function runAgent(task, prompt) {
     return;
   }
   const es = new EventSource("/api/run?task=" + encodeURIComponent(task) + "&ticket=" + encodeURIComponent(tk.ticket)
+    + "&direction=" + encodeURIComponent(S.direction) + "&session=" + encodeURIComponent(S.session)
     + (prompt ? "&prompt=" + encodeURIComponent(prompt) : ""));
   let toolCount = 0;
   es.onmessage = (e) => {
@@ -1055,6 +1127,7 @@ function showView(v) {
 /* ---------------- 绑定 ---------------- */
 document.querySelectorAll(".navi").forEach(b => { b.onclick = () => showView(b.dataset.v); });
 $("projSel").onchange = (e) => loadTask(e.target.value);
+$("dirSel").onchange = (e) => { S.direction = e.target.value; applyDirection(); };
 $("btnImport").onclick = pickFile; $("railImport").onclick = pickFile;
 $("fileIn").onchange = (e) => { readFiles(e.target.files); e.target.value = ""; };
 /* 整窗拖拽：拖进来显示遮罩，松手就导入 */
@@ -1551,6 +1624,7 @@ getJSON("/api/llm/config").then(r => { LLM = r; heroSync(); }).catch(() => {});
   const q = new URLSearchParams(location.search);
   const hv = (location.hash || "").replace("#", "") || q.get("view");
   if (hv && $("v-" + hv)) showView(hv);
+  await loadDirections();                 // 先加载方向：主题、欢迎区、可用视图都跟着它
   await loadProjects(q.get("task") || "q1");
   await loadTask(q.get("task") || (S.projects[0] || {}).id || "q1");
   await loadStatsHistory();

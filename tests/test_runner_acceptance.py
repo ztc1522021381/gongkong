@@ -54,11 +54,12 @@ class _Stub:
 def stub_agent(monkeypatch):
     monkeypatch.setattr(runner.llm, "LlmConfig", type("C", (), {"load": staticmethod(lambda _r: None)}))
     monkeypatch.setattr(runner.llm, "make_stream_fn", lambda _cfg: _Stub("q2"))
-    # 把 agent 绑到 q2
+    # 把 agent 绑到 q2；签名要接受 direction_id（按方向读提示词）
     real_build = runner.agent_mod.build_agent
 
-    def build(stream_fn, box, emit, max_turns=20):
-        return real_build(_Stub("q2"), box, emit, max_turns=20)
+    def build(stream_fn, box, emit, max_turns=20, **kw):
+        return real_build(_Stub("q2"), box, emit, max_turns=20,
+                          system_prompt=kw.get("system_prompt") or "桩提示词")
 
     monkeypatch.setattr(runner.agent_mod, "build_agent", build)
 
@@ -100,8 +101,8 @@ def test_runner_writes_acceptance_and_three_state(stub_agent, monkeypatch):
     assert pkg["mutants"]["tried"] > 0
 
 
-def test_runner_replay_is_undetermined(stub_agent, monkeypatch):
-    """超时录播必须映射到未判定。"""
+def test_runner_timeout_is_undetermined_not_replay(stub_agent, monkeypatch):
+    """超时如实标未判定，不再回放旧记录（录播已从产品里删掉）。"""
     monkeypatch.setattr(runner, "AGENT_TIMEOUT", 0.001)
     q: "queue.Queue[dict]" = queue.Queue()
     runner.run_task_blocking("q2", q, None)
@@ -113,7 +114,11 @@ def test_runner_replay_is_undetermined(stub_agent, monkeypatch):
         if item.get("kind") == "finish":
             fin = item
     assert fin is not None
-    assert fin["degraded"] is True
+    assert fin["timed_out"] is True
+    assert fin["verified"] is False
     assert fin["verdict"] == "undetermined"
     assert fin["ok"] is False
-    assert "录播" in fin["text"]
+    assert any("run_timeout" in r for r in fin["verdict_reason"]), fin["verdict_reason"]
+    # 不再有录播：不能把旧记录当成这次的结果
+    assert "录播" not in (fin.get("text") or "")
+    assert "replay_of" not in fin

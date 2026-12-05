@@ -59,9 +59,20 @@
         display:grid;place-items:center;font-size:9.5px;font-weight:700;color:#fff;letter-spacing:.3px}
   .name{font-size:14px;font-weight:600;letter-spacing:.2px}
   .spacer{flex:1}
-  #projSel{background:var(--s2);border:1px solid var(--line);border-radius:var(--r2);padding:6px 10px;max-width:250px;
-           transition:border-color var(--t)}
-  #projSel:hover{border-color:var(--line2)}
+  #projSel,#dirSel,#modelSel{background:var(--s2);border:1px solid var(--line);border-radius:var(--r2);padding:6px 10px;
+           max-width:250px;transition:border-color var(--t);color:var(--text);font-size:12.5px}
+  #projSel:hover,#dirSel:hover,#modelSel:hover{border-color:var(--line2)}
+  #dirSel{font-weight:600}
+  #modelSel{max-width:190px}
+  /* 方向欢迎区：主题色由 direction.yaml 的 theme 注入 CSS 变量 */
+  .dirbanner{flex:none;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--s1);
+             border-left:3px solid var(--dir-primary,var(--accent))}
+  .db-welcome{font-size:13px;color:var(--text);line-height:1.6}
+  .db-sugs{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+  .db-sugs button{background:var(--s2);border:1px solid var(--line);border-radius:999px;padding:4px 12px;
+                  font-size:12px;color:var(--text);cursor:pointer;transition:border-color var(--t)}
+  .db-sugs button:hover{border-color:var(--dir-primary,var(--accent))}
+  .db-note{margin-top:8px;font-size:11.5px;color:var(--warn);line-height:1.5}
 
   /* ---------------- 侧栏 ---------------- */
   .shell{flex:1;min-height:0;display:flex}
@@ -528,15 +539,24 @@
 <body>
 
 <header class="top">
-  <div class="brand"><span class="logo">PLC</span><span class="name">工业智能体初级</span></div>
+  <div class="brand"><span class="logo" id="dirLogo">PLC</span><span class="name">工业智能体初级</span></div>
+  <select id="dirSel" title="方向"></select>
   <select id="projSel" title="项目"></select>
+  <select id="modelSel" title="模型（认证清单内）"></select>
   <span class="spacer"></span>
   <button class="ghost" id="btnImport">导入 .st</button>
   <input type="file" id="fileIn" accept=".st,.txt,.iec" hidden>
-  <button class="ghost" id="btnLlm">模型</button>
+  <button class="ghost" id="btnLlm">模型配置</button>
   <button class="ghost" id="btnSelf">自检</button>
   <button class="primary" id="btnAgent">运行 Agent</button>
 </header>
+
+<!-- 方向欢迎区：主题色 / 欢迎语 / 推荐指令 / 免责声明全部来自 direction.yaml -->
+<div id="dirBanner" class="dirbanner" style="display:none">
+  <div class="db-welcome" id="dirWelcome"></div>
+  <div class="db-sugs" id="dirSugs"></div>
+  <div class="db-note" id="dirNote"></div>
+</div>
 
 <div id="llmMask" class="modal-mask" style="display:none">
   <div class="modal">
