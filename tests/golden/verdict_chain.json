@@ -1,0 +1,203 @@
+{
+  "frozen_at": "2026-12-05",
+  "acceptance_version": 2,
+  "rule_states": [
+    "executed_pass",
+    "executed_fail",
+    "unparseable",
+    "uncovered"
+  ],
+  "verdicts": [
+    "pass",
+    "fail",
+    "undetermined"
+  ],
+  "rule_counts": {
+    "q1": 4,
+    "q2": 4,
+    "q3": 6,
+    "水罐液位控制": 5
+  },
+  "rules": {
+    "q1": [
+      {
+        "name": "脱水门锁",
+        "kind": "interlock",
+        "scope": "state_eq",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "加热防干烧",
+        "kind": "interlock",
+        "scope": "state_eq",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "排水泵过载",
+        "kind": "interlock",
+        "scope": "any",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "电机过热",
+        "kind": "interlock",
+        "scope": "any",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      }
+    ],
+    "q2": [
+      {
+        "name": "安全门",
+        "kind": "interlock",
+        "scope": "any",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "急停",
+        "kind": "interlock",
+        "scope": "any",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "气缸未复位",
+        "kind": "interlock",
+        "scope": "state_eq",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "堵料 E02",
+        "kind": "interlock",
+        "scope": "state_range",
+        "timing": "next_cycle",
+        "hold_ms": 5000,
+        "trigger_mode": "all_of",
+        "structured": true
+      }
+    ],
+    "q3": [
+      {
+        "name": "床层超温",
+        "kind": "interlock",
+        "scope": "any",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "系统超压",
+        "kind": "interlock",
+        "scope": "any",
+        "timing": "next_cycle",
+        "hold_ms": 10000,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "压力高放空",
+        "kind": "interlock",
+        "scope": "any",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "压缩机停机",
+        "kind": "interlock",
+        "scope": "state_range",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "置换未合格",
+        "kind": "interlock",
+        "scope": "any",
+        "timing": "same_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "氢氮比越限",
+        "kind": "interlock",
+        "scope": "any",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "any_of",
+        "structured": true
+      }
+    ],
+    "水罐液位控制": [
+      {
+        "name": "空罐禁进水",
+        "kind": "interlock",
+        "scope": "any",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "高液位超时停进水",
+        "kind": "interlock",
+        "scope": "any",
+        "timing": "next_cycle",
+        "hold_ms": 10000,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "故障锁定",
+        "kind": "interlock",
+        "scope": "any",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "故障复位",
+        "kind": "interlock",
+        "scope": "any",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      },
+      {
+        "name": "LevelLow 触发",
+        "kind": "interlock",
+        "scope": "any",
+        "timing": "next_cycle",
+        "hold_ms": 0,
+        "trigger_mode": "all_of",
+        "structured": true
+      }
+    ]
+  },
+  "note": "判定口径故意变更时才重跑 tools/freeze_golden.py，并在提交信息里写明原因。"
+}

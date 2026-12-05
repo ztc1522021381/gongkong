@@ -15,6 +15,7 @@ and no network access are required.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -23,7 +24,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PLC_EXE = HERE / "plc.exe"
+# 仓库根目录：规则四态与三态结论在根目录的 points.py / verdict.py 里，插件不能自己另算一套
+ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
+if str(ROOT) not in sys.path:
+    sys.path.append(str(ROOT))
 
 
 # --------------------------------------------------------------------- util ---
@@ -120,7 +125,13 @@ def _summary(errors: list[dict]) -> str:
 
 
 def cmd_simulate(payload: dict) -> dict:
-    """Compile to IR, JIT it, then step the scan cycle."""
+    """Compile to IR, JIT it, then step the scan cycle.
+
+    结论口径与仓库主链路统一：返回 verdict 三态（pass / fail / undetermined）。
+    以前这里只看模型自己写的 expect 有没有违约（passed 等于违约数为零），
+    绕过了规则四态 / 场景用例 / 变异自检 —— 同一个程序在插件里「通过」、
+    在控制台里「未判定」。现在保留 passed 字段兼容老客户端，但结论以 verdict 为准。
+    """
     _need_plc()
     try:
         import simulator
@@ -141,6 +152,8 @@ def cmd_simulate(payload: dict) -> dict:
     if not check["passed"]:
         return {
             "passed": False,
+            "verdict": "fail",
+            "verdict_reason": ["validate_failed"],
             "stage": "check",
             "errors": check["errors"],
             "summary": check["summary"],
@@ -152,13 +165,57 @@ def cmd_simulate(payload: dict) -> dict:
     result = simulator.simulate(f, cycles, inputs)
     trace = result["trace"]
     violations = _evaluate(trace, expect)
+
+    # 规则四态：绑定项目时按 spec.json 的联锁/安全规则求值；没绑定就是「无法判定规则」
+    rules: list[dict] = []
+    spec_note = "no spec bound: rule states unavailable"
+    try:
+        import points as _points
+        import registry
+
+        pid = (payload.get("project") or os.environ.get("PLC_LAB_PROJECT") or "").strip()
+        if pid:
+            spec = registry.load_spec(pid)
+            rules = _points.rule_records(trace, spec)
+            spec_note = f"spec.json of {pid}"
+    except Exception as e:  # noqa: BLE001 - 规则求值失败必须报未判定，不能当通过
+        spec_note = f"rule evaluation failed: {type(e).__name__}: {e}"
+        rules = []
+
+    import verdict as _v
+
+    comp = {"ok": True}
+    try:
+        import compiler_probe as _cp
+
+        comp = _cp.compiler_status(PLC_EXE)
+    except Exception:  # noqa: BLE001
+        pass
+    dec = _v.decide_verdict(
+        rules=rules,
+        scenes={"ran": False, "reason": "插件通道不跑场景用例与变异自检"},
+        validate_ok=True,
+        consistency_ok=True,
+        compiler=comp,
+        agent_ok=True,
+        expected_rule_count=len(rules),
+    )
+    if violations and dec["verdict"] != "fail":
+        dec = {"verdict": "fail", "reasons": ["expect_violation:模型自己写的 expect 有违约"] + dec["reasons"]}
     return {
-        "passed": not violations,
+        # passed 只在 verdict == pass 时为真：老客户端读它不会拿到「未判定当通过」
+        "passed": dec["verdict"] == "pass",
+        "verdict": dec["verdict"],
+        "verdict_reason": dec["reasons"],
         "stage": "simulate",
         "pou": result.get("pou"),
         "fields": result.get("fields", []),
         "trace": _compress(trace),
         "violations": violations,
+        "rules": rules,
+        "rules_summary": _v.rule_counts(rules),
+        "rules_line": _v.rules_line(rules),
+        "spec_note": spec_note,
         "summary": _sim_summary(result.get("pou"), cycles, violations, trace),
     }
 

@@ -57,7 +57,7 @@ SCOPE_TYPES = ("any", "state_eq", "state_range")
 KINDS = ("interlock", "safety")
 
 # 验收包版本：口径变了就 +1。旧 history 行没有这个字段，一律视为「旧口径，不可用于验收」。
-ACCEPTANCE_VERSION = 1
+ACCEPTANCE_VERSION = 2
 
 # 旧散文的解析正则（只用于把老规则迁移成结构化，判定本身只读结构化字段）
 _LEGACY_COND = re.compile(r"([A-Za-z_]\w*)\s*(=|<>|>|<|>=|<=)\s*([\d.]+)\s*(?:持续\s*(\d+)s?)?\s*→")
@@ -307,6 +307,7 @@ def decide_verdict(
     agent_ok: bool = True,
     degraded: bool = False,
     spec_error: str | None = None,
+    expected_rule_count: int | None = None,
 ) -> dict:
     """整次三态。返回 {"verdict", "reasons"}；reasons 是可读的原因列表。
 
@@ -316,12 +317,25 @@ def decide_verdict(
         elif compiler_missing or tests_missing_for_safety_rules: UNDETERMINED
         elif all(executed_pass) and scenes_ok and mutants_ok and validate_ok and consistent: PASS
         else: UNDETERMINED
+
+    expected_rule_count：规格里声明的规则条数。传了就必须与 rules 实际条数相等，
+    否则未判定 —— 防止「空规则集得通过」这条漏洞（曾经 rules=[] 直接返回 pass）。
     """
     reasons: list[str] = []
     if degraded:
         return {"verdict": UNDETERMINED, "reasons": ["degraded_replay:运行超时，本次为录播回放，未验证"]}
     if spec_error:
         return {"verdict": UNDETERMINED, "reasons": [f"spec_unreadable:{spec_error}"]}
+
+    # 规则条数对不上：判定器没把规格里的规则全交出来，不能得出任何结论
+    if expected_rule_count is not None and len(rules or []) != int(expected_rule_count):
+        return {
+            "verdict": UNDETERMINED,
+            "reasons": [f"rules_count_mismatch:规格声明 {int(expected_rule_count)} 条，判定器交回 {len(rules or [])} 条"],
+        }
+    # 规格声明了规则但判定器一条都没交回来 → 未判定（空列表不能算「全部通过」）
+    if not rules and (expected_rule_count or 0) > 0:
+        return {"verdict": UNDETERMINED, "reasons": ["rules_empty:规格有规则但判定器没有交回任何规则记录"]}
 
     for r in rules or []:
         if r.get("state") == EXECUTED_FAIL:
@@ -405,9 +419,12 @@ def build_acceptance(
     consistency: dict,
     validate: dict,
     agent: dict,
+    expected_rule_count: int | None = None,
+    model: dict | None = None,
+    vertical: dict | None = None,
 ) -> dict:
-    """字段级结构照改进方案第 4 章。"""
-    return {
+    """字段级结构照改进方案第 4 章；model/vertical 照平台化方案 4.11（验收包 v2）。"""
+    pkg = {
         "acceptance_version": ACCEPTANCE_VERSION,
         "run_id": run_id,
         "project_id": project_id,
@@ -419,12 +436,21 @@ def build_acceptance(
         "artifacts": artifacts,
         "rules": rules,
         "rules_summary": rule_counts(rules),
+        "rules_declared": expected_rule_count,
         "scenes": scenes,
         "mutants": scenes.get("mutants") or {"ran": False, "killed": 0, "tried": 0},
         "consistency": consistency,
         "validate": validate,
         "agent": agent,
     }
+    if model is not None:
+        pkg["model"] = model
+    if vertical is not None:
+        pkg["vertical"] = vertical
+    # content_sha256：整包哈希（不含自身），写入后不可修改
+    body = {k: v for k, v in pkg.items() if k != "content_sha256"}
+    pkg["content_sha256"] = sha256_text(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str))
+    return pkg
 
 
 def write_acceptance(root: Path, pkg: dict) -> Path:

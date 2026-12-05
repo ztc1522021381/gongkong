@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -123,7 +124,16 @@ def failed(results: list[dict]) -> list[dict]:
 
 
 def main() -> int:
-    """命令行入口：打印每一项，任何一项失败就返回非零。"""
+    """命令行入口：打印每一项，任何一项失败就返回非零。
+
+    Windows 控制台默认 GBK，中文会抛 UnicodeEncodeError 让脚本崩掉而不是返回非零。
+    这里把 stdout 重配成 UTF-8（errors=replace），保证在任何代码页下都能跑完并给出结论。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     results = run_checks()
     for r in results:
         print(f"[{'PASS' if r['ok'] else 'FAIL'}] {r['name']}" + (f"  {r['detail']}" if r["detail"] else ""))

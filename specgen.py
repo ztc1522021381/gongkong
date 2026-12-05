@@ -529,25 +529,6 @@ def _mutants(source: str, tags: list[str], limit: int = 10, extra_tags: list[str
     return out[:limit]
 
 
-def scenario_ok(trace: list[dict], rule: str) -> bool:
-    """联锁的触发条件在轨迹里有没有真的成立过（成立不了 = 用例没把场景造出来，不能算程序的账）。"""
-    p = parse_rule(rule or "")
-    if not p:
-        return True
-    cvar, op, cval, hold_s, _ = p
-    run = 0
-    for t in trace:
-        v = t["state"].get(cvar)
-        if v is None:
-            return False
-        v = float(v) if isinstance(v, (int, float)) else v
-        hit = {"=": v == cval, "<>": v != cval, ">": v > cval, "<": v < cval, ">=": v >= cval, "<=": v <= cval}[op]
-        run = run + 1 if hit else 0
-        if hit and (not hold_s or run >= hold_s * 100):
-            return True
-    return False
-
-
 def run_tests(source: str, tests: list[dict], spec: dict | None = None) -> list[dict]:
     """每条用例：
       1) 原程序跑一遍判 expect；

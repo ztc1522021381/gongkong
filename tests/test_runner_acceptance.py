@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import registry
+import verdict as V
 from webapp import runner
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -82,8 +83,16 @@ def test_runner_writes_acceptance_and_three_state(stub_agent, monkeypatch):
     assert fin["run_id"] and fin["acceptance_path"]
     pkg = json.loads(Path(fin["acceptance_path"]).read_text(encoding="utf-8"))
     assert pkg["verdict"] == "undetermined"
-    assert pkg["acceptance_version"] == 1
+    assert pkg["acceptance_version"] == V.ACCEPTANCE_VERSION
     assert pkg["rules_summary"]["rules_total"] == 4
+    # 规格声明的规则条数必须记进验收包，判定器交回的条数要与它相等
+    assert pkg["rules_declared"] == 4
+    assert pkg["rules_summary"]["rules_total"] == pkg["rules_declared"]
+    # 整包哈希：写入后不可修改
+    assert pkg["content_sha256"] and len(pkg["content_sha256"]) == 64
+    body = {k: v for k, v in pkg.items() if k != "content_sha256"}
+    assert pkg["content_sha256"] == V.sha256_text(
+        json.dumps(body, ensure_ascii=False, sort_keys=True, default=str))
     assert pkg["artifacts"]["compiler_sha256"] and pkg["artifacts"]["compiler_lfs_pointer"] is False
     assert pkg["artifacts"]["time_base"] == "scan_cycle"
     # 场景用例真的在收尾跑了（不是旁路按钮）

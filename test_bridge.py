@@ -56,13 +56,19 @@ def main() -> int:
     r = call("docs", {"topic": "timer"})
     check("docs timer", (r.get("result") or {}).get("topic") == "timer" and len(r["result"]["text"]) > 0)
 
+    # 插件通道现在与主链路统一口径：没绑定 spec、没有场景用例与变异自检 → 未判定，
+    # 不再伪造 passed=True。轨迹与断言本身仍然要正确。
     r = call("simulate", {
         "source": (HERE / "samples" / "ok.st").read_text(encoding="utf-8-sig"),
         "cycles": 6,
         "inputs": {"2": {"Start": 1}, "5": {"Stop": 1}},
         "expect": {"1": {"Motor": 0}, "3": {"Motor": 1}, "6": {"Motor": 0}},
     })
-    check("simulate: 布尔联锁 + 断言", bool(r["result"]["passed"]), str(r["result"].get("summary"))[:80])
+    res = r["result"]
+    check("simulate: 布尔联锁断言无违约", not res["violations"], str(res.get("summary"))[:70])
+    check("simulate: 无 spec 时必须是未判定（不得伪造 passed）",
+          res["verdict"] == "undetermined" and res["passed"] is False,
+          f"verdict={res.get('verdict')} passed={res.get('passed')}")
 
     r = call("simulate", {
         "source": (HERE / "samples" / "timer.st").read_text(encoding="utf-8-sig"),
@@ -71,7 +77,7 @@ def main() -> int:
         "expect": {"1": {"Alarm": 0}, "7": {"Alarm": 1}},
     })
     et = [t["state"]["T1"]["ET"] for t in r["result"]["trace"] if isinstance(t["state"].get("T1"), dict)]
-    check("simulate: 定时器时序", bool(r["result"]["passed"]) and bool(et), f"ET={et[:4]}")
+    check("simulate: 定时器时序", (not r["result"]["violations"]) and bool(et), f"ET={et[:4]}")
 
     r = call("simulate", {
         "source": (HERE / "samples" / "timer.st").read_text(encoding="utf-8-sig"),
@@ -79,8 +85,9 @@ def main() -> int:
         "inputs": {"2": {"Start": 1}},
         "expect": {"3": {"Alarm": 1}},
     })
-    check("simulate: 故意错的断言应报违约", (not r["result"]["passed"]) and bool(r["result"]["violations"]),
-          str(r["result"]["violations"])[:80])
+    check("simulate: 故意错的断言应报违约且判未通过",
+          (not r["result"]["passed"]) and r["result"]["verdict"] == "fail" and bool(r["result"]["violations"]),
+          f"verdict={r['result'].get('verdict')} {str(r['result']['violations'])[:60]}")
 
     print("=" * 68)
     if failures:

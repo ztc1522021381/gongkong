@@ -1,12 +1,14 @@
-"""评测集：跑 N 道 ST 题，记录通过率 / 轮次 / 工具次数 / 耗时。
+"""评测集：跑 N 道 ST 题，记录三态结论 / 轮次 / 工具次数 / 耗时。
 
-判定（自动化、可复现）：
-  PASS = 本次运行中至少一次 simulate_st 返回 ok，且在最后一次 simulate 之后
-         agent 没有再产生新的失败 simulate（即它收敛了），且没有报错。
-  额外记录 turns、tool_calls、耗时、最后一次仿真的独立判定状态。
-  token 由上游决定：本地 proxy 走 dsh 时上游不回 usage，所以 tokens 记为 0（不编数字）。
+判定（自动化、可复现）—— 全仓只有一处「通过」的定义：
+    verdict = simulate_st 返回的三态（pass / fail / undetermined），由 verdict.py 给出。
+    PASS   = 最后一次 simulate_st 的 verdict == pass 且没有报错。
+    UNDETERMINED = 最后一次 verdict == undetermined（规则没被完整执行），不算通过。
+    FAIL   = 其余情况。
+以前这里自己算「最后一次 ok 且没报错」，绕过了规则四态、场景用例与变异自检，
+所以评测口径比控制台宽 —— 平台化方案 1.3 要求全仓只剩一处通过定义。
 
-独立判定：默认这些题没有点表，simulate_st 会明确回「独立判定未执行」；
+独立判定：默认这些题没有点表，simulate_st 会明确回「独立判定未执行」，verdict=undetermined；
 要让它生效，用 --project <id> 绑定一个真实项目的点表。
 
 用法：
@@ -29,6 +31,7 @@ import agent as agent_mod  # noqa: E402
 import llm  # noqa: E402
 import registry  # noqa: E402
 import run_plc  # noqa: E402
+import verdict as V  # noqa: E402
 from tools import ToolBox, build_toolbox  # noqa: E402
 
 AUDIT = HERE / "out" / "audit.jsonl"
@@ -76,10 +79,13 @@ class Collector:
             self.tool_calls += 1
         elif ev.kind == "tool_result":
             if ev.data.get("name") == "simulate_st":
+                data = ev.data.get("data") or {}
                 self.sim_results.append({
                     "ok": bool(ev.data.get("ok")),
+                    "verdict": data.get("verdict"),
                     "content": ev.data.get("content", ""),
-                    "independent": (ev.data.get("data") or {}).get("independent") or {},
+                    "independent": data.get("independent") or {},
+                    "rules_summary": data.get("rules_summary"),
                 })
         elif ev.kind == "error":
             self.errors.append(ev.data.get("message", ""))
@@ -103,18 +109,30 @@ async def run_one(task: dict, cfg: llm.LlmConfig, project: str | None = None) ->
         pass
 
     sims = col.sim_results
-    last_ok = bool(sims) and sims[-1]["ok"]
-    passed = last_ok and not error
-    independent = sims[-1]["independent"] if sims else {}
+    last = sims[-1] if sims else {}
+    # 三态结论只读 simulate_st 返回的 verdict —— 不在这里自己算「通过」
+    raw = last.get("verdict")
+    if error or not sims:
+        verdict = V.UNDETERMINED if not sims else V.FAIL
+    elif raw in V.VERDICTS:
+        verdict = raw
+    else:
+        # 老工具返回没有 verdict 字段：按未判定算，不给通过
+        verdict = V.UNDETERMINED
+    passed = verdict == V.PASS
+    independent = last.get("independent") or {}
     return {
         "id": task["id"],
         "pass": passed,
+        "verdict": verdict,
+        "verdict_cn": V.VERDICT_CN.get(verdict, verdict),
         "turns": ag.turns_used,
         "tool_calls": col.tool_calls,
         "sim_runs": len(sims),
         "sim_ok": sum(1 for s in sims if s["ok"]),
         "independent": independent,
         "independent_ran": bool(independent.get("ran")),
+        "rules_summary": last.get("rules_summary"),
         "seconds": round(dt, 1),
         "tokens": ag.usage_total.get("total_tokens", 0),
         "error": error,
@@ -138,7 +156,7 @@ async def main() -> int:
         row = await run_one(task, cfg, project)
         rows.append(row)
         print(
-            f"  {'PASS' if row['pass'] else 'FAIL'}  turns={row['turns']} tools={row['tool_calls']} "
+            f"  {row['verdict_cn']}  turns={row['turns']} tools={row['tool_calls']} "
             f"sim={row['sim_ok']}/{row['sim_runs']} {row['seconds']}s "
             f"独立判定={'已执行' if row['independent_ran'] else '未执行'}",
             flush=True,
@@ -148,14 +166,20 @@ async def main() -> int:
 
     n = len(rows)
     ok = sum(1 for r in rows if r["pass"])
+    und = sum(1 for r in rows if r["verdict"] == V.UNDETERMINED)
+    fail = sum(1 for r in rows if r["verdict"] == V.FAIL)
     avg_turns = round(sum(r["turns"] for r in rows) / n, 1) if n else 0
     avg_sec = round(sum(r["seconds"] for r in rows) / n, 1) if n else 0
     ind = sum(1 for r in rows if r["independent_ran"])
-    print(f"\n=== 汇总：通过 {ok}/{n}  ({(ok / n * 100) if n else 0:.0f}%)  平均轮次 {avg_turns}  平均 {avg_sec}s ===")
-    print(f"独立判定已执行 {ind}/{n} 次" + ("" if ind == n else "（没有点表的题不算独立验证通过）"))
+    print(f"\n=== 汇总：通过 {ok}/{n}  未判定 {und}  未通过 {fail}  平均轮次 {avg_turns}  平均 {avg_sec}s ===")
+    print("（未判定不得计入通过；没有点表的题只能得到未判定）")
+    print(f"独立判定已执行 {ind}/{n} 次")
     out = HERE / "out" / "eval.json"
     out.parent.mkdir(exist_ok=True)
-    out.write_text(json.dumps({"rows": rows, "pass_rate": f"{ok}/{n}", "independent_ran": f"{ind}/{n}"}, ensure_ascii=False, indent=1), encoding="utf-8")
+    out.write_text(json.dumps({
+        "rows": rows, "pass_rate": f"{ok}/{n}", "undetermined": und, "failed": fail,
+        "independent_ran": f"{ind}/{n}",
+    }, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"明细: {out}")
     return 0 if ok == n else 1
 

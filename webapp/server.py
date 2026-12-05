@@ -67,7 +67,7 @@ class Handler(BaseHTTPRequestHandler):
             self._fail(500, f"{type(exc).__name__}: {str(exc)[:300]}")
 
     # ------------------------------------------------------------------ GET --
-    def do_GET(self) -> noqa:  # noqa: N802
+    def do_GET(self) -> None:  # noqa: N802
         path, _, qs = self.path.partition("?")
         # Host 白名单对所有路由生效（防 DNS rebinding），不只对写接口
         try:

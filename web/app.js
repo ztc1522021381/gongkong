@@ -602,7 +602,7 @@ async function codeAction(act, btn) {
   try {
     let body = {task: S.task};
     if (act === "accept") {
-      // 闸门：最近一次验收包 verdict ≠ pass 时默认拒绝；force 需要人在界面上二次确认
+      // 闸门：只读服务端留档的验收包（请求体里传的不算，可伪造）
       const pkg = S.acceptance || (await getJSON("/api/acceptance?task=" + encodeURIComponent(S.task))).package;
       const v = pkg ? pkg.verdict : null;
       if (v !== "pass") {
@@ -611,9 +611,6 @@ async function codeAction(act, btn) {
           + "接受只会把 agent.st 写入 main.st，不会把未判定改成通过。\n"
           + "建议先看 Agent 页的验收包。\n\n仍要强制接受并写入审计吗？")) { return; }
         body.force = true;
-        body.acceptance = pkg;
-      } else {
-        body.acceptance = pkg;
       }
     }
     const r = await postJSON("/api/code/" + act, body);

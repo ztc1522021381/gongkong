@@ -24,6 +24,7 @@ jobs:
 
       - name: Report compiler status
         id: compiler
+        shell: bash
         run: |
           python - <<'PY'
           import json, compiler_probe
@@ -33,9 +34,12 @@ jobs:
           PY
 
       - name: Run tests (compiler-dependent tests skip unless plc.exe is a real file)
+        # set -o pipefail：pytest 经管道接 tee 时，管道退出码取 tee 的（恒为 0），
+        # 失败会被吞掉、job 显示为绿。必须让 pytest 自己的退出码生效。
+        shell: bash
         run: |
-          python -m pytest tests -q -rs \
-            | tee pytest.log
+          set -o pipefail
+          python -m pytest tests -q -rs | tee pytest.log
           reason=$(cat /tmp/compiler.txt)
           {
             echo "### pure-python"

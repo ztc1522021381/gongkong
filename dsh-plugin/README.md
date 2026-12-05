@@ -8,13 +8,30 @@ it for N scan cycles, read the variable trace, and fix what the trace shows.
 | Tool | Purpose |
 |---|---|
 | `plc_check` | Compile-check Structured Text; returns diagnostic code, line, and column |
-| `plc_simulate` | Run N scan cycles on the IEC runtime; returns a compressed trace and any assertion violations |
+| `plc_simulate` | Run N scan cycles on the IEC runtime; returns a compressed trace, assertion violations, rule four-states and a three-state verdict |
 | `plc_explain` | Explain one diagnostic code |
 | `plc_docs` | Syntax reference, plus working TON / CTU templates |
 | `plc_save` | Write source into the session workspace; refuses paths that escape it |
 
 The loop the agent is expected to follow is write → check → simulate → read the
-trace → fix. A program is finished when `plc_simulate` reports no violations.
+trace → fix.
+
+**`plc_simulate` returns a three-state verdict, not a boolean:**
+
+| verdict | meaning |
+|---|---|
+| `pass` | no violations, and every interlock / safety rule was executed and passed |
+| `fail` | a violation was caught (assertion or rule expectation) |
+| `undetermined` | no violation, but some rule was unparseable or never triggered |
+
+`undetermined` is **not** a pass. The plugin channel does not run scenario cases or
+mutation self-checks, so it reports `undetermined` unless `PLC_LAB_PROJECT` binds a
+project spec **and** the rules are fully stimulated. A program is finished only when
+`verdict == "pass"`; the legacy `passed` field is true only in that case.
+
+Without a bound spec there are no rule states at all, so the verdict is always
+`undetermined` — previously this path reported `"passed": not violations`, which
+made the same program "pass" in the plugin and "undetermined" in the console.
 
 ## How the runtime works
 

@@ -431,14 +431,28 @@ def code_save(body: dict) -> dict:
 
 
 def code_action(act: str, body: dict) -> dict:
+    """接受 / 回滚 / 恢复。
+
+    闸门（平台化方案 4.11）：
+      1. 验收包只能由 worker 写入 —— 不接受调用方从请求体传进来的 acceptance
+      2. 接受时比对验收包里的 code_sha256 与要接受的代码哈希，不一致就拒绝
+      3. 强制接受要二次确认并写审计
+    """
     import verdict as V
 
     pid = _pid(body.get("id") or body.get("task"))
     if act == "accept":
-        # 闸门：最近一次验收包 verdict ≠ pass 时默认拒绝；force 需要界面二次确认并写审计
-        pkg = body.get("acceptance")
-        if pkg is None:
-            pkg = V.latest_acceptance(ROOT, pid)
+        # 只读服务端留档的验收包；请求体里的 acceptance 一律忽略（可伪造）
+        pkg = V.latest_acceptance(ROOT, pid)
+        cand = registry.agent_source(pid)
+        if cand is not None and pkg:
+            want = (pkg.get("artifacts") or {}).get("code_sha256")
+            got = V.sha256_text(cand)
+            if want and want != got:
+                raise PermissionError(
+                    "候选版与验收包不是同一份代码：验收包 code_sha256="
+                    f"{want[:16]}…，当前 agent.st={got[:16]}…。重新跑一次再接受。"
+                )
         r = registry.accept_agent_code(pid, force=bool(body.get("force")), gate=pkg)
     else:
         fn = {"rollback": registry.rollback_agent_code, "restore": registry.restore_backup}[act]

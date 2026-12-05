@@ -283,6 +283,8 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
                 scenes["reason"] = f"用例执行异常：{type(e).__name__}: {e}"
 
         validate_ok = sim_state.get("validate_ok")
+        # 规格声明的规则条数：判定器交回的记录数必须与之相等，否则未判定
+        expected = len((spec or {}).get("interlocks") or []) + len((spec or {}).get("safety") or [])
         dec = V.decide_verdict(
             rules=rule_recs,
             scenes=scenes,
@@ -293,6 +295,7 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             agent_ok=bool(text),
             degraded=degraded,
             spec_error=spec_error,
+            expected_rule_count=expected,
         )
         verdict = dec["verdict"]
         reasons = dec["reasons"]
@@ -314,6 +317,7 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             validate={"ok": validate_ok},
             agent={"turns": getattr(ag, "turns_used", 0), "tool_calls": getattr(ag, "tool_calls_total", 0),
                    "degraded": degraded, "finished": bool(text)},
+            expected_rule_count=expected,
         )
         try:
             pkg_path = V.write_acceptance(ROOT, pkg)
