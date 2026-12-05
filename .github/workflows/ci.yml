@@ -82,3 +82,51 @@ jobs:
 
       - name: Bridge smoke
         run: python test_bridge.py
+
+  # Linux 引擎：内网服务器是 Linux（TC 拍板）。用官方 plc-linux-x86_64 真跑判定链，
+  # 结论必须与 Windows 一致 —— 换编译器不能改变结论，这条护栏在这里实测。
+  # 不允许 allow_failure：Linux 是生产平台，红了就是真红。
+  linux-engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # llvmlite 必须 >= 0.44（LLVM 15+ 默认 opaque pointers）；
+          # 0.42 与 RuSTy 1.0.8 的 IR 不兼容，仿真会失败
+          pip install "llvmlite>=0.44" pytest
+
+      - name: Download RuSTy linux build (v1.0.8, same version as Windows)
+        run: |
+          mkdir -p bin
+          curl -fL -o bin/plc \
+            https://github.com/PLC-lang/rusty/releases/download/v1.0.8/plc-linux-x86_64
+          chmod +x bin/plc
+          ./bin/plc --version
+          sha256sum bin/plc
+
+      - name: Verify compiler is a real file
+        run: python -c "import sys, compiler_probe; st=compiler_probe.compiler_status(compiler_probe.find_compiler()); print(st); sys.exit(0 if st['ok'] else 1)"
+
+      - name: Run full test suite with real Linux compiler
+        run: python -m pytest tests -q -rs
+
+      - name: Offline selftest (real Linux compiler)
+        run: python selftest.py
+
+      - name: 22 scenario cases must all pass
+        run: python tools/check_cases.py
+
+      - name: No-stimulus runs must be undetermined (never pass)
+        run: python tools/check_undetermined.py
+
+      - name: Byte-compile every module
+        run: python -m compileall -q .
