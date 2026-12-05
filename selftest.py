@@ -21,13 +21,23 @@ BAD = "PROGRAM Main\nVAR\n Start : BOOL;\nEND_VAR\n Start :=\nEND_PROGRAM"
 
 def run_checks() -> list[dict]:
     """跑全部检查项，返回结果列表。"""
+    import compiler_probe
+
     out: list[dict] = []
 
     def step(name: str, ok, detail: str = "") -> None:
         out.append({"name": name, "ok": bool(ok), "detail": detail})
 
     plc = HERE / "bin" / "plc.exe"
-    step("编译器 plc.exe", plc.exists(), plc.name if plc.exists() else f"缺失：{plc}")
+    cst = compiler_probe.compiler_status(plc)
+    step("编译器 plc.exe", cst["ok"],
+         f"sha256={cst.get('sha256')}" if cst["ok"] else f"不可用：{cst['reason']}"
+         + (f"（LFS 指针 oid={cst.get('pointer_oid')}，声明大小 {cst.get('pointer_declared_size')}）"
+            if cst.get("pointer") else ""))
+    if not cst["ok"]:
+        # 编译器不可用时后面的项跑不了：明确说「跳过」，不要假装通过
+        step("llvmlite", False, "编译器不可用，未检查")
+        return out
     try:
         import llvmlite
 
@@ -82,8 +92,49 @@ def run_checks() -> list[dict]:
     ps = pbox.call("simulate_st", {"source": registry.load_source(pid), "cycles": 5})
     pind = (ps.data or {}).get("independent") or {}
     step("独立判定接线", bool(pind.get("ran")), f"{pid}: {str(pind)[:160]}")
+
+    # 规则四态：不给联锁激励时必须判未判定，工具文案不得出现「仿真通过」
+    step("无激励时必须未判定",
+         (ps.data or {}).get("verdict") == "undetermined" and "仿真通过" not in (ps.content or ""),
+         f"verdict={(ps.data or {}).get('verdict')} · {(ps.content or '').splitlines()[0][:70]}")
+
+    # 验收闸门：没有 pass 验收包时，接受候选版必须被拒
+    import registry as _reg
+    import verdict as _v
+
+    d = _reg.project_dir(pid)
+    cand = d / "agent.st"
+    existed = cand.exists()
+    if not existed:
+        cand.write_text(registry.load_source(pid), encoding="utf-8")
+    try:
+        _reg.accept_agent_code(pid, gate={"verdict": "undetermined", "run_id": "selftest"})
+        step("未判定时拒绝接受候选版", False, "闸门没拦住")
+    except PermissionError:
+        step("未判定时拒绝接受候选版", cand.exists(), "PermissionError，符合预期")
+    finally:
+        if not existed:
+            cand.unlink(missing_ok=True)
     return out
 
 
 def failed(results: list[dict]) -> list[dict]:
     return [r for r in results if not r["ok"]]
+
+
+def main() -> int:
+    """命令行入口：打印每一项，任何一项失败就返回非零。"""
+    results = run_checks()
+    for r in results:
+        print(f"[{'PASS' if r['ok'] else 'FAIL'}] {r['name']}" + (f"  {r['detail']}" if r["detail"] else ""))
+    bad = failed(results)
+    print("=" * 68)
+    if bad:
+        print(f"SELFTEST FAILED: {len(bad)}/{len(results)} 项不通过 -> " + "、".join(r["name"] for r in bad))
+        return 1
+    print(f"SELFTEST OK: {len(results)}/{len(results)} 项通过")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

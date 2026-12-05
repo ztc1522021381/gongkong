@@ -10,20 +10,33 @@
 3. 必须带启动时随机生成的令牌 X-CSRF-Token。令牌由本服务注入到 index.html，
    别的网页读不到（没有 CORS 头，跨站 JS 拿不到响应体）。
 
-GET /api/run 会触发 agent 运行（写历史、写候选版 agent.st），同样校验来源，
-但不要求令牌 —— EventSource 不能自定义请求头。
-
-非浏览器客户端（curl / 脚本）要调写接口：启动时会打印令牌，带上
-`-H "X-CSRF-Token: <令牌>" -H "Content-Type: application/json"` 即可。
+另外两件（改进方案 10.3）：
+4. Host 白名单：只接受 127.0.0.1 / localhost / ::1。DNS rebinding 可以把
+   攻击者域名解析到 127.0.0.1，此时 Host 头是攻击者域名 —— 光比 Origin 与 Host
+   互等是拦不住的，必须先校验 Host 本身。
+5. GET /api/run 会触发 agent 运行（写历史、写候选版 agent.st）。EventSource
+   不能自定义请求头，所以改为「一次性 ticket」：页面先 POST 申请 ticket（走
+   check_write 三道），再用 ticket 开 EventSource，ticket 短 TTL、单次使用。
+   没有 Origin 的同机 GET 不再放行。
 """
 from __future__ import annotations
 
 import secrets
+import threading
+import time
 from urllib.parse import urlparse
 
 TOKEN_HEADER = "X-CSRF-Token"
 TOKEN = secrets.token_urlsafe(32)
 META_PLACEHOLDER = "__CSRF_TOKEN__"
+
+# Host 头只允许这三个主机名（可带端口）
+ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+# /api/run 一次性 ticket：短 TTL、单次使用
+TICKET_TTL = 30.0
+_tickets: dict[str, float] = {}
+_ticket_lock = threading.Lock()
 
 
 class Forbidden(RuntimeError):
@@ -37,11 +50,28 @@ def _host_of(url: str) -> str:
         return ""
 
 
+def _bare_host(host_header: str) -> str:
+    """去掉端口，保留 IPv6 的方括号。"""
+    h = (host_header or "").strip().lower()
+    if h.startswith("["):
+        end = h.find("]")
+        return h[: end + 1] if end > 0 else h
+    return h.split(":")[0]
+
+
+def check_host(host_header: str) -> None:
+    """Host 必须是 127.0.0.1 / localhost / ::1（防 DNS rebinding）。"""
+    h = _bare_host(host_header)
+    if h not in ALLOWED_HOSTS:
+        raise Forbidden(f"Host 不在白名单（只允许 {sorted(ALLOWED_HOSTS)}）：{host_header[:80]!r}")
+
+
 def check_same_origin(headers, host_header: str) -> None:
     """Origin / Referer 必须指向本服务；Sec-Fetch-Site 不能是 cross-site。"""
+    check_host(host_header)
     if (headers.get("Sec-Fetch-Site") or "").lower() == "cross-site":
         raise Forbidden("拒绝跨站请求（Sec-Fetch-Site: cross-site）")
-    host = (host_header or "").split(":")[0].strip("[]").lower()
+    host = _bare_host(host_header)
     for name in ("Origin", "Referer"):
         value = headers.get(name)
         if not value:
@@ -53,7 +83,7 @@ def check_same_origin(headers, host_header: str) -> None:
 
 
 def check_write(headers, host_header: str) -> None:
-    """POST 的三道校验。"""
+    """POST 的三道校验 + Host 白名单。"""
     check_same_origin(headers, host_header)
     ctype = (headers.get("Content-Type") or "").split(";")[0].strip().lower()
     if ctype != "application/json":
@@ -62,6 +92,43 @@ def check_write(headers, host_header: str) -> None:
         raise Forbidden("缺少或错误的访问令牌（刷新页面即可拿到新令牌）")
 
 
-def check_read(headers, host_header: str) -> None:
-    """有副作用的 GET（/api/run）：只校验来源。"""
+def check_read(headers, host_header: str, ticket: str = "") -> None:
+    """有副作用的 GET（/api/run）：来源校验 + 必须带一次性 ticket。
+
+    旧的实现允许「无 Origin 的同机 GET 直接开跑」，同机其它进程因此可以触发 agent。
+    现在必须有 ticket，而 ticket 只能通过走完 check_write 的 POST 拿到。
+    ticket 从 query 传进来（EventSource 不能自定义请求头）。
+    """
     check_same_origin(headers, host_header)
+    if not ticket or not consume_ticket(ticket):
+        raise Forbidden("缺少或已失效的一次性运行 ticket（页面会先 POST /api/run/ticket 申请）")
+
+
+# ------------------------------------------------------------------ ticket ---
+def issue_ticket() -> str:
+    """签发一次性 ticket。只能由通过 check_write 的 POST 调用。"""
+    _gc_tickets()
+    t = secrets.token_urlsafe(24)
+    with _ticket_lock:
+        _tickets[t] = time.time() + TICKET_TTL
+    return t
+
+
+def consume_ticket(ticket: str) -> bool:
+    """单次使用：取出即失效。"""
+    _gc_tickets()
+    with _ticket_lock:
+        exp = _tickets.pop(ticket, None)
+    return exp is not None and exp > time.time()
+
+
+def _gc_tickets() -> None:
+    now = time.time()
+    with _ticket_lock:
+        for k in [k for k, v in _tickets.items() if v <= now]:
+            _tickets.pop(k, None)
+
+
+def ticket_count() -> int:
+    with _ticket_lock:
+        return len(_tickets)

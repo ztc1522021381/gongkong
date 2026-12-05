@@ -16,6 +16,11 @@ config/llm.json
 *.rename_bak
 _boot_*.txt
 
+# 运行产物：每次跑用例/跑 agent 都会变，不入库
+projects/*/tests.last.json
+accept.jsonl
+out/runs/
+
 # 依赖目录（dsh-plugin/node_modules 以前被提交进了仓库）
 node_modules/
 

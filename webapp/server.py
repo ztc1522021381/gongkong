@@ -17,7 +17,7 @@ from urllib.parse import unquote
 from . import api
 from .common import is_project
 from .runner import run_selftest_blocking, run_task_blocking
-from .security import META_PLACEHOLDER, TOKEN, Forbidden, check_read, check_write
+from .security import META_PLACEHOLDER, TOKEN, Forbidden, check_host, check_read, check_write
 from .state import LAST_CODE
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -67,8 +67,14 @@ class Handler(BaseHTTPRequestHandler):
             self._fail(500, f"{type(exc).__name__}: {str(exc)[:300]}")
 
     # ------------------------------------------------------------------ GET --
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> noqa:  # noqa: N802
         path, _, qs = self.path.partition("?")
+        # Host 白名单对所有路由生效（防 DNS rebinding），不只对写接口
+        try:
+            check_host(self.headers.get("Host") or "")
+        except Forbidden as e:
+            self._fail(403, str(e))
+            return
         if path in ("/", "/index.html"):
             # 令牌注入页面：同源的 app.js 才拿得到，别的网页读不到（没有 CORS 头）
             html = (WEB_DIR / "index.html").read_text(encoding="utf-8").replace(META_PLACEHOLDER, TOKEN)
@@ -78,8 +84,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, (WEB_DIR / "app.js").read_bytes(), "application/javascript; charset=utf-8")
             return
         if path == "/api/run":
+            # ticket 走 query（EventSource 不能自定义请求头）
             try:
-                check_read(self.headers, self.headers.get("Host") or "")
+                check_read(self.headers, self.headers.get("Host") or "", ticket=_qs(qs).get("ticket", ""))
             except Forbidden as e:
                 self._fail(403, str(e))
                 return
@@ -100,6 +107,13 @@ class Handler(BaseHTTPRequestHandler):
     # ----------------------------------------------------------------- POST --
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.split("?")[0]
+        # Host 白名单先过：DNS rebinding 能把攻击者域名解析到 127.0.0.1，
+        # 此时 Origin 与 Host 互等，光比相等拦不住。
+        try:
+            check_host(self.headers.get("Host") or "")
+        except Forbidden as e:
+            self._fail(403, str(e))
+            return
         # 先把请求体读完再决定拒不拒绝：HTTP/1.1 会复用连接，
         # 如果拒绝时不消费 body，残留字节会被当成下一条请求的开头，
         # 浏览器里就表现为"点完这个按钮、后面那个按钮莫名失灵"。

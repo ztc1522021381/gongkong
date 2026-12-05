@@ -87,6 +87,8 @@ class ToolBox:
         self.audit: list[dict] = []
         self.current_source: str = ""
         self.current_name: str = "program.st"
+        # 最近一次 simulate_st 的三态结论（pass / fail / undetermined / None）
+        self.last_sim_verdict: str | None = None
         self._snapshots: list[tuple[str, str]] = []
         self._audit_dumped = 0
 
@@ -296,6 +298,7 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
         """
         source = _clean(source)
         box.current_source = source
+        box.last_sim_verdict = None
         try:
             cycles = int(cycles)
         except (TypeError, ValueError):
@@ -342,41 +345,72 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
             except SpecError as e:
                 return ToolResult(False, f"点表不可用，独立判定无法执行：{e}",
                                   {"violations": [], "independent": {"ran": False, "error": str(e)}})
-            independent: dict = {"ran": False, "source": spec_src, "interlocks": 0, "safety": 0}
+            import points as _points
+            import verdict as _verdict
+
+            independent: dict = {"ran": False, "source": spec_src}
+            rule_recs: list[dict] = []
             if spec is None:
                 independent["note"] = "工具根目录没有绑定具体项目（没有 spec.json），独立联锁/安全判定未执行"
+                independent.update(_verdict.rule_counts([]))
             else:
-                import points as _points
-
                 try:
+                    rule_recs = _points.rule_records(trace, spec)
                     il_events = _points.interlock_events(trace, spec)
                     sf_events = _points.safety_events(trace, spec)
                 except Exception as e:  # noqa: BLE001 - 规则写坏了要报出来，不能当通过
                     return ToolResult(False, f"独立判定执行失败：{type(e).__name__}: {e}",
                                       {"violations": [], "independent": {"ran": False, "source": spec_src, "error": str(e)}})
                 for e in il_events:
-                    if e["severity"] == "violation":
+                    if e["severity"] == "violation" and e["fails"]:
                         f = e["fails"][0]
                         violations.append({"cycle": e["cycle"], "kind": "interlock", "name": e["name"], "var": f["tag"], "expected": f["expected"], "actual": f["actual"]})
                 for s in sf_events:
-                    if s.get("error"):   # 规则里的变量不在轨迹里：这条规则永远触发不到，算违约报出来
-                        violations.append({"cycle": s["cycle"], "kind": "safety_rule", "name": s.get("name") or "安全规则",
-                                           "var": "", "expected": "规则可执行", "actual": s["error"]})
-                    else:
-                        violations.append({"cycle": s["cycle"], "kind": "safety", "name": s["name"], "var": "/".join(s["actual"].keys()), "expected": "不允许出现", "actual": "、".join(f"{k}={v}" for k, v in s["actual"].items())})
-                independent.update({"ran": True, "interlocks": len(spec.get("interlocks") or []), "safety": len(spec.get("safety") or [])})
+                    if s.get("severity") == "violation":
+                        if s.get("error"):   # 规则里的变量不在轨迹里：这条规则永远触发不到，算违约报出来
+                            violations.append({"cycle": s["cycle"], "kind": "safety_rule", "name": s.get("name") or "安全规则",
+                                               "var": "", "expected": "规则可执行", "actual": s["error"]})
+                        else:
+                            violations.append({"cycle": s["cycle"], "kind": "safety", "name": s["name"], "var": "/".join((s.get("actual") or {}).keys()), "expected": "不允许出现", "actual": "、".join(f"{k}={v}" for k, v in (s.get("actual") or {}).items())})
+                # ran 只表示「判定器被调用过」，绝不再作为「验证成立」的充分条件
+                independent.update({"ran": True})
+                independent.update(_verdict.rule_counts(rule_recs))
+                independent["rules_line"] = _verdict.rules_line(rule_recs)
+                independent["blocking"] = _verdict.has_blocking_rule_state(rule_recs)
+                independent["rules"] = rule_recs
 
             ok = not violations
             # 压缩 trace：只保留状态变化的周期 + 关键帧
             compact = _compress_trace(trace)
+            counts = _verdict.rule_counts(rule_recs)
+            blocking = _verdict.has_blocking_rule_state(rule_recs)
+            # 结论三态：有 unparseable/uncovered 绝不返回「仿真通过」
+            if not independent["ran"]:
+                sim_verdict = _verdict.UNDETERMINED
+            elif violations:
+                sim_verdict = _verdict.FAIL
+            elif blocking:
+                sim_verdict = _verdict.UNDETERMINED
+            else:
+                sim_verdict = _verdict.PASS
+            independent["verdict"] = sim_verdict
+            independent["verdict_cn"] = _verdict.VERDICT_CN[sim_verdict]
+            box.last_sim_verdict = sim_verdict
             ind_line = (
-                f"独立判定：已执行（{independent['source']}，{independent['interlocks']} 条联锁 / {independent['safety']} 条安全规则）"
+                _verdict.rules_line(rule_recs)
                 if independent["ran"]
                 else "独立判定：未执行（" + str(independent.get("note") or independent.get("error") or "没有点表") + "）"
             )
 
-            if ok:
+            if ok and not blocking:
                 msg = f"仿真通过：{cycles} 个扫描周期，无违约。\n{ind_line}\n关键轨迹：\n{_fmt_trace(compact)}"
+            elif ok and blocking:
+                msg = (
+                    f"未判定：{cycles} 个扫描周期没有抓到违约，但规则没有被完整执行，禁止当成通过。\n"
+                    f"{ind_line}\n"
+                    f"要把规则打到，需要在 inputs 里注入触发信号（含持续时间），或改用场景用例。\n"
+                    f"关键轨迹：\n{_fmt_trace(compact)}"
+                )
             else:
                 msg = (
                     f"仿真失败：{len(violations)} 处违约。\n"
@@ -386,7 +420,10 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
                     )
                     + f"\n{ind_line}\n关键轨迹：\n{_fmt_trace(compact)}"
                 )
-            return ToolResult(ok, msg, {"trace": compact, "violations": violations, "pou": pou, "cycles": cycles, "independent": independent})
+            return ToolResult(ok and not blocking, msg,
+                              {"trace": compact, "violations": violations, "pou": pou, "cycles": cycles,
+                               "independent": independent, "verdict": sim_verdict,
+                               "rules": rule_recs, "rules_summary": counts, "rules_blocking": blocking})
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -397,6 +434,8 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
                 "按 IEC 扫描周期真实运行 ST 程序（编译成机器码后逐周期执行），"
                 "返回变量轨迹与断言结果。用于验证逻辑是否正确。"
                 "如果不给 expect，则只返回轨迹供你观察。"
+                "返回里有规则四态：有 unparseable（规则无法解析）或 uncovered（触发条件从未成立）时，"
+                "结论是「未判定」，绝不等于通过 —— 要拿到通过，必须在 inputs 里注入让每条规则触发条件成立的激励。"
             ),
             parameters={
                 "type": "object",
@@ -424,6 +463,7 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
 
         界面上由人决定「接受」（agent.st → main.st，留 .bak）或「回滚」（删 agent.st）。
         name 参数保留兼容但被忽略：一个项目只有一份候选代码。
+        保存候选版不等于验收通过：未判定也可以存，但必须明说「候选未验收」。
         """
         p = box.project_dir / "agent.st"
         if p.exists() and p.read_text(encoding="utf-8") != source:
@@ -431,10 +471,17 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
         p.write_text(source, encoding="utf-8")
         box.current_name = "agent.st"
         box.current_source = source
+        last = box.last_sim_verdict
+        if last == "pass":
+            tail = "最近一次 simulate_st 结论为「通过」，但最终验收仍以界面上的验收包为准。"
+        elif last == "fail":
+            tail = "最近一次 simulate_st 结论为「未通过」，这是候选未验收，不要向用户宣称已完成。"
+        else:
+            tail = "最近一次 simulate_st 结论为「未判定」，这是候选未验收，不要向用户宣称已完成或已验证。"
         return ToolResult(
             True,
-            f"已保存到 {p.name}（{len(source)} 字符）。这是候选版，界面点「接受修改」才会替换 main.st。",
-            {"path": str(p), "candidate": True},
+            f"已保存到 {p.name}（{len(source)} 字符）。这是候选版，界面点「接受修改」才会替换 main.st。{tail}",
+            {"path": str(p), "candidate": True, "last_sim_verdict": last, "accepted_verified": last == "pass"},
         )
 
     box.register(

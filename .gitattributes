@@ -1,1 +1,22 @@
+# 行尾统一：仓库内存 LF，检出时按平台转换。
+# 不加这条的话，Windows 上 core.autocrlf=true 会让每个文件都显示为已修改，
+# diff 里全是行尾噪音，真正的改动看不出来。
+* text=auto eol=lf
+
+# 二进制：不要做任何行尾转换
+*.exe   binary
+*.dll   binary
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.svg   text eol=lf
+*.zip   binary
+*.pdf   binary
+
+# 122MB 的 RuSTy 编译器走 Git LFS
 bin/plc.exe filter=lfs diff=lfs merge=lfs -text
+
+# 运行产物：每次跑用例/跑 agent 都会变，不入库
+projects/*/tests.last.json -text

@@ -600,9 +600,25 @@ function renderCode() {
 async function codeAction(act, btn) {
   if (btn) busy(btn, true, "处理中");
   try {
-    const r = await postJSON("/api/code/" + act, {task: S.task});
+    let body = {task: S.task};
+    if (act === "accept") {
+      // 闸门：最近一次验收包 verdict ≠ pass 时默认拒绝；force 需要人在界面上二次确认
+      const pkg = S.acceptance || (await getJSON("/api/acceptance?task=" + encodeURIComponent(S.task))).package;
+      const v = pkg ? pkg.verdict : null;
+      if (v !== "pass") {
+        const why = v ? (VCN[v] || v) : "无验收记录";
+        if (!confirm("候选版未验收（最近一次验收结论：" + why + "）。\n\n"
+          + "接受只会把 agent.st 写入 main.st，不会把未判定改成通过。\n"
+          + "建议先看 Agent 页的验收包。\n\n仍要强制接受并写入审计吗？")) { return; }
+        body.force = true;
+        body.acceptance = pkg;
+      } else {
+        body.acceptance = pkg;
+      }
+    }
+    const r = await postJSON("/api/code/" + act, body);
     if (r.error) { speak(r.error, true); return; }
-    speak(act === "accept" ? "已接受：agent.st → main.st（旧版在 main.st.bak）" : act === "rollback" ? "已回滚：删掉候选版，main.st 未动" : "已用 main.st.bak 恢复上一版");
+    speak(act === "accept" ? "已接受：agent.st → main.st（旧版在 main.st.bak）" + (r.forced ? " · 已记录强制接受审计" : "") : act === "rollback" ? "已回滚：删掉候选版，main.st 未动" : "已用 main.st.bak 恢复上一版");
     await loadCode(); if (S.trace.length) await replay(true);
   } finally { if (btn) busy(btn, false); }
 }
@@ -718,6 +734,75 @@ function renderLog() {
 }
 
 /* ---------- Agent 过程 ---------- */
+const VCN = {pass: "通过", fail: "未通过", undetermined: "未判定"};
+const VCLS = {pass: "ok", fail: "bad", undetermined: "warn"};
+const RCN = {
+  executed_pass: ["已执行且通过", "ok"], executed_fail: ["已执行但失败", "bad"],
+  unparseable: ["无法解析", "bad"], uncovered: ["未覆盖（触发条件从未成立）", "warn"],
+};
+function renderAcceptance(pkg) {
+  const tag = $("accTag"), body = $("accBody"), banner = $("accBanner");
+  if (!pkg) {
+    tag.textContent = "无验收记录"; tag.style.color = "var(--dim)";
+    $("accRun").textContent = "";
+    banner.innerHTML = "";
+    body.innerHTML = '<div class="empty">跑一次 Agent 后这里会出现验收包。接受候选版前必须看它。</div>';
+    return;
+  }
+  const v = pkg.verdict;
+  tag.textContent = VCN[v] || v;
+  tag.style.color = v === "pass" ? "var(--ok)" : v === "fail" ? "var(--bad)" : "var(--warn)";
+  $("accRun").textContent = pkg.run_id || "";
+  const a = pkg.artifacts || {};
+  const reasons = (pkg.verdict_reason || []).slice(0, 8);
+  let h = "";
+  if (a.compiler_lfs_pointer) {
+    h += `<div style="padding:6px 10px;margin-bottom:8px;border:1px solid #a3202c;background:#2a1216;color:#ff8a96;font-size:12.5px">
+      <b>编译器缺失，本次不得验收</b>：bin/plc.exe 是 Git LFS 指针（oid=${esc(a.compiler_pointer_oid || "")}，声明大小 ${esc(a.compiler_declared_size || "")}），不是真实文件。</div>`;
+  }
+  h += `<div style="padding:6px 10px;margin-bottom:8px;border:1px solid ${v === "pass" ? "#1f6b45" : "#7a5a12"};background:${v === "pass" ? "#0f211a" : "#231c0d"};color:${v === "pass" ? "#7ee2b0" : "#f5c56a"};font-size:12.5px">
+    <b>结论：${esc(VCN[v] || v)}</b>` + (reasons.length ? `<div style="margin-top:4px;color:var(--dim)">原因：${reasons.map(esc).join("；")}</div>` : "") + `</div>`;
+  const rs = pkg.rules_summary || {};
+  h += `<div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;margin-bottom:8px">
+    <span>规则共 <b class="mono">${rs.rules_total ?? 0}</b></span>
+    <span style="color:var(--ok)">已执行且通过 <b class="mono">${rs.rules_passed ?? 0}</b></span>
+    <span style="color:var(--bad)">已执行但失败 <b class="mono">${rs.rules_failed ?? 0}</b></span>
+    <span style="color:var(--bad)">无法解析 <b class="mono">${rs.rules_unparseable ?? 0}</b></span>
+    <span style="color:var(--warn)">未覆盖 <b class="mono">${rs.rules_uncovered ?? 0}</b></span>
+    ${rs.rules_legacy ? `<span style="color:var(--dim)">旧散文口径 <b class="mono">${rs.rules_legacy}</b></span>` : ""}
+  </div>`;
+  h += `<table class="dt" style="margin-bottom:8px"><thead><tr><th style="text-align:left">规则</th><th style="width:150px">规则态</th><th style="width:110px">触发周期</th><th style="text-align:left">说明</th></tr></thead><tbody>` +
+    (pkg.rules || []).map(r => {
+      const k = RCN[r.state] || [r.state, "warn"];
+      return `<tr><td style="text-align:left;color:#eceef3">${esc(r.name)}<span style="color:#5d6473"> · ${esc(r.kind)}</span></td>
+        <td><span class="res ${k[1]}">${esc(k[0])}</span></td>
+        <td class="mono">${esc((r.trigger_seen_cycles || []).slice(0, 4).join(",")) || "—"}</td>
+        <td style="text-align:left;font-size:11.5px;color:#aab0bd">${esc(r.parse_error || r.note || (r.fails || []).map(f => `${f.tag} 期望 ${f.expected} 实际 ${f.actual}`).join("；") || "—")}</td></tr>`;
+    }).join("") + `</tbody></table>`;
+  const sc = pkg.scenes || {}, mu = pkg.mutants || {};
+  h += `<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;margin-bottom:8px">
+    <span>场景用例：<b style="color:${sc.ran ? "var(--ok)" : "var(--warn)"}">${sc.ran ? "已执行" : "未执行（" + esc(sc.reason || "无") + "）"}</b></span>
+    <span>变异：<b class="mono">${mu.killed ?? 0}/${mu.tried ?? 0}</b> 被抓住</span>
+    <span>校验：<b>${(pkg.validate || {}).ok === true ? "通过" : (pkg.validate || {}).ok === false ? "失败" : "未跑"}</b></span>
+    <span>点表一致：<b>${(pkg.consistency || {}).ok ? "一致" : "不一致"}</b></span>
+  </div>`;
+  h += `<div style="font-size:11.5px;color:var(--dim);line-height:1.7">
+    规格 sha256：<span class="mono">${esc((a.spec_sha256 || "").slice(0, 16))}</span> ·
+    代码（${esc(a.code_role || "")}）sha256：<span class="mono">${esc((a.code_sha256 || "").slice(0, 16))}</span> ·
+    编译器：${a.compiler_sha256 ? `<span class="mono">${esc(a.compiler_sha256.slice(0, 16))}</span>` : `<b style="color:var(--bad)">${esc(a.compiler_reason || "缺失")}</b>`} ·
+    时间基：<span class="mono">${esc(a.time_base || "")} @ ${esc(a.scan_ms ?? "")}ms</span>（${esc(a.wall_clock_note || "")}）
+  </div>`;
+  h += `<div style="margin-top:8px;font-size:12px;color:var(--warn)">接受只会把 agent.st 写入 main.st，<b>不会把未判定改成通过</b>。</div>`;
+  banner.innerHTML = h;
+  body.innerHTML = "";
+}
+async function loadAcceptance() {
+  try {
+    const r = await getJSON("/api/acceptance?task=" + encodeURIComponent(S.task));
+    S.acceptance = r.package || null;
+    renderAcceptance(S.acceptance);
+  } catch (e) { S.acceptance = null; }
+}
 function addStep(cls, ico, name, meta, onLoad) {
   const div = document.createElement("div");
   div.className = "step " + cls;
@@ -769,7 +854,15 @@ async function runAgent(task, prompt) {
   S.agentBusy = true; renderTop();
   $("btnAgent").disabled = true; $("btnSelf").disabled = true;
 
-  const es = new EventSource("/api/run?task=" + encodeURIComponent(task) + (prompt ? "&prompt=" + encodeURIComponent(prompt) : ""));
+  // /api/run 现在要一次性 ticket（EventSource 不能带自定义头，走 query）
+  const tk = await postJSON("/api/run/ticket", {});
+  if (tk.error || !tk.ticket) {
+    $("verdict").textContent = "出错"; $("verdict").style.color = "var(--bad)";
+    doneAgent(false, "申请运行 ticket 失败：" + (tk.error || "未知错误"));
+    return;
+  }
+  const es = new EventSource("/api/run?task=" + encodeURIComponent(task) + "&ticket=" + encodeURIComponent(tk.ticket)
+    + (prompt ? "&prompt=" + encodeURIComponent(prompt) : ""));
   let toolCount = 0;
   es.onmessage = (e) => {
     const m = JSON.parse(e.data);
@@ -783,8 +876,18 @@ async function runAgent(task, prompt) {
         break;
       case "tool_result": {
         const tr = m.data && m.data.trace;
-        addStep("tool " + (m.ok ? "ok" : "bad"), m.ok ? "✓" : "✗", m.name + (m.ok ? " 成功" : " 失败") + (tr ? " · " + (m.data.violations || []).length + " 条违约" : "") + (m.sim_ok === true ? " · ✔ 无违约" : m.sim_ok === false ? " · ✖ 有违约" : ""), (m.ms || 0) + "ms",
+        // simulate_st 现在带三态：有 unparseable/uncovered 时是「未判定」，不能显示成无违约绿灯
+        let tag = "";
+        if (m.name === "simulate_st" && m.verdict) {
+          tag = m.verdict === "pass" ? " · ✔ 通过" : m.verdict === "fail" ? " · ✖ 有违约" : " · ? 未判定（规则没被完整执行）";
+        }
+        addStep("tool " + (m.ok ? "ok" : (m.verdict === "undetermined" ? "warn" : "bad")), m.ok ? "✓" : (m.verdict === "undetermined" ? "?" : "✗"),
+          m.name + (m.ok ? " 成功" : " 失败") + (tr ? " · " + (m.data.violations || []).length + " 条违约" : "") + tag, (m.ms || 0) + "ms",
           tr && tr.length ? () => loadAgentTrace(tr, m.data.violations) : null);
+        if (m.rules_summary && m.name === "simulate_st") {
+          const rs = m.rules_summary;
+          addStep("warn", "≡", "规则四态", `共 ${rs.rules_total} · 通过 ${rs.rules_passed} · 失败 ${rs.rules_failed} · 无法解析 ${rs.rules_unparseable} · 未覆盖 ${rs.rules_uncovered}`);
+        }
         if (m.faults) renderAgentFaults(m.faults);
         break;
       }
@@ -795,16 +898,23 @@ async function runAgent(task, prompt) {
         const tok = m.tokens && m.tokens.total_tokens;
         $("mTurns").textContent = m.turns ?? "–"; $("mTools").textContent = m.tool_calls ?? toolCount; $("mSecs").textContent = m.seconds != null ? m.seconds + "s" : "–";
         $("mTok").textContent = tok != null ? (tok >= 1000 ? (tok / 1000).toFixed(1) + "k" : tok) : "–";
+        // 三态结论：未判定不得显示绿色「通过」
+        const v = m.verdict || (m.degraded ? "undetermined" : (m.ok ? "pass" : "fail"));
         if (m.degraded) {
           $("verdict").textContent = "录播 · 本次未验证"; $("verdict").style.color = "var(--warn)";
         } else {
-          $("verdict").textContent = m.ok ? "通过（仿真无违约）" : (m.sim_ok === false ? "未通过 · 仿真未全绿" : "未通过"); $("verdict").style.color = m.ok ? "var(--ok)" : "var(--bad)";
+          $("verdict").textContent = VCN[v] || v;
+          $("verdict").style.color = v === "pass" ? "var(--ok)" : v === "fail" ? "var(--bad)" : "var(--warn)";
         }
+        if (m.verdict_reason && m.verdict_reason.length) {
+          addStep(v === "pass" ? "ok" : (v === "fail" ? "bad" : "warn"), "≡", "结论原因", m.verdict_reason.slice(0, 6).join("；"));
+        }
+        if (m.acceptance) { S.acceptance = m.acceptance; renderAcceptance(m.acceptance); }
         speak((m.text || "") + (m.candidate ? " · 候选版已存为 agent.st，到「代码与波形」接受或回滚" : ""));
         if (m.faults) renderAgentFaults(m.faults);
         if (m.source) { $("code").innerHTML = hl(m.source); }
-        addStep(m.degraded ? "warn" : (m.ok ? "ok" : "bad"), m.degraded ? "⏱" : (m.ok ? "✔" : "✖"), m.degraded ? "结束（录播 · 本次未验证）" : "结束", (m.seconds != null ? m.seconds + "s" : "") + (tok != null ? " · " + tok + " tokens" : ""));
-        doneAgent(m.ok, "", m.degraded);
+        addStep(m.degraded ? "warn" : (v === "pass" ? "ok" : (v === "fail" ? "bad" : "warn")), m.degraded ? "⏱" : (v === "pass" ? "✔" : (v === "fail" ? "✖" : "?")), m.degraded ? "结束（录播 · 本次未验证）" : "结束 · " + (VCN[v] || v), (m.seconds != null ? m.seconds + "s" : "") + (tok != null ? " · " + tok + " tokens" : ""));
+        doneAgent(v === "pass", "", m.degraded, v);
         break;
       }
       case "fatal":
@@ -817,13 +927,14 @@ async function runAgent(task, prompt) {
     if (S.agentBusy) { $("verdict").textContent = "已中断"; $("verdict").style.color = "var(--bad)"; doneAgent(false, "连接中断（后端没开或模型代理 18080 没响应）"); }
   };
 }
-async function doneAgent(ok, msg, degraded) {
+async function doneAgent(ok, msg, degraded, verdict) {
   S.agentBusy = false; $("btnAgent").disabled = false; $("btnSelf").disabled = false;
-  $("nvAgent").textContent = degraded ? "⏱ 录播" : (ok ? "✔ 通过" : "✖ 未通过");
-  $("nvAgent").style.color = degraded ? "#f5a524" : (ok ? "#3ecf8e" : "#ff5c6c");
+  const v = verdict || (degraded ? "undetermined" : (ok ? "pass" : "fail"));
+  $("nvAgent").textContent = degraded ? "⏱ 录播" : (VCN[v] || v);
+  $("nvAgent").style.color = v === "pass" ? "#3ecf8e" : v === "fail" ? "#ff5c6c" : "#f5a524";
   if ($("agentLat").textContent.trim() === "运行中…") $("agentLat").innerHTML = '<div class="empty">本次没有工具耗时数据</div>';
   if (S.agentTraces === 0 && !ok && !msg && !degraded) speak("Agent 没跑完：确认模型代理（18080）已启动", true);
-  await loadCode(); await loadStatsHistory(); loadFaultRows();
+  await loadCode(); await loadStatsHistory(); await loadAcceptance(); loadFaultRows();
   if (msg) speak(msg, true);
   renderTop();
 }
@@ -834,8 +945,9 @@ function renderRecent(names) {
   const rows = S.hist.filter(r => r.task !== "selftest").slice(0, 12);
   $("recentCount").textContent = rows.length;
   grid.innerHTML = rows.map(r => {
-    const cls = r.degraded ? "warn" : (r.ok ? "ok" : "bad");
-    const label = r.degraded ? "录播" : (r.ok ? "通过" : "未通过");
+    const v = r.degraded ? "undetermined" : (r.verdict || "legacy");
+    const cls = r.degraded ? "warn" : (v === "pass" ? "ok" : v === "fail" ? "bad" : "warn");
+    const label = r.degraded ? "录播" : (v === "pass" ? "通过" : v === "fail" ? "未通过" : v === "undetermined" ? "未判定" : "旧口径");
     const lat = Object.values((r.faults || {}).tool_avg_ms || {}).map(Number).filter(v => v > 0);
     const max = Math.max(...lat, 1);
     const spark = lat.length
@@ -856,8 +968,14 @@ async function loadStatsHistory() {
     const [s, h] = await Promise.all([getJSON("/api/stats"), getJSON("/api/history")]);
     S.hist = h.rows || [];
     const total = s.total || 0, passed = s.passed || 0, deg = s.degraded || 0;
+    const und = s.undetermined || 0, leg = s.legacy || 0;
     $("kPass").textContent = s.pass_rate != null ? s.pass_rate + "%" : "—";
-    $("kPassH").textContent = total ? passed + " / " + total + " 次完整运行" + (deg ? " · 另有 " + deg + " 次录播不计" : "") : (deg ? "只有 " + deg + " 次录播，没有完整运行" : "还没有记录");
+    $("kPassH").textContent = total
+      ? passed + " / " + total + " 次完整运行"
+        + (und ? " · 未判定 " + und + " 次（不得计入通过）" : "")
+        + (leg ? " · 旧口径 " + leg + " 次（不可用于验收）" : "")
+        + (deg ? " · 另有 " + deg + " 次录播不计" : "")
+      : (deg ? "只有 " + deg + " 次录播，没有完整运行" : "还没有记录");
     $("kRuns").textContent = total;
     const tasks = Object.values(s.by_task || {});
     const avg = (k) => tasks.length ? tasks.reduce((a, t) => a + (t[k] || 0), 0) / tasks.length : 0;
@@ -872,7 +990,13 @@ async function loadStatsHistory() {
     $("histBody").innerHTML = S.hist.slice(0, 10).map(r => {
       const f = r.faults || {};
       const tok = r.tokens && r.tokens.total_tokens;
-      const res = r.degraded ? `<span class="res" style="color:#f5a524">⏱ 录播</span>` : r.ok ? `<span class="res ok">✔ 通过</span>` : (r.sim_ok === false ? `<span class="res bad" title="仿真有违约或未跑仿真">✖ 仿真未全绿</span>` : `<span class="res bad">✖ 未通过</span>`);
+      const v = r.degraded ? "undetermined" : (r.verdict || "legacy");
+      let res;
+      if (r.degraded) res = `<span class="res" style="color:#f5a524">⏱ 录播</span>`;
+      else if (v === "pass") res = `<span class="res ok">✔ 通过</span>`;
+      else if (v === "fail") res = `<span class="res bad">✖ 未通过</span>`;
+      else if (v === "undetermined") res = `<span class="res" style="color:#f5a524" title="${esc((r.verdict_reason || []).join("；"))}">? 未判定</span>`;
+      else res = `<span class="res" style="color:#8f96a5" title="没有 acceptance_version 的旧记录：当时用 bool(ran) 驱动通过，不可用于验收">旧口径 · 不可用于验收</span>`;
       return `<tr><td class="mono">${esc((r.at || "").slice(5, 16))}</td><td style="text-align:left">${esc(names[r.task] || r.label || r.task)}</td>
         <td style="text-align:left">${res}</td>
         <td>${r.turns}</td><td>${r.tool_calls}</td><td>${r.seconds}s${tok ? `<div style="font-size:10px;color:var(--dim)">${tok >= 1000 ? (tok / 1000).toFixed(1) + "k" : tok} tok</div>` : ""}</td><td>${f.total_faults ?? 0}</td></tr>`;

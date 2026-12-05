@@ -421,86 +421,338 @@ def point_changes(trace: list[dict], tags: list[str], limit: int = 40) -> list[d
     return out[-limit:]
 
 
+def _num(v):
+    if isinstance(v, bool):
+        return 1.0 if v else 0.0
+    if isinstance(v, (int, float)):
+        return float(v)
+    return None
+
+
+_CMP = {
+    "=": lambda a, b: a == b, "<>": lambda a, b: a != b,
+    ">": lambda a, b: a > b, "<": lambda a, b: a < b,
+    ">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b,
+}
+
+
+def _cmp_cond(state: dict, cond: dict):
+    """返回 True/False；变量不在轨迹里返回 None（调用方必须显式处理，不能当 False）。"""
+    v = _num(state.get(cond.get("tag")))
+    if v is None:
+        return None
+    op = cond.get("op")
+    if op not in _CMP:
+        return None
+    return _CMP[op](v, float(cond.get("value")))
+
+
+def _trigger_hit(state: dict, trig: dict):
+    """触发条件是否成立。任一 tag 不在轨迹里返回 None。"""
+    mode = "all_of" if "all_of" in trig else "any_of"
+    conds = trig.get(mode) or []
+    if not conds:
+        return None
+    res = []
+    for c in conds:
+        r = _cmp_cond(state, c)
+        if r is None:
+            return None
+        res.append(r)
+    return all(res) if mode == "all_of" else any(res)
+
+
+def _expect_fails(state: dict, exp: dict) -> list[dict]:
+    fails = []
+    for c in exp.get("all_of") or []:
+        got = state.get(c.get("tag"))
+        want = c.get("value")
+        gi, wi = _num(got), _num(want)
+        if gi is None or gi != wi:
+            fails.append({"tag": c.get("tag"), "expected": want, "actual": got})
+    return fails
+
+
+def _scope_state(scope: dict | None, prev_state: dict | None, cur_state: dict, sv: str):
+    """作用域是否成立。返回 (in_scope, error)。error 非空 = 无法判定（state 变量不在轨迹里）。"""
+    t = (scope or {}).get("type", "any")
+    if t == "any":
+        return True, None
+    vals = []
+    for s in (prev_state, cur_state):
+        if not s:
+            continue
+        v = s.get(sv)
+        if v is not None:
+            vals.append(v)
+    if not vals:
+        return False, f"scope 需要状态变量 {sv}，但轨迹里没有它"
+    if t == "state_eq":
+        want = scope.get("state")
+        return any(int(v) == int(want) for v in vals), None
+    if t == "state_range":
+        lo, hi = scope.get("lo"), scope.get("hi")
+        return any(int(lo) <= int(v) <= int(hi) for v in vals), None
+    return True, None
+
+
+def _rule_trigger_desc(trig: dict, state: dict) -> dict:
+    mode = "all_of" if "all_of" in trig else "any_of"
+    conds = trig.get(mode) or []
+    first = conds[0] if conds else {}
+    return {"tag": first.get("tag"), "value": state.get(first.get("tag")), "op": first.get("op"),
+            "ref": first.get("value"), "mode": mode, "conds": conds}
+
+
+def _rule_id(spec: dict, kind: str, name: str) -> str:
+    return f"{spec.get('id') or spec.get('task') or 'project'}/{kind}/{name}"
+
+
+def _evaluate_one(rule: dict, kind: str, trace: list[dict], spec: dict, up_to: int | None) -> dict:
+    """单条规则 → 四态记录。禁止静默跳过：解析不了就是 unparseable。"""
+    import verdict as _v
+
+    sv = spec.get("state_var", "state")
+    name = rule.get("name") or rule.get("human") or (rule.get("rule") or "")[:24] or "(未命名规则)"
+    rec = {
+        "id": _rule_id(spec, kind, name),
+        "kind": kind,
+        "name": name,
+        "when": rule.get("when") or "any",
+        "source_rule": rule.get("rule") or rule.get("human") or "",
+        "structured": None,
+        "state": _v.UNPARSEABLE,
+        "parse_error": None,
+        "trigger_seen_cycles": [],
+        "expect_checked": False,
+        "fails": [],
+        "checks": [],
+        "stimulus_test_ids": [],
+        "points": rule.get("points") or [],
+        "action": rule.get("action") or rule.get("action_hint") or "",
+        "severity": rule.get("severity") or ("safety" if kind == "safety" else "interlock"),
+        "legacy_derived": False,
+    }
+
+    structured = None
+    if isinstance(rule.get("trigger"), dict):
+        structured = dict(rule)
+        structured.setdefault("kind", kind)
+        # 只写了旧 when、没写 scope 的结构化规则：把 when 折成 scope，否则作用域会悄悄变成 any
+        if not structured.get("scope") and (rule.get("when") or "any") != "any":
+            when = str(rule.get("when")).strip()
+            m_eq = re.match(r"^state\s*=\s*(\d+)$", when, re.I)
+            m_rg = re.match(r"^state\s+(\d+)\s*[–\-~]\s*(\d+)$", when, re.I)
+            if m_eq:
+                structured["scope"] = {"type": "state_eq", "state": int(m_eq.group(1))}
+            elif m_rg:
+                structured["scope"] = {"type": "state_range", "lo": int(m_rg.group(1)), "hi": int(m_rg.group(2))}
+    elif kind == "safety":
+        parsed = parse_safety(rule.get("rule", ""))
+        if parsed:
+            pairs, when = parsed
+            scope = {"type": "any"}
+            m_eq = re.match(r"^state\s*=\s*(\d+)$", when.strip(), re.I)
+            m_rg = re.match(r"^state\s+(\d+)\s*[–\-~]\s*(\d+)$", when.strip(), re.I)
+            if m_eq:
+                scope = {"type": "state_eq", "state": int(m_eq.group(1))}
+            elif m_rg:
+                scope = {"type": "state_range", "lo": int(m_rg.group(1)), "hi": int(m_rg.group(2))}
+            structured = {
+                "name": name, "kind": "safety", "human": rule.get("rule", ""), "scope": scope,
+                "trigger": {"all_of": [{"tag": v, "op": "=", "value": int(x)} for v, x in pairs], "hold_ms": 0},
+                "action_hint": rule.get("action", ""), "severity": "safety", "legacy_derived": True,
+            }
+    else:
+        structured = _v.legacy_to_structured({**rule, "kind": kind})
+        if structured:
+            rec["legacy_derived"] = True
+
+    if not structured:
+        rec["parse_error"] = "expected trigger with comparator and arrow（规则既无结构化字段，旧文本也无法解析）"
+        return rec
+
+    tags = {p.get("tag") for p in (spec.get("points") or []) if isinstance(p, dict)}
+    errs = _v.validate_structured_rule(structured, tags=tags | {sv}, state_var=sv)
+    if errs:
+        rec["structured"] = structured
+        rec["parse_error"] = "；".join(errs)
+        return rec
+    rec["structured"] = structured
+
+    trig = structured["trigger"]
+    exp = structured.get("expect") or {}
+    timing = exp.get("timing", "next_cycle") if kind == "interlock" else "same_cycle"
+    scan_ms = float(spec.get("scan_ms") or 10)
+    hold_ms = int(trig.get("hold_ms") or 0)
+    within_ms = int(exp.get("within_ms") or 0) if timing == "within_ms" else 0
+
+    ep_start: int | None = None
+    fired = False
+    seen: list[int] = []
+    for i, t in enumerate(trace):
+        if up_to is not None and t["cycle"] > up_to:
+            break
+        st = t["state"]
+        prev = trace[i - 1]["state"] if i > 0 else None
+        in_scope, scope_err = _scope_state(structured.get("scope"), prev, st, sv)
+        if scope_err:
+            rec["parse_error"] = scope_err
+            rec["state"] = _v.UNPARSEABLE
+            return rec
+        hit = _trigger_hit(st, trig) if in_scope else False
+        if hit is None:
+            missing = [c.get("tag") for c in (trig.get("all_of") or trig.get("any_of") or [])
+                       if st.get(c.get("tag")) is None]
+            rec["parse_error"] = f"变量 {', '.join(str(m) for m in missing)} 不在程序轨迹里，这条规则永远触发不到"
+            rec["state"] = _v.UNPARSEABLE
+            return rec
+        if not hit:
+            ep_start, fired = None, False
+            continue
+        if ep_start is None:
+            ep_start = t["cycle"]
+        if not fired and hold_ms and (t["cycle"] - ep_start + 1) * scan_ms < hold_ms:
+            continue
+
+        if kind == "safety":
+            # 安全规则：条件成立本身就是违规（期望是「绝不允许出现」）
+            if len(seen) < 20:
+                seen.append(t["cycle"])
+            actual = {c.get("tag"): st.get(c.get("tag")) for c in (trig.get("all_of") or trig.get("any_of") or [])}
+            rec["checks"].append({"cycle": t["cycle"], "trigger": _rule_trigger_desc(trig, st), "fails": [],
+                                  "actual": actual})
+            rec["expect_checked"] = True
+            rec["fails"].append({"tag": "/".join(actual.keys()), "expected": "不允许出现",
+                                 "actual": "、".join(f"{k}={v}" for k, v in actual.items())})
+            break
+
+        if timing == "same_cycle":
+            # 持续约束：条件成立的每个周期期望都要成立
+            if len(seen) < 20:
+                seen.append(t["cycle"])
+            f = _expect_fails(st, exp)
+            rec["expect_checked"] = True
+            rec["checks"].append({"cycle": t["cycle"], "trigger": _rule_trigger_desc(trig, st), "fails": f})
+            rec["fails"].extend(f)
+            continue
+
+        if fired:
+            continue
+        fired = True
+        if len(seen) < 20:
+            seen.append(t["cycle"])
+        if timing == "within_ms":
+            span = int(within_ms // scan_ms) if scan_ms else 0
+            window = [trace[j]["state"] for j in range(i, min(len(trace), i + span + 1))]
+            ok_cycle = next((k for k, s in enumerate(window) if not _expect_fails(s, exp)), None)
+            rec["expect_checked"] = True
+            if ok_cycle is None:
+                f = _expect_fails(window[-1], exp)
+                rec["checks"].append({"cycle": t["cycle"], "trigger": _rule_trigger_desc(trig, st), "fails": f})
+                rec["fails"].extend(f)
+            else:
+                rec["checks"].append({"cycle": t["cycle"], "trigger": _rule_trigger_desc(trig, st), "fails": []})
+            continue
+
+        # next_cycle：上升沿后检查一次
+        if i + 1 >= len(trace):
+            rec["trigger_seen_cycles"] = seen
+            rec["expect_checked"] = False
+            rec["state"] = _v.UNCOVERED
+            rec["parse_error"] = None
+            rec["note"] = "触发条件在最后一个周期成立，没有下一周期可检查 → 记未覆盖"
+            return rec
+        f = _expect_fails(trace[i + 1]["state"], exp)
+        rec["expect_checked"] = True
+        rec["checks"].append({"cycle": t["cycle"], "trigger": _rule_trigger_desc(trig, st), "fails": f})
+        rec["fails"].extend(f)
+
+    rec["trigger_seen_cycles"] = seen
+    if rec["fails"]:
+        rec["state"] = _v.EXECUTED_FAIL
+    elif rec["expect_checked"]:
+        rec["state"] = _v.EXECUTED_PASS
+    else:
+        rec["state"] = _v.UNCOVERED
+        rec["note"] = "规则可解析，但本次轨迹里触发条件从未成立（含持续时间未满足）"
+    return rec
+
+
+def rule_records(trace: list[dict], spec: dict, up_to: int | None = None) -> list[dict]:
+    """全部联锁 + 安全规则的规则级四态记录。
+
+    这是判定口径的唯一入口：tools / runner / history / 界面都读它。
+    旧代码里「解析失败就 continue」已删除——解析不了就是 unparseable，整次未判定。
+    """
+    out: list[dict] = []
+    for r in spec.get("interlocks") or []:
+        if isinstance(r, dict):
+            out.append(_evaluate_one(r, "interlock", trace, spec, up_to))
+    for r in spec.get("safety") or []:
+        if isinstance(r, dict):
+            out.append(_evaluate_one(r, "safety", trace, spec, up_to))
+    return out
+
+
+def _events_from_records(records: list[dict], kind: str) -> list[dict]:
+    import verdict as _v
+
+    events: list[dict] = []
+    for rec in records:
+        if rec["kind"] != kind:
+            continue
+        for chk in rec.get("checks") or []:
+            ev = {
+                "name": rec["name"],
+                "cycle": chk["cycle"],
+                "trigger": chk["trigger"],
+                "points": rec.get("points") or [],
+                "fails": chk.get("fails") or [],
+                "action": rec.get("action") or "",
+                "severity": "violation" if (chk.get("fails") or rec["state"] == _v.EXECUTED_FAIL) else "action",
+                "state": rec["state"],
+                "rule_id": rec["id"],
+                "source_rule": rec.get("source_rule") or "",
+            }
+            if kind == "safety":
+                ev["rule"] = rec.get("source_rule") or ""
+                ev["actual"] = chk.get("actual") or {}
+                ev["action"] = rec.get("action") or "立即排查：这是安全规则，不允许出现"
+            events.append(ev)
+        if not (rec.get("checks") or []):
+            # 没产生任何检查点：把 unparseable / uncovered 明确吐出来，不能静默消失
+            ev = {
+                "name": rec["name"],
+                "cycle": None,
+                "trigger": {},
+                "points": rec.get("points") or [],
+                "fails": [],
+                "action": rec.get("action") or "",
+                "severity": rec["state"],          # unparseable | uncovered
+                "state": rec["state"],
+                "rule_id": rec["id"],
+                "error": rec.get("parse_error") or rec.get("note") or "",
+                "source_rule": rec.get("source_rule") or "",
+            }
+            if kind == "safety":
+                ev["rule"] = rec.get("source_rule") or ""
+                ev["actual"] = {}
+            events.append(ev)
+    events.sort(key=lambda e: (e["cycle"] is None, e["cycle"] or 0))
+    return events
+
+
 def interlock_events(trace: list[dict], spec: dict, up_to: int | None = None) -> list[dict]:
     """按点表里的 interlocks 规则扫 trace，返回所有触发点。
 
-    规则用 mini-DSL，够用就行：
-      "A=0 → 下一周期 B=0、C=1"   条件 + 多个期望
-      "A>530 → 下一周期 B=1 且 C=0"
-      "A=1 → 全停 + B=1"          只判 B=1（全停不解析）
+    现在由 rule_records() 派生，severity 取值：
+      violation      条件成立后期望不满足（executed_fail）
+      action         条件成立且期望满足（executed_pass）
+      unparseable    规则无法解析（禁止再 continue 丢弃）
+      uncovered      能解析但本次轨迹里触发条件从未成立
     """
-    events: list[dict] = []
-    rules = spec.get("interlocks") or []
-    sv = spec.get("state_var", "state")
-    for r in rules:
-        cond_m = re.search(r"([A-Za-z_]\w*)\s*(=|<>|>|<|>=|<=)\s*([\d.]+)\s*(?:持续\s*(\d+)s)?\s*→", r["rule"])
-        if not cond_m:
-            continue
-        cvar, op, cval, cdur = cond_m.group(1), cond_m.group(2), float(cond_m.group(3)), cond_m.group(4)
-        exp_pairs = re.findall(r"([A-Za-z_]\w*)\s*=\s*([01])", r["rule"].split("→", 1)[1] if "→" in r["rule"] else "")
-        when = r.get("when", "any")
-        prev_hit = False
-        hold_from: int | None = None
-        fired = False
-        for i, t in enumerate(trace):
-            if up_to is not None and t["cycle"] > up_to:
-                break
-            st = t["state"]
-            # when 限定用「上一周期」的 state：PLC 对输入的响应和状态切换在同一周期完成，
-            # 触发周期的 state 已经是响应后的值（例如 ESD 后立刻变 0）
-            prev_state = trace[i - 1]["state"].get(sv) if i > 0 else None
-            cur_state = prev_state if prev_state is not None else st.get(sv)
-            in_scope = True
-            if cur_state is not None and when.startswith("state="):
-                in_scope = int(cur_state) == int(when.split("=")[1])
-            elif cur_state is not None and when.startswith("state "):
-                lo, hi = re.findall(r"\d+", when)
-                in_scope = int(lo) <= int(cur_state) <= int(hi)
-            if not in_scope:
-                prev_hit, hold_from, fired = False, None, False
-                continue
-            v = st.get(cvar)
-            if v is None:
-                continue
-            v = float(v) if isinstance(v, (int, float)) else v
-            hit = {
-                "=": v == cval, "<>": v != cval, ">": v > cval,
-                "<": v < cval, ">=": v >= cval, "<=": v <= cval,
-            }[op]
-            if hit and not prev_hit:
-                hold_from = t["cycle"]   # 上升沿开始计时
-            if not hit:
-                hold_from, fired = None, False   # 条件消失后允许再次触发
-            prev_hit = hit
-            if not hit:
-                continue
-            if cdur and hold_from is not None and (t["cycle"] - hold_from + 1) * spec.get("scan_ms", 10) < float(cdur) * 1000:
-                continue                    # 持续型：还没满足持续时间
-            if fired:
-                continue
-            fired = True
-            # 条件成立后的下一周期检查期望
-            nxt = trace[i + 1]["state"] if i + 1 < len(trace) else st
-            fails = []
-            for var, want_v in exp_pairs:
-                got = nxt.get(var)
-                got_i = int(got) if isinstance(got, (int, float)) else got
-                if got_i != int(want_v):
-                    fails.append({"tag": var, "expected": int(want_v), "actual": got})
-            sev = "violation" if fails else "action"
-            events.append(
-                {
-                    "name": r["name"],
-                    "cycle": t["cycle"],
-                    "trigger": {"tag": cvar, "value": v, "op": op, "ref": cval},
-                    "points": r.get("points", []),
-                    "fails": fails,
-                    "action": r.get("action", ""),
-                    "severity": sev,
-                }
-            )
-    events.sort(key=lambda e: e["cycle"])
-    return events
+    return _events_from_records(rule_records(trace, spec, up_to), "interlock")
 
 
 def fault_inputs(trace: list[dict], points: dict, up_to: int | None = None) -> list[dict]:
@@ -540,12 +792,15 @@ def fault_inputs(trace: list[dict], points: dict, up_to: int | None = None) -> l
 
 def summarize(trace: list[dict], spec: dict, violations: list[dict] | None = None) -> dict:
     """一次仿真跑完后的汇总，前端一个接口拿全。"""
+    import verdict as _v
+
     sv = spec.get("state_var", "state")
     tags = [p["tag"] for p in spec["points"]]
     series = state_series(trace, sv)
-    il = interlock_events(trace, spec)
+    recs = rule_records(trace, spec)
+    il = _events_from_records(recs, "interlock")
+    sf = _events_from_records(recs, "safety")
     fi = fault_inputs(trace, spec)
-    sf = safety_events(trace, spec)
     return {
         "states": series,
         "current": series[-1][1] if series else None,
@@ -555,7 +810,12 @@ def summarize(trace: list[dict], spec: dict, violations: list[dict] | None = Non
         "safety": sf,
         "changes": point_changes(trace, tags),
         "violations": violations or [],
-        "has_violation": bool(violations) or bool(sf),
+        "has_violation": bool(violations) or bool([s for s in sf if s.get("severity") == "violation"]),
+        # 规则级四态：界面和统计读这两项，不再用 len(spec.interlocks) 冒充「已判定条数」
+        "rules": recs,
+        "rules_summary": _v.rule_counts(recs),
+        "rules_line": _v.rules_line(recs),
+        "rules_blocking": _v.has_blocking_rule_state(recs),
     }
 
 
@@ -579,57 +839,8 @@ def parse_safety(rule: str):
 
 
 def safety_events(trace: list[dict], spec: dict, up_to: int | None = None) -> list[dict]:
-    out = []
-    sv = spec.get("state_var", "state")
-    for r in spec.get("safety") or []:
-        parsed = parse_safety(r.get("rule", ""))
-        if not parsed:
-            continue
-        pairs, when = parsed
-        fired = False
-        for i, t in enumerate(trace):
-            if up_to is not None and t["cycle"] > up_to:
-                break
-            if fired:
-                break
-            st = t["state"]
-            missing = [v for v, _ in pairs if st.get(v) is None]
-            if missing and not fired and i == 0:
-                out.append({"name": r.get("name") or r.get("rule"), "rule": r.get("rule", ""), "cycle": t["cycle"],
-                            "error": f"变量 {', '.join(missing)} 不在程序轨迹里，这条规则永远触发不到；请改规则或在 ST 里新增该变量",
-                            "actual": {}, "action": "修正规则"})
-                break
-            # when 同时看本周期和上一周期的 state：PLC 对输入的响应和状态切换在同一周期完成，
-            # 只看一个会在切换那一周期漏判
-            states_here = {st.get(sv)}
-            if i > 0:
-                states_here.add(trace[i - 1]["state"].get(sv))
-            if when.lower() != "any":
-                ok_when = False
-                for cs in states_here:
-                    if cs is None:
-                        continue
-                    if when.lower().startswith("state="):
-                        ok_when |= int(cs) == int(when.split("=")[1])
-                    else:
-                        nums = re.findall(r"\d+", when)
-                        ok_when |= len(nums) == 2 and int(nums[0]) <= int(cs) <= int(nums[1])
-                if not ok_when:
-                    continue
-            def _b(v):
-                return int(v) if isinstance(v, (int, float)) else (1 if v else 0)
-            hit = all(_b(st.get(v)) == want for v, want in pairs)
-            if hit:
-                fired = True
-                out.append({
-                    "name": r.get("name") or r.get("rule"),
-                    "rule": r.get("rule", ""),
-                    "cycle": t["cycle"],
-                    "actual": {v: st.get(v) for v, _ in pairs},
-                    "action": r.get("action", "立即排查：这是安全规则，不允许出现"),
-                })
-    out.sort(key=lambda e: e["cycle"])
-    return out
+    """安全规则事件。由 rule_records() 派生，解析失败返回 unparseable 条目而不是静默 continue。"""
+    return _events_from_records(rule_records(trace, spec, up_to), "safety")
 
 
 def ai_meta(name: str) -> tuple[str, float, float]:

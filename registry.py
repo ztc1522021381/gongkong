@@ -26,6 +26,10 @@ HERE = Path(__file__).resolve().parent
 PROJECTS_DIR = HERE / "projects"
 ST_EXTS = {".st", ".txt", ".iec", ".stl"}
 
+
+class SpecRuleError(ValueError):
+    """规格里的规则不合法（结构化字段缺失/非法），保存被拒绝。"""
+
 # 项目 id 白名单：只允许字母/数字/下划线/中文，1–40 个字符；不允许点、斜杠、空格，
 # 也不允许以 . 或 _ 开头（这类目录 list_projects 本来就不展示）。
 PROJECT_ID_RE = re.compile(r"^[\w\u4e00-\u9fff]{1,40}$", re.U)
@@ -129,11 +133,23 @@ def load_source(pid: str) -> str:
 
 
 def save_spec(pid: str, spec: dict) -> dict:
+    """保存 spec。结构化规则非法时拒绝落盘（改进方案 5.4）。
+
+    - errors 里有东西 → 抛 SpecRuleError（接口层转 400）
+    - 只有 warnings → 落盘并把 warnings 挂在返回值上，界面提示迁移
+    """
+    import verdict
+
     d = project_dir(pid)
     d.mkdir(parents=True, exist_ok=True)
     spec = dict(spec)
     spec["id"] = pid
     spec["inferred"] = False  # 用户点了保存 = 整体已确认；单个点的 inferred 标记保留
+    errors, warnings = verdict.validate_spec_rules(spec)
+    if errors:
+        raise SpecRuleError("规格里的规则不能保存：\n" + "\n".join("- " + e for e in errors))
+    # 旧散文口径的规则：把推导出来的结构化字段一起写回，判定只读结构化字段
+    spec = _backfill_structured(spec)
     p = d / "spec.json"
     if p.exists():  # 覆盖前留一份，和 main.st.bak 一样可来回切
         old = p.read_text(encoding="utf-8")
@@ -141,7 +157,43 @@ def save_spec(pid: str, spec: dict) -> dict:
             (d / "spec.json.bak").write_text(old, encoding="utf-8")
     p.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
     _draft_cache.pop(pid, None)
+    if warnings:
+        spec["_warnings"] = warnings
     return spec
+
+
+def _backfill_structured(spec: dict) -> dict:
+    """把仍可解析的旧 rule 文本补成结构化字段，并回写只读的 rule 渲染。"""
+    import verdict
+
+    out = dict(spec)
+    for key, kind in (("interlocks", "interlock"), ("safety", "safety")):
+        rules = []
+        for r in out.get(key) or []:
+            if not isinstance(r, dict):
+                rules.append(r)
+                continue
+            r = dict(r)
+            r.setdefault("kind", kind)
+            if not r.get("trigger"):
+                st = verdict.legacy_to_structured(r)
+                if st:
+                    for k in ("scope", "trigger", "expect", "action_hint", "severity"):
+                        r[k] = st[k]
+                    r["legacy_derived"] = True
+            else:
+                r["rule"] = verdict.render_rule(r)
+            rules.append(r)
+        if key in out:
+            out[key] = rules
+    return out
+
+
+def check_rules(pid: str, spec: dict) -> dict:
+    """保存前预检，不落盘。返回 {"errors": [...], "warnings": [...]}。"""
+    import verdict
+
+    return dict(zip(("errors", "warnings"), verdict.validate_spec_rules(spec)))
 
 
 def restore_spec(pid: str) -> dict:
@@ -174,14 +226,50 @@ def agent_source(pid: str) -> str | None:
     return _read(p) if p.exists() else None
 
 
-def accept_agent_code(pid: str) -> dict:
-    """接受候选版：main.st → main.st.bak，agent.st → main.st。"""
+def accept_agent_code(pid: str, *, force: bool = False, gate: dict | None = None) -> dict:
+    """接受候选版：main.st → main.st.bak，agent.st → main.st。
+
+    闸门（改进方案 4.3）：最近一次 acceptance.verdict ≠ pass 时默认拒绝；
+    force=True 需要调用方已在界面上做过二次确认，并且必须写审计。
+    gate 是调用方传进来的「最近一次验收包」；不传就自己去 out/runs 找。
+    """
+    import verdict
+
     cand = agent_source(pid)
     if cand is None:
         raise FileNotFoundError("没有候选版 agent.st")
+    pkg = gate if gate is not None else verdict.latest_acceptance(HERE, pid)
+    v = (pkg or {}).get("verdict")
+    if v != verdict.PASS and not force:
+        raise PermissionError(
+            "候选版未验收：最近一次验收结论是「"
+            + verdict.VERDICT_CN.get(v, "无验收记录")
+            + "」，不接受。接受只会把 agent.st 写入 main.st，不会把未判定改成通过。"
+        )
     save_source(pid, cand)
     (project_dir(pid) / "agent.st").unlink(missing_ok=True)
-    return {"ok": True, "id": pid, "source": cand}
+    _append_accept_audit(pid, pkg, force)
+    return {"ok": True, "id": pid, "source": cand, "accepted_verdict": v, "forced": bool(force)}
+
+
+def _append_accept_audit(pid: str, pkg: dict | None, forced: bool) -> None:
+    """接受候选版一律留痕（只追加）。"""
+    import verdict
+
+    d = HERE / "out"
+    d.mkdir(parents=True, exist_ok=True)
+    row = {
+        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "event": "accept_candidate",
+        "project": pid,
+        "forced": bool(forced),
+        "run_id": (pkg or {}).get("run_id"),
+        "verdict": (pkg or {}).get("verdict"),
+        "verdict_reason": (pkg or {}).get("verdict_reason"),
+        "acceptance_version": (pkg or {}).get("acceptance_version") or verdict.ACCEPTANCE_VERSION,
+    }
+    with (d / "accept.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 def rollback_agent_code(pid: str) -> dict:

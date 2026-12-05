@@ -92,13 +92,93 @@ def test_writes_stay_inside_project(projects):
 
 
 def test_accept_and_rollback_candidate(projects):
+    """接受候选版有闸门：没有 pass 验收记录时默认拒绝。"""
     make_project(projects, "mine")
     (projects / "mine" / "agent.st").write_text("PROGRAM Main\nEND_PROGRAM\n", encoding="utf-8")
     assert registry.agent_source("mine")
-    registry.accept_agent_code("mine")
+    with pytest.raises(PermissionError):
+        registry.accept_agent_code("mine")
+    assert (projects / "mine" / "agent.st").exists()          # 未验收不动 main.st
+    registry.accept_agent_code("mine", gate={"verdict": "pass", "run_id": "r1"})
     assert not (projects / "mine" / "agent.st").exists()
     assert "END_PROGRAM" in registry.load_source("mine")
     assert (projects / "mine" / "main.st.bak").exists()
+
+
+def test_accept_refuses_undetermined(projects):
+    make_project(projects, "mine")
+    (projects / "mine" / "agent.st").write_text("PROGRAM Main\nEND_PROGRAM\n", encoding="utf-8")
+    with pytest.raises(PermissionError):
+        registry.accept_agent_code("mine", gate={"verdict": "undetermined", "run_id": "r2"})
+    with pytest.raises(PermissionError):
+        registry.accept_agent_code("mine", gate={"verdict": "fail", "run_id": "r3"})
+
+
+def test_accept_force_writes_audit(projects, tmp_path, monkeypatch):
+    monkeypatch.setattr(registry, "HERE", tmp_path)
+    make_project(projects, "mine")
+    (projects / "mine" / "agent.st").write_text("PROGRAM Main\nEND_PROGRAM\n", encoding="utf-8")
+    r = registry.accept_agent_code("mine", force=True, gate={"verdict": "undetermined", "run_id": "r4"})
+    assert r["forced"] is True and r["accepted_verdict"] == "undetermined"
+    audit = (tmp_path / "out" / "accept.jsonl").read_text(encoding="utf-8")
+    assert '"forced": true' in audit and '"verdict": "undetermined"' in audit
+
+
+def test_save_spec_rejects_unparseable_rule(projects):
+    d = make_project(projects, "mine")
+    spec = {
+        "id": "mine", "title": "mine", "points": [{"tag": "Start", "dir": "DI", "type": "BOOL"}],
+        "steps": [], "safety": [],
+        "interlocks": [{"name": "气缸未复位", "when": "state=0", "rule": "CylDown=0 时禁止启动"}],
+    }
+    with pytest.raises(registry.SpecRuleError):
+        registry.save_spec("mine", spec)
+    # 旧的 spec.json 没被动过
+    assert "气缸未复位" not in (d / "spec.json").read_text(encoding="utf-8")
+
+
+def test_save_spec_backfills_structured(projects):
+    make_project(projects, "mine")
+    spec = {
+        "id": "mine", "title": "mine",
+        "points": [{"tag": "SafetyDoor", "dir": "DI", "type": "BOOL"},
+                   {"tag": "BeltRun", "dir": "DO", "type": "BOOL"},
+                   {"tag": "LampRed", "dir": "DO", "type": "BOOL"}],
+        "steps": [], "safety": [],
+        "interlocks": [{"name": "安全门", "when": "any", "rule": "SafetyDoor=0 → 下一周期 BeltRun=0、LampRed=1"}],
+    }
+    saved = registry.save_spec("mine", spec)
+    r = saved["interlocks"][0]
+    assert r["trigger"]["all_of"][0]["tag"] == "SafetyDoor"
+    assert r["expect"]["timing"] == "next_cycle"
+    assert len(r["expect"]["all_of"]) == 2
+    assert r["legacy_derived"] is True
+
+
+def test_save_spec_rejects_empty_expect(projects):
+    make_project(projects, "mine")
+    spec = {
+        "id": "mine", "title": "mine",
+        "points": [{"tag": "A", "dir": "DI", "type": "BOOL"}, {"tag": "B", "dir": "DO", "type": "BOOL"}],
+        "steps": [], "safety": [],
+        "interlocks": [{"name": "空期望", "trigger": {"all_of": [{"tag": "A", "op": "=", "value": 1}]},
+                        "expect": {"timing": "next_cycle", "all_of": []}}],
+    }
+    with pytest.raises(registry.SpecRuleError):
+        registry.save_spec("mine", spec)
+
+
+def test_save_spec_rejects_unknown_tag(projects):
+    make_project(projects, "mine")
+    spec = {
+        "id": "mine", "title": "mine",
+        "points": [{"tag": "A", "dir": "DI", "type": "BOOL"}],
+        "steps": [], "safety": [],
+        "interlocks": [{"name": "幽灵", "trigger": {"all_of": [{"tag": "Ghost", "op": "=", "value": 1}]},
+                        "expect": {"timing": "next_cycle", "all_of": [{"tag": "A", "op": "=", "value": 0}]}}],
+    }
+    with pytest.raises(registry.SpecRuleError):
+        registry.save_spec("mine", spec)
 
 
 def test_validate_st_rejects_non_st():

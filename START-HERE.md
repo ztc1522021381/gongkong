@@ -1,5 +1,50 @@
 # 从这里开始（给 TC）
 
+## 零之一、2026-12-05 v15 工业级改进方案（先读这段）
+
+按 `gongkong-工业级改进方案(1).pdf` 逐项落地。**核心只有一句：先让「通过」只在「每条安全规则都被激励打到且检查通过」时出现；做不到就显示未判定。**
+
+### 改了什么
+
+| 章节 | 方案要求 | 落地 |
+|---|---|---|
+| 1、3 | 判定链路六环每环都在丢信息；规则级四态 + 整次三态 | 新建 `verdict.py`：四态/三态/结构化校验/验收包，工具层、收尾层、统计层、界面共用一处口径 |
+| 1.2 | `points.py` 解析失败就 `continue` | 删除。`rule_records()` 每条规则必出四态之一；解析不了 = `unparseable`，整次未判定 |
+| 1.2 | `tools.py` 把「函数跑过」和「N 条都判了」说成同一件事 | `independent.interlocks = len(spec.interlocks)` 改为 `rules_total/passed/failed/unparseable/uncovered`；有 blocking 状态时文案禁出「仿真通过」 |
+| 3.4 | `runner` 用 `bool(independent.ran)` 拼 `sim_ok` | 废弃。`sim_ok` 只在 `verdict == pass` 时为真 |
+| 4 | 验收包字段级设计 | `out/runs/<run_id>/acceptance.json`，含规格/代码/编译器哈希、规则四态、场景与变异、时间基说明 |
+| 4.3 | 人点接受前必须看到什么 | Agent 页新增验收包面板（结论三态、规则明细、哈希、编译器横幅）；`accept` 有闸门，强制接受写 `out/accept.jsonl` |
+| 5 | 把散文规则改成结构化字段，保存时拒绝无法解析 | `registry.save_spec()` 先跑 `validate_spec_rules()`，非法即 400；19 条联锁全部结构化 |
+| 6 | `run_tests` 必须进主闭环 | `runner` 收尾强制调 `specgen.run_tests` + 变异，结果写进验收包，verdict 依赖它 |
+| 6.4 | q1/q2/q3 缺用例要补什么 | 22 条用例，19 条联锁各有激励；水罐补 `Fault` 实现与 `LevelLow→state=0` |
+| 8 | 编译器哈希、LFS 指针识别、双 CI 任务 | `compiler_probe.compiler_status()`；`pure-python` + `windows-engine` 两个 job；`test_selftest_smoke` 改为真 skip |
+| 9 | 工具返回把 `ran` 说成「已执行」，模型朝错误通过优化 | `agent.py` 提示词改为「只有 verdict=pass 才允许宣称完成」；未判定时教模型读四态、补激励 |
+| 10 | Host 白名单、`/api/run` ticket、对外文案 | `check_host()` 对所有路由生效；`/api/run` 改一次性 ticket（30s、单次使用）；README 定位改为「离线 ST 编写与逻辑仿真验收助手」 |
+| 11 | 趋势预警怎样才算有现场证据 | 趋势页强制「演示数据」徽章 + 三项前置条件文案；README 写明不构成现场预警证据、不构成「自我改进」 |
+| 15 | 可勾选验收清单 | 全部勾上，见 README §9.1 |
+
+### 实测
+
+```
+pytest                       173 passed
+selftest.py                  12/12（编译器 sha256=26b8a0f8…，含「无激励必须未判定」「未判定时拒绝接受」两项）
+test_bridge.py               7/7
+tools/check_cases.py         22 条用例全绿 · 变异 62/217 · 19 条联锁全覆盖
+tools/check_undetermined.py  4 个项目全部 undetermined，工具文案无「仿真通过」
+tools/e2e_check.py           12/12（Host 白名单 / 三道写校验 / ticket 单次使用 / 接受闸门 / 强制审计）
+```
+
+### 顺手修的两个既有 bug（不是本轮引入）
+
+- `dsh-plugin/engine/layout.py`：用 `from layout import ...` 转发根目录模块，而 `bridge.py` 把 engine 目录插在 `sys.path` 最前面，于是自己导入自己（circular import），`test_bridge.py` 的 simulate 全挂。改成按文件路径加载独立模块对象。
+- `selftest.py`：以前没有 `main()`，命令行跑起来静默返回 0。补上打印与退出码。
+
+### 备份
+
+改动前的完整源码树：`E:\Desktop\DeepSeek\DSH work\_plc-lab-backup-20261205-0135\`（不含 `.venv`/`bin`/`out`）。
+
+---
+
 ## 零、工业智能体初级（给老师看的界面）
 
 **桌面快捷方式：`工业智能体初级`** —— 双击即开，不用记命令。

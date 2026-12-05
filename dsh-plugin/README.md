@@ -84,5 +84,3 @@ rather than a dead end.
 - Only the first `PROGRAM` in a unit is executed per scan.
 - Arrays, structs, pointers, `STRING`, and function-block inheritance are outside
   the supported subset and are rejected at check time.
-> 仓库里不再提交 `node_modules/`（它只是 @deepseek-ai/dsh-tools 等依赖）。首次使用先在 `dsh-plugin/` 里执行 `npm install`；打包的 ZIP 已自带，可直接用。
-

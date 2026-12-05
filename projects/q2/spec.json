@@ -222,7 +222,43 @@
         "BeltRun",
         "LampRed"
       ],
-      "action": "关好安全门 → 按停止复位 → 重新启动"
+      "action": "关好安全门 → 按停止复位 → 重新启动",
+      "kind": "interlock",
+      "human": "安全门打开时皮带必须停、红灯亮",
+      "scope": {
+        "type": "any"
+      },
+      "trigger": {
+        "all_of": [
+          {
+            "tag": "SafetyDoor",
+            "op": "=",
+            "value": 0
+          }
+        ],
+        "hold_ms": 0
+      },
+      "expect": {
+        "timing": "next_cycle",
+        "all_of": [
+          {
+            "tag": "BeltRun",
+            "op": "=",
+            "value": 0
+          },
+          {
+            "tag": "LampRed",
+            "op": "=",
+            "value": 1
+          }
+        ]
+      },
+      "action_hint": "关好安全门 → 按停止复位 → 重新启动",
+      "severity": "safety",
+      "legacy_derived": false,
+      "stimulus_test_ids": [
+        "il_safety_door"
+      ]
     },
     {
       "name": "急停",
@@ -233,27 +269,138 @@
         "BeltRun",
         "LampRed"
       ],
-      "action": "复位急停按钮 → 按停止复位 → 重新启动"
+      "action": "复位急停按钮 → 按停止复位 → 重新启动",
+      "kind": "interlock",
+      "human": "急停按下时皮带必须停、红灯亮",
+      "scope": {
+        "type": "any"
+      },
+      "trigger": {
+        "all_of": [
+          {
+            "tag": "EStop",
+            "op": "=",
+            "value": 0
+          }
+        ],
+        "hold_ms": 0
+      },
+      "expect": {
+        "timing": "next_cycle",
+        "all_of": [
+          {
+            "tag": "BeltRun",
+            "op": "=",
+            "value": 0
+          },
+          {
+            "tag": "LampRed",
+            "op": "=",
+            "value": 1
+          }
+        ]
+      },
+      "action_hint": "复位急停按钮 → 按停止复位 → 重新启动",
+      "severity": "safety",
+      "legacy_derived": false,
+      "stimulus_test_ids": [
+        "il_estop"
+      ]
     },
     {
       "name": "气缸未复位",
       "when": "state=0",
-      "rule": "CylDown=0 时禁止启动",
+      "rule": "CylDown=0 且 StartBtn=1（state=0） → 下一周期 BeltRun=0",
       "points": [
         "CylDown",
         "BeltRun"
       ],
-      "action": "检查气缸复位行程/气压 → 再按启动"
+      "action": "检查气缸复位行程/气压 → 再按启动",
+      "kind": "interlock",
+      "human": "待机时气缸未复位禁止启动（皮带不得转）",
+      "scope": {
+        "type": "state_eq",
+        "state": 0
+      },
+      "trigger": {
+        "all_of": [
+          {
+            "tag": "CylDown",
+            "op": "=",
+            "value": 0
+          },
+          {
+            "tag": "StartBtn",
+            "op": "=",
+            "value": 1
+          }
+        ],
+        "hold_ms": 0
+      },
+      "expect": {
+        "timing": "next_cycle",
+        "all_of": [
+          {
+            "tag": "BeltRun",
+            "op": "=",
+            "value": 0
+          }
+        ]
+      },
+      "action_hint": "检查气缸复位行程/气压 → 再按启动",
+      "severity": "safety",
+      "legacy_derived": false,
+      "stimulus_test_ids": [
+        "il_cyl_not_home"
+      ]
     },
     {
       "name": "堵料 E02",
       "when": "state 10–35",
-      "rule": "PartAtEntry=1 持续 5s → 下一周期 BeltRun=0、LampRed=1",
+      "rule": "PartAtEntry=1 持续 5s（state 10–35） → 下一周期 BeltRun=0、LampRed=1",
       "points": [
         "PartAtEntry",
         "LampRed"
       ],
-      "action": "清理入口堵料 → 按停止复位 → 重新启动"
+      "action": "清理入口堵料 → 按停止复位 → 重新启动",
+      "kind": "interlock",
+      "human": "运行中入口有料持续 5s 未离开判堵料，停带亮红灯",
+      "scope": {
+        "type": "state_range",
+        "lo": 10,
+        "hi": 35
+      },
+      "trigger": {
+        "all_of": [
+          {
+            "tag": "PartAtEntry",
+            "op": "=",
+            "value": 1
+          }
+        ],
+        "hold_ms": 5000
+      },
+      "expect": {
+        "timing": "next_cycle",
+        "all_of": [
+          {
+            "tag": "BeltRun",
+            "op": "=",
+            "value": 0
+          },
+          {
+            "tag": "LampRed",
+            "op": "=",
+            "value": 1
+          }
+        ]
+      },
+      "action_hint": "清理入口堵料 → 按停止复位 → 重新启动",
+      "severity": "safety",
+      "legacy_derived": false,
+      "stimulus_test_ids": [
+        "il_jam_e02"
+      ]
     }
   ],
   "devices": [
@@ -317,5 +464,144 @@
   "builtin": true,
   "prompt": "用 ST 写自动化流水线分拣控制。state 用 INT + CASE，定时器自己写。\nDI: PartAtEntry, PartAtSort, HeightHigh, CylUp, CylDown, VfdReady, SafetyDoor, EStop, StartBtn, StopBtn\nDO: BeltRun, CylPushA, CylPushB, LampGreen, LampRed\n步序: 启动(SafetyDoor=1 且 EStop=1 且 VfdReady=1) -> BeltRun=1 -> 入口有料后计时2s -> 停带定位 -> HeightHigh=1 推A路否则推B路(等 CylUp=1 后 500ms 复位) -> 计数+1 -> 继续; 计数满10件停机。\n联锁: SafetyDoor=0 或 EStop=0 立即停带、停缸、红灯; 气缸未复位(CylDown=0)不许启动; 入口有料 5s 未离开则堵料报警 E02。\n必须用 simulate_st 验证: 启动后 BeltRun=1; 分拣时 BeltRun=0 且对应气缸=1; SafetyDoor 置 0 后 BeltRun=0。",
   "inferred": false,
-  "tests": []
+  "tests": [
+    {
+      "id": "il_safety_door",
+      "name": "安全门",
+      "targets": [
+        "安全门"
+      ],
+      "cycles": 200,
+      "injections": {
+        "1": {
+          "SafetyDoor": 1,
+          "EStop": 1,
+          "CylDown": 1,
+          "VfdReady": 1
+        },
+        "3": {
+          "StartBtn": 1
+        },
+        "6": {
+          "StartBtn": 0
+        },
+        "10": {
+          "PartAtEntry": 1
+        },
+        "30": {
+          "SafetyDoor": 0
+        }
+      },
+      "expect": {
+        "29": {
+          "BeltRun": 1
+        },
+        "31": {
+          "BeltRun": 0,
+          "LampRed": 1
+        }
+      }
+    },
+    {
+      "id": "il_estop",
+      "name": "急停",
+      "targets": [
+        "急停"
+      ],
+      "cycles": 200,
+      "injections": {
+        "1": {
+          "SafetyDoor": 1,
+          "EStop": 1,
+          "CylDown": 1,
+          "VfdReady": 1
+        },
+        "3": {
+          "StartBtn": 1
+        },
+        "6": {
+          "StartBtn": 0
+        },
+        "10": {
+          "PartAtEntry": 1
+        },
+        "30": {
+          "EStop": 0
+        }
+      },
+      "expect": {
+        "29": {
+          "BeltRun": 1
+        },
+        "31": {
+          "BeltRun": 0,
+          "LampRed": 1
+        }
+      }
+    },
+    {
+      "id": "il_cyl_not_home",
+      "name": "气缸未复位",
+      "targets": [
+        "气缸未复位"
+      ],
+      "cycles": 120,
+      "injections": {
+        "1": {
+          "SafetyDoor": 1,
+          "EStop": 1,
+          "CylDown": 0,
+          "VfdReady": 1
+        },
+        "10": {
+          "StartBtn": 1
+        },
+        "40": {
+          "StartBtn": 0
+        }
+      },
+      "expect": {
+        "11": {
+          "BeltRun": 0
+        },
+        "20": {
+          "BeltRun": 0
+        },
+        "45": {
+          "BeltRun": 0
+        }
+      }
+    },
+    {
+      "id": "il_jam_e02",
+      "name": "堵料 E02",
+      "targets": [
+        "堵料 E02"
+      ],
+      "cycles": 700,
+      "injections": {
+        "1": {
+          "SafetyDoor": 1,
+          "EStop": 1,
+          "CylDown": 1,
+          "VfdReady": 1
+        },
+        "3": {
+          "StartBtn": 1
+        },
+        "6": {
+          "StartBtn": 0
+        },
+        "10": {
+          "PartAtEntry": 1
+        }
+      },
+      "expect": {
+        "600": {
+          "BeltRun": 0,
+          "LampRed": 1
+        }
+      }
+    }
+  ]
 }

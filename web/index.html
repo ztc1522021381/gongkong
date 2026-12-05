@@ -817,6 +817,15 @@
 
     <!-- ========== Agent ========== -->
     <section class="view" id="v-agent">
+      <!-- 验收包：接受候选版之前必须看到它，而不是单独一个绿灯 -->
+      <section class="panel" id="accPanel" style="flex:0 0 auto;margin-bottom:10px">
+        <h2>验收包<span class="tag" id="accTag">无验收记录</span>
+          <span class="tag" id="accRun" style="font-family:var(--mono)"></span></h2>
+        <div class="body">
+          <div id="accBanner"></div>
+          <div id="accBody"><div class="empty">跑一次 Agent 后这里会出现验收包。接受候选版前必须看它。</div></div>
+        </div>
+      </section>
       <div class="agentgrid">
         <section class="panel">
           <h2>时间线<span class="tag" id="tlTag">—</span></h2>
@@ -868,7 +877,11 @@
     <!-- ========== 趋势 ========== -->
     <section class="view" id="v-signal">
       <section class="panel" style="flex:0 0 auto">
-        <h2>趋势预警<span class="sigtag">演示数据</span></h2>
+        <h2>趋势预警<span class="sigtag" id="sigDemoTag">演示数据</span></h2>
+        <div class="body" style="padding:6px 12px 0;font-size:12px;color:var(--warn);line-height:1.6">
+          本页数据为<b>公式合成</b>的 40 帧演示曲线，<b>不是现场测点</b>。在满足「带时间戳的真实测点入库、事先冻结人工基线与盲测协议、盲测 ≥ 人工基线」三项之前，
+          这里的阈值搜索只能叫演示，不构成现场预警证据，也不构成「自我改进」能力。
+        </div>
         <div class="sigctl">
           <select id="sigDs"></select>
           <button class="btn run" id="sigPlay">▶ 播放</button>

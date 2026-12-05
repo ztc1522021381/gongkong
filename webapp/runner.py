@@ -1,14 +1,17 @@
 """agent 运行与离线自检：把每个事件塞进队列，由 server.py 以 SSE 推给界面。
 
-通过判据（不看模型嘴上说）：
-  sim_ok = 最后一次 validate_st 成功
-           且 最后一次 simulate_st 无违约
-           且 点表与代码一致
-           且（点表里有联锁或安全规则时）独立判定真的执行了
-  ok     = sim_ok 且 agent 正常收尾（有最终文本）
+结论口径（写死，与 tools.py / history.py / 界面共用 verdict.py）：
+  规则级四态  executed_pass / executed_fail / unparseable / uncovered
+  整次三态    pass / fail / undetermined
+
+  sim_ok 已废弃为「通过」别名：现在只有 verdict == pass 才算通过。
+  independent.ran 只表示「判定器被调用过」，绝不驱动结论。
+
+验收包：每次运行结束落盘 out/runs/<run_id>/acceptance.json，
+「接受候选版」之前界面必须展示它。
 
 超过 AGENT_TIMEOUT：取消本次运行，把该项目最近一次"完整跑完"的历史当录播回放。
-录播不是本次结论：ok / sim_ok 一律 False，界面显示「录播（未验证）」，统计也不进通过率。
+录播不是本次结论：verdict 一律 undetermined，界面显示「录播 · 本次未验证」，统计也不进通过率。
 """
 from __future__ import annotations
 
@@ -19,13 +22,16 @@ import time
 from pathlib import Path
 
 import agent as agent_mod
+import compiler_probe
 import llm
 import points
 import registry
 import replay
 import run_plc
 import selftest
+import specgen
 import trend as signal_mod
+import verdict as V
 from tools import build_toolbox
 
 from .common import jsonable, task_meta
@@ -100,6 +106,8 @@ def faults_summary(tracker: FaultTracker, sim_state: dict) -> dict:
     s["sim_ok"] = sim_state["sim_ok"]
     s["last_violations"] = (sim_state["violations"] or [])[:5]
     s["independent"] = sim_state.get("independent") or {}
+    s["verdict"] = sim_state.get("verdict")
+    s["rules_summary"] = sim_state.get("rules_summary")
     return s
 
 
@@ -114,7 +122,10 @@ def resolve_prompt(task_id: str, prompt: str | None) -> str:
 def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None = None) -> None:
     tracker = FaultTracker()
     started = time.time()
-    sim_state: dict = {"validate_ok": None, "sim_ok": None, "sim_cycles": 0, "violations": [], "src": "", "independent": None}
+    started_iso = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started))
+    sim_state: dict = {"validate_ok": None, "sim_ok": None, "sim_cycles": 0, "violations": [], "src": "",
+                       "independent": None, "rules": [], "rules_summary": None, "rules_blocking": False,
+                       "verdict": None}
 
     def emit(ev) -> None:
         payload = {"kind": ev.kind, "t": round(time.time() * 1000)}
@@ -139,14 +150,25 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
                 sim_state["validate_ok"] = ok
                 if ok and LAST_CODE.get(task_id) != sim_state["src"]:  # 代码又变了，之前的仿真结果作废
                     sim_state["sim_ok"] = None
+                    sim_state["rules"] = []
+                    sim_state["rules_summary"] = None
+                    sim_state["rules_blocking"] = False
+                    sim_state["verdict"] = None
             elif name == "simulate_st":
                 sim_state["sim_ok"] = ok and not (data.get("violations") or [])
                 sim_state["src"] = LAST_CODE.get(task_id)
                 sim_state["violations"] = data.get("violations") or []
                 sim_state["sim_cycles"] = data.get("cycles") or sim_state["sim_cycles"]
                 sim_state["independent"] = data.get("independent") or sim_state["independent"]
+                sim_state["rules"] = data.get("rules") or []
+                sim_state["rules_summary"] = data.get("rules_summary")
+                sim_state["rules_blocking"] = bool(data.get("rules_blocking"))
+                sim_state["verdict"] = data.get("verdict")
                 payload["sim_ok"] = sim_state["sim_ok"]
                 payload["independent"] = sim_state["independent"]
+                payload["verdict"] = sim_state["verdict"]
+                payload["rules_summary"] = sim_state["rules_summary"]
+                payload["rules_blocking"] = sim_state["rules_blocking"]
             # agent 跑 simulate_st 出现断言违约 → 写入故障台账（source=agent）
             if name == "simulate_st" and not ok:
                 viol = data.get("violations") or []
@@ -198,27 +220,121 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             except OSError as e:
                 sys.stderr.write(f"[web] 写审计文件失败：{e}\n")
 
-        # 真实通过判据：最后代码必须过了校验 + 仿真无违约 + 与点表一致 + 独立判定跑过
+        # ---------------- 结论：规则四态 + 场景用例 + 变异 + 编译器 ----------------
         src = LAST_CODE.get(task_id) or registry.agent_source(task_id) or ""
         spec: dict | None = None
-        cons_ok = False
+        cons_ok: bool | None = None
+        cons_detail: dict = {}
+        cons_error: str | None = None
+        spec_error: str | None = None
         if src:
             try:
                 spec = registry.load_spec(task_id)
-                cons_ok = bool(points.check_consistency(spec, src).get("ok"))
+                cons_detail = points.check_consistency(spec, src)
+                cons_ok = bool(cons_detail.get("ok"))
             except Exception as e:  # noqa: BLE001
-                sys.stderr.write(f"[web] 读点表失败，按未通过算：{type(e).__name__}: {e}\n")
+                cons_ok = False
+                cons_error = f"{type(e).__name__}: {e}"
+                spec_error = cons_error
+                sys.stderr.write(f"[web] 读点表失败：{cons_error}\n")
+        else:
+            cons_ok = False
+            cons_error = "没有可判定的 ST 源码（agent 没提交任何代码）"
+
+        compiler = compiler_probe.compiler_status(run_plc.PLC_EXE)
+
+        # 规则级四态：直接用 simulate_st 返回的；没有就跑一次（收尾不允许缺这一环）
+        rule_recs: list[dict] = list(sim_state.get("rules") or [])
+        if not rule_recs and spec is not None and src and compiler.get("ok"):
+            try:
+                box2 = build_toolbox(registry.project_dir(task_id), run_plc)
+                r = box2.call("simulate_st", {"source": src, "cycles": max(20, int(sim_state.get("sim_cycles") or 200))})
+                rule_recs = (r.data or {}).get("rules") or []
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write(f"[web] 收尾重跑独立判定失败：{type(e).__name__}: {e}\n")
+
+        # 场景用例 + 变异必须进主闭环（改进方案 6.2）：不是旁路按钮
+        scenes: dict = {"ran": False, "reason": "", "results": [], "mutants": {"ran": False, "killed": 0, "tried": 0}}
+        tests = (spec or {}).get("tests") or []
+        if not tests:
+            scenes["reason"] = "spec.tests 为空（没有任何场景用例）"
+        elif not src:
+            scenes["reason"] = "没有可跑的 ST 源码"
+        elif not compiler.get("ok"):
+            scenes["reason"] = f"编译器不可用：{compiler.get('reason')}"
+        else:
+            try:
+                res = specgen.run_tests(src, tests, spec)
+                cov = specgen.coverage(res, spec)
+                scenes = {
+                    "ran": True,
+                    "reason": "",
+                    "results": [{"name": r.get("name"), "verdict": r.get("verdict"),
+                                 "killed": r.get("killed", 0), "mutants": r.get("mutants", 0),
+                                 "detail": r.get("detail", "")} for r in res],
+                    "coverage": cov,
+                    "mutants": {"ran": True, "killed": cov.get("killed", 0), "tried": cov.get("mutants", 0)},
+                }
+                try:
+                    registry.save_test_results(task_id, res, cov, "agent" if registry.agent_source(task_id) else "project", spec)
+                except Exception as e:  # noqa: BLE001
+                    sys.stderr.write(f"[web] 留档用例结果失败：{type(e).__name__}: {e}\n")
+            except Exception as e:  # noqa: BLE001
+                scenes["reason"] = f"用例执行异常：{type(e).__name__}: {e}"
+
+        validate_ok = sim_state.get("validate_ok")
+        dec = V.decide_verdict(
+            rules=rule_recs,
+            scenes=scenes,
+            validate_ok=validate_ok if validate_ok is not None else False,
+            consistency_ok=cons_ok,
+            consistency_error=cons_error,
+            compiler=compiler,
+            agent_ok=bool(text),
+            degraded=degraded,
+            spec_error=spec_error,
+        )
+        verdict = dec["verdict"]
+        reasons = dec["reasons"]
+
+        run_id = V.new_run_id(task_id, started)
+        cand = registry.agent_source(task_id)
+        code_path = f"projects/{task_id}/agent.st" if cand else f"projects/{task_id}/main.st"
+        try:
+            main_src = registry.load_source(task_id)
+        except Exception:  # noqa: BLE001
+            main_src = None
+        pkg = V.build_acceptance(
+            run_id=run_id, project_id=task_id,
+            started_at=started_iso, finished_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            verdict=verdict, verdict_reason=reasons,
+            artifacts=compiler_probe.artifacts_block(task_id, spec, src, compiler, code_path, main_src),
+            rules=rule_recs, scenes=scenes,
+            consistency={"ok": cons_ok, "error": cons_error, "detail": cons_detail},
+            validate={"ok": validate_ok},
+            agent={"turns": getattr(ag, "turns_used", 0), "tool_calls": getattr(ag, "tool_calls_total", 0),
+                   "degraded": degraded, "finished": bool(text)},
+        )
+        try:
+            pkg_path = V.write_acceptance(ROOT, pkg)
+        except OSError as e:
+            pkg_path = None
+            sys.stderr.write(f"[web] 写验收包失败：{e}\n")
+
         ind = sim_state.get("independent") or {}
-        needs_ind = bool(spec and ((spec.get("interlocks") or []) or (spec.get("safety") or [])))
-        ind_ok = (not needs_ind) or bool(ind.get("ran"))
-        sim_ok = bool(src) and sim_state["validate_ok"] is not False and sim_state["sim_ok"] is True and cons_ok and ind_ok
+        ind = dict(ind)
+        ind.update(V.rule_counts(rule_recs))
+        ind["verdict"] = verdict
+        sim_ok = verdict == V.PASS          # sim_ok 只在 pass 时为真，不再是「没抓到违约」
 
         if degraded:
-            # 录播：只回放上一次"完整跑完"的记录，本次没有结论 —— ok / sim_ok 一律 False
+            # 录播：只回放上一次"完整跑完"的记录，本次没有结论 —— verdict 一律 undetermined
             hist = next((r for r in read_history(200) if r.get("task") == task_id and not r.get("degraded")), None)
             row = {
                 "task": task_id, "label": meta["label"],
                 "ok": False, "sim_ok": False, "verified": False, "degraded": True,
+                "verdict": V.UNDETERMINED, "verdict_reason": reasons,
+                "acceptance_version": V.ACCEPTANCE_VERSION, "run_id": run_id,
                 "turns": getattr(ag, "turns_used", 0), "tool_calls": getattr(ag, "tool_calls_total", 0),
                 "seconds": secs, "at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "faults": tracker.summary(), "audit": len(getattr(box, "audit", []) or []),
@@ -229,6 +345,8 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             last = "通过" if (hist or {}).get("ok") else "未通过"
             q.put({
                 "kind": "finish", "ok": False, "sim_ok": False, "verified": False, "degraded": True,
+                "verdict": V.UNDETERMINED, "verdict_cn": V.VERDICT_CN[V.UNDETERMINED], "verdict_reason": reasons,
+                "run_id": run_id, "acceptance_path": str(pkg_path) if pkg_path else None,
                 "turns": row["turns"], "tool_calls": row["tool_calls"], "seconds": secs,
                 "text": f"【录播 · 本次未验证】{meta['label']} 上一次完整运行：{last}",
                 "faults": row["faults"], "replay_of": hist,
@@ -238,11 +356,19 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
         row = {
             "task": task_id,
             "label": meta["label"],
-            "ok": bool(text) and sim_ok,
+            "ok": verdict == V.PASS,
             "sim_ok": sim_ok,
             "verified": True,
+            "verdict": verdict,
+            "verdict_cn": V.VERDICT_CN[verdict],
+            "verdict_reason": reasons,
+            "acceptance_version": V.ACCEPTANCE_VERSION,
+            "run_id": run_id,
             "independent": ind,
+            "rules_summary": V.rule_counts(rule_recs),
+            "scenes_ran": scenes.get("ran"),
             "consistency_ok": cons_ok,
+            "compiler_ok": compiler.get("ok"),
             "turns": getattr(ag, "turns_used", 0),
             "tool_calls": getattr(ag, "tool_calls_total", 0),
             "seconds": secs,
@@ -250,7 +376,7 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             "faults": faults_summary(tracker, sim_state),
             "audit": len(getattr(box, "audit", []) or []),
             "tokens": getattr(ag, "usage_total", {}),
-            "candidate": bool(registry.agent_source(task_id)),
+            "candidate": bool(cand),
         }
         append_history(row)
         q.put({
@@ -258,7 +384,17 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             "ok": row["ok"],
             "sim_ok": sim_ok,
             "verified": True,
+            "verdict": verdict,
+            "verdict_cn": V.VERDICT_CN[verdict],
+            "verdict_reason": reasons,
+            "run_id": run_id,
+            "acceptance_path": str(pkg_path) if pkg_path else None,
+            "acceptance": pkg,
+            "rules_summary": V.rule_counts(rule_recs),
+            "rules_line": V.rules_line(rule_recs),
             "independent": ind,
+            "scenes": {"ran": scenes.get("ran"), "reason": scenes.get("reason"),
+                       "mutants": scenes.get("mutants"), "coverage": scenes.get("coverage")},
             "turns": row["turns"],
             "tool_calls": row["tool_calls"],
             "seconds": secs,
@@ -281,11 +417,16 @@ def run_selftest_blocking(q: "queue.Queue[dict]") -> None:
         for r in results:
             q.put({"kind": "check", "name": r["name"], "ok": r["ok"], "detail": r["detail"]})
         bad = selftest.failed(results)
+        verdict = V.PASS if not bad else V.FAIL
         q.put({
             "kind": "finish",
             "ok": not bad,
             "sim_ok": not bad,
             "verified": True,
+            "verdict": verdict,
+            "verdict_cn": V.VERDICT_CN[verdict],
+            "verdict_reason": [f"selftest_failed:{r['name']}" for r in bad],
+            "acceptance_version": V.ACCEPTANCE_VERSION,
             "turns": 0,
             "tool_calls": len(results),
             "seconds": None,

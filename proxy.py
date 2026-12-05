@@ -545,14 +545,38 @@ def main() -> int:
 
 
 def _find_dsh() -> str:
-    cands = [
-        r"C:\Users\15220\AppData\Local\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd",
-    ]
+    """找 dsh 可执行文件：PATH 优先，其次 DSH_HOME，最后几个常见安装位置。
+
+    不写死任何一台机器的用户目录 —— 以前的硬编码路径会让别的机器永远找不到。
+    """
+    import os as _os
     import shutil as _sh
 
+    cands: list[str] = []
     on_path = _sh.which("dsh")
     if on_path:
-        cands.insert(0, on_path)
+        cands.append(on_path)
+    # 显式指定优先于猜
+    env_cli = (_os.environ.get("DSH_CLI") or "").strip()
+    if env_cli:
+        cands.insert(0, env_cli)
+    # 常见安装位置：用环境变量拼，不写死用户名
+    roots = [
+        _os.environ.get("DSH_HOME"),
+        _os.environ.get("LOCALAPPDATA"),
+        _os.environ.get("PROGRAMFILES"),
+        _os.environ.get("APPDATA"),
+    ]
+    tails = [
+        r"Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd",
+        r"DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd",
+        r"DeepSeek Harness\resources\app.asar\unpacked\dsh\bin\dsh.cmd",
+    ]
+    for r in roots:
+        if not r:
+            continue
+        for t in tails:
+            cands.append(str(Path(r) / t))
     for c in cands:
         if c and Path(c).exists():
             return c

@@ -72,6 +72,18 @@
       "max": 1,
       "normal": 0,
       "alarm": ""
+    },
+    {
+      "tag": "Fault",
+      "dir": "DO",
+      "type": "BOOL",
+      "addr": "Q0.2",
+      "cn": "故障锁存位",
+      "unit": "",
+      "min": 0,
+      "max": 1,
+      "normal": 0,
+      "alarm": "高液位超时未停进水"
     }
   ],
   "interlocks": [
@@ -79,25 +91,154 @@
       "name": "空罐禁进水",
       "rule": "LevelLow=1 → 下一周期 FillValve=0",
       "when": "any",
-      "action": "低液位联锁，禁止开启进水阀，防止空罐进水"
+      "action": "低液位联锁，禁止开启进水阀，防止空罐进水",
+      "kind": "interlock",
+      "human": "低液位时禁止开进水阀（防止空罐进水）",
+      "scope": {
+        "type": "any"
+      },
+      "trigger": {
+        "all_of": [
+          {
+            "tag": "LevelLow",
+            "op": "=",
+            "value": 1
+          }
+        ],
+        "hold_ms": 0
+      },
+      "expect": {
+        "timing": "next_cycle",
+        "all_of": [
+          {
+            "tag": "FillValve",
+            "op": "=",
+            "value": 0
+          }
+        ]
+      },
+      "action_hint": "低液位联锁，禁止开启进水阀，防止空罐进水",
+      "severity": "safety",
+      "legacy_derived": false,
+      "stimulus_test_ids": [
+        "il_tank_empty_no_fill"
+      ]
     },
     {
       "name": "高液位超时停进水",
       "rule": "LevelHigh=1 持续 10s → 下一周期 FillValve=0、Fault=1",
       "when": "any",
-      "action": "高液位持续10秒未停进水，强制关闭进水阀并置故障位"
+      "action": "高液位持续10秒未停进水，强制关闭进水阀并置故障位",
+      "kind": "interlock",
+      "human": "高液位持续 10s 仍未停进水，强制关阀并置故障位",
+      "scope": {
+        "type": "any"
+      },
+      "trigger": {
+        "all_of": [
+          {
+            "tag": "LevelHigh",
+            "op": "=",
+            "value": 1
+          }
+        ],
+        "hold_ms": 10000
+      },
+      "expect": {
+        "timing": "next_cycle",
+        "all_of": [
+          {
+            "tag": "FillValve",
+            "op": "=",
+            "value": 0
+          },
+          {
+            "tag": "Fault",
+            "op": "=",
+            "value": 1
+          }
+        ]
+      },
+      "action_hint": "高液位持续10秒未停进水，强制关闭进水阀并置故障位",
+      "severity": "safety",
+      "legacy_derived": false,
+      "stimulus_test_ids": [
+        "il_tank_high_timeout"
+      ]
     },
     {
       "name": "故障锁定",
       "rule": "Fault=1 → 下一周期 FillValve=0",
       "when": "any",
-      "action": "故障未复位前禁止进水"
+      "action": "故障未复位前禁止进水",
+      "kind": "interlock",
+      "human": "故障未复位前禁止进水",
+      "scope": {
+        "type": "any"
+      },
+      "trigger": {
+        "all_of": [
+          {
+            "tag": "Fault",
+            "op": "=",
+            "value": 1
+          }
+        ],
+        "hold_ms": 0
+      },
+      "expect": {
+        "timing": "next_cycle",
+        "all_of": [
+          {
+            "tag": "FillValve",
+            "op": "=",
+            "value": 0
+          }
+        ]
+      },
+      "action_hint": "故障未复位前禁止进水",
+      "severity": "safety",
+      "legacy_derived": false,
+      "stimulus_test_ids": [
+        "il_tank_fault_lock"
+      ]
     },
     {
       "name": "故障复位",
       "rule": "DrainBtn=1 → 下一周期 Fault=0",
       "when": "any",
-      "action": "按排水按钮复位故障位"
+      "action": "按排水按钮复位故障位",
+      "kind": "interlock",
+      "human": "按排水按钮复位故障位",
+      "scope": {
+        "type": "any"
+      },
+      "trigger": {
+        "all_of": [
+          {
+            "tag": "DrainBtn",
+            "op": "=",
+            "value": 1
+          }
+        ],
+        "hold_ms": 0
+      },
+      "expect": {
+        "timing": "next_cycle",
+        "all_of": [
+          {
+            "tag": "Fault",
+            "op": "=",
+            "value": 0
+          }
+        ]
+      },
+      "action_hint": "按排水按钮复位故障位",
+      "severity": "safety",
+      "legacy_derived": false,
+      "stimulus_test_ids": [
+        "il_tank_fault_reset"
+      ]
     },
     {
       "name": "LevelLow 触发",
@@ -105,11 +246,39 @@
       "points": [
         "LevelLow"
       ],
-      "cond": "LevelLow",
-      "effect": "回 S0",
-      "rule": "LevelLow → 回 S0",
+      "rule": "LevelLow=1 → 下一周期 state=0",
       "action": "现场排查该输入后复位",
-      "inferred": true
+      "kind": "interlock",
+      "human": "低液位触发回待机（state=0）",
+      "scope": {
+        "type": "any"
+      },
+      "trigger": {
+        "all_of": [
+          {
+            "tag": "LevelLow",
+            "op": "=",
+            "value": 1
+          }
+        ],
+        "hold_ms": 0
+      },
+      "expect": {
+        "timing": "next_cycle",
+        "all_of": [
+          {
+            "tag": "state",
+            "op": "=",
+            "value": 0
+          }
+        ]
+      },
+      "action_hint": "现场排查该输入后复位",
+      "severity": "interlock",
+      "legacy_derived": false,
+      "stimulus_test_ids": [
+        "il_level_low_to_s0"
+      ]
     }
   ],
   "internal": [
@@ -227,30 +396,9 @@
         "61": {
           "DrainValve": 0
         }
-      }
-    },
-    {
-      "name": "空罐禁止进水",
-      "injections": {
-        "1": {
-          "LevelLow": 1
-        },
-        "3": {
-          "FillBtn": 1
-        },
-        "4": {
-          "FillBtn": 0
-        }
       },
-      "cycles": 100,
-      "expect": {
-        "4": {
-          "FillValve": 0
-        },
-        "6": {
-          "FillValve": 0
-        }
-      }
+      "id": "fx_正常流程",
+      "targets": []
     },
     {
       "name": "待机直接排水",
@@ -276,10 +424,74 @@
         "31": {
           "DrainValve": 0
         }
+      },
+      "id": "fx_待机直接排水",
+      "targets": []
+    },
+    {
+      "id": "il_level_low_to_s0",
+      "name": "LevelLow 回待机",
+      "targets": [
+        "LevelLow 触发"
+      ],
+      "cycles": 200,
+      "injections": {
+        "1": {
+          "FillBtn": 1
+        },
+        "2": {
+          "FillBtn": 0
+        },
+        "30": {
+          "LevelHigh": 1
+        },
+        "60": {
+          "LevelLow": 1
+        }
+      },
+      "expect": {
+        "59": {
+          "state": 2
+        },
+        "61": {
+          "state": 0
+        }
       }
     },
     {
+      "id": "il_tank_empty_no_fill",
+      "name": "空罐禁止进水",
+      "targets": [
+        "空罐禁进水"
+      ],
+      "cycles": 100,
+      "injections": {
+        "1": {
+          "LevelLow": 1
+        },
+        "3": {
+          "FillBtn": 1
+        },
+        "4": {
+          "FillBtn": 0
+        }
+      },
+      "expect": {
+        "4": {
+          "FillValve": 0
+        },
+        "6": {
+          "FillValve": 0
+        }
+      }
+    },
+    {
+      "id": "il_tank_high_timeout",
       "name": "高液位超时置故障",
+      "targets": [
+        "高液位超时停进水"
+      ],
+      "cycles": 1200,
       "injections": {
         "1": {
           "FillBtn": 1
@@ -291,16 +503,20 @@
           "LevelHigh": 1
         }
       },
-      "cycles": 200,
       "expect": {
-        "110": {
+        "1015": {
           "Fault": 1,
           "FillValve": 0
         }
       }
     },
     {
-      "name": "DrainBtn复位故障",
+      "id": "il_tank_fault_lock",
+      "name": "故障锁定禁进水",
+      "targets": [
+        "故障锁定"
+      ],
+      "cycles": 1300,
       "injections": {
         "1": {
           "FillBtn": 1
@@ -311,19 +527,48 @@
         "10": {
           "LevelHigh": 1
         },
-        "150": {
+        "1100": {
+          "FillBtn": 1
+        },
+        "1103": {
+          "FillBtn": 0
+        }
+      },
+      "expect": {
+        "1104": {
+          "FillValve": 0
+        }
+      }
+    },
+    {
+      "id": "il_tank_fault_reset",
+      "name": "DrainBtn 复位故障",
+      "targets": [
+        "故障复位"
+      ],
+      "cycles": 1300,
+      "injections": {
+        "1": {
+          "FillBtn": 1
+        },
+        "2": {
+          "FillBtn": 0
+        },
+        "10": {
+          "LevelHigh": 1
+        },
+        "1150": {
           "DrainBtn": 1
         },
-        "151": {
+        "1151": {
           "DrainBtn": 0
         }
       },
-      "cycles": 250,
       "expect": {
-        "110": {
+        "1149": {
           "Fault": 1
         },
-        "151": {
+        "1151": {
           "Fault": 0
         }
       }

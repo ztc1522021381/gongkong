@@ -5,10 +5,13 @@ on:
   pull_request:
 
 jobs:
-  test:
+  # 纯 Python：不需要 plc.exe。LFS 指针时相关用例必须真的 skip，并在 summary 写明原因。
+  pure-python:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          lfs: false
 
       - uses: actions/setup-python@v5
         with:
@@ -19,8 +22,59 @@ jobs:
           python -m pip install --upgrade pip
           pip install pytest llvmlite
 
-      - name: Run tests (pure Python; plc.exe 相关用例自动跳过)
-        run: python -m pytest tests -q
+      - name: Report compiler status
+        id: compiler
+        run: |
+          python - <<'PY'
+          import json, compiler_probe
+          st = compiler_probe.compiler_status("bin/plc.exe")
+          print("compiler:", json.dumps(st, ensure_ascii=False))
+          open("/tmp/compiler.txt", "w").write(st["reason"] or "ok")
+          PY
+
+      - name: Run tests (compiler-dependent tests skip unless plc.exe is a real file)
+        run: |
+          python -m pytest tests -q -rs \
+            | tee pytest.log
+          reason=$(cat /tmp/compiler.txt)
+          {
+            echo "### pure-python"
+            echo "- compiler status: \`${reason}\`"
+            echo "- skipped tests (reason above):"
+            echo '```'
+            grep -E '^SKIPPED' pytest.log || echo "(none)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Byte-compile every module
         run: python -m compileall -q .
+
+  # 真实引擎：拉 LFS 真 plc.exe，跑 selftest + bridge + 至少一条 simulate。
+  # 指针时本 job 显式失败（不允许 allow_failure 把红变黄）。
+  windows-engine:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest llvmlite
+
+      - name: Verify plc.exe is a real file, not an LFS pointer
+        run: python -c "import sys, compiler_probe; st=compiler_probe.compiler_status('bin/plc.exe'); print(st); sys.exit(0 if st['ok'] else 1)"
+
+      - name: Run full test suite with real compiler
+        run: python -m pytest tests -q -rs
+
+      - name: Offline selftest (real compiler)
+        run: python selftest.py
+
+      - name: Bridge smoke
+        run: python test_bridge.py

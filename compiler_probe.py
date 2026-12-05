@@ -1,0 +1,93 @@
+"""编译器可用性探针：识别 Git LFS 指针、缺失文件、过小文件。
+
+为什么需要
+----------
+`tests/test_selftest_smoke.py` 以前用 `bin/plc.exe` 是否 exists() 判断是否跳过，
+但 LFS 指针文件也是 exists()，于是指针被当成真编译器，测试跑起来 Permission denied。
+CI 注释写「plc.exe 相关用例自动跳过」，实际没跳过 —— 这是文档与行为不一致。
+
+现在统一走 compiler_status()：
+  missing      文件不存在
+  lfs_pointer  开头是 git-lfs 指针
+  too_small    小于 1 MB（真文件约 122 MB）
+  unreadable   读不了
+  ok           真实文件 + sha256
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import verdict as V
+
+LFS_MAGIC = b"version https://git-lfs.github.com/spec/v1"
+MIN_REAL_BYTES = 1_000_000
+
+
+def _parse_pointer(head: bytes) -> dict:
+    text = head.decode("utf-8", errors="replace")
+    oid = size = None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("oid "):
+            oid = line[4:].strip()
+        elif line.startswith("size "):
+            size = line[5:].strip()
+    return {"pointer_oid": oid, "pointer_declared_size": int(size) if size and size.isdigit() else None}
+
+
+def compiler_status(path: Path) -> dict:
+    p = Path(path)
+    if not p.exists():
+        return {"ok": False, "reason": "missing", "pointer": False, "sha256": None, "path": str(p)}
+    try:
+        with p.open("rb") as fh:
+            head = fh.read(200)
+    except OSError as e:
+        return {"ok": False, "reason": "unreadable", "pointer": False, "sha256": None,
+                "path": str(p), "error": str(e)[:200]}
+    if head.startswith(LFS_MAGIC):
+        return {"ok": False, "reason": "lfs_pointer", "pointer": True, "sha256": None,
+                "path": str(p), **_parse_pointer(head)}
+    try:
+        size = p.stat().st_size
+    except OSError as e:
+        return {"ok": False, "reason": "unreadable", "pointer": False, "sha256": None,
+                "path": str(p), "error": str(e)[:200]}
+    if size < MIN_REAL_BYTES:
+        return {"ok": False, "reason": "too_small", "pointer": False, "sha256": None,
+                "path": str(p), "size": size}
+    h = hashlib.sha256()
+    try:
+        with p.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError as e:
+        return {"ok": False, "reason": "unreadable", "pointer": False, "sha256": None,
+                "path": str(p), "error": str(e)[:200]}
+    return {"ok": True, "reason": None, "pointer": False, "sha256": h.hexdigest(),
+            "path": str(p), "size": size}
+
+
+def artifacts_block(project_id: str, spec: dict | None, src: str, compiler: dict,
+                    code_path: str | None = None, main_src: str | None = None) -> dict:
+    """验收包 artifacts 字段（改进方案 4.1）。"""
+    scan_ms = (spec or {}).get("scan_ms") or 10
+    return {
+        "spec_path": f"projects/{project_id}/spec.json",
+        "spec_sha256": V.sha256_text(json.dumps(spec or {}, ensure_ascii=False, sort_keys=True, default=str)),
+        "code_role": "agent_candidate" if (code_path or "").endswith("agent.st") else "project",
+        "code_path": code_path or f"projects/{project_id}/main.st",
+        "code_sha256": V.sha256_text(src or ""),
+        "main_st_sha256": V.sha256_text(main_src) if main_src is not None else None,
+        "compiler_path": compiler.get("path"),
+        "compiler_sha256": compiler.get("sha256"),
+        "compiler_lfs_pointer": bool(compiler.get("pointer")),
+        "compiler_pointer_oid": compiler.get("pointer_oid"),
+        "compiler_declared_size": compiler.get("pointer_declared_size") or compiler.get("size"),
+        "compiler_reason": compiler.get("reason"),
+        "scan_ms": scan_ms,
+        "time_base": "scan_cycle",
+        "wall_clock_note": "持续时间按 scan_ms×周期数换算，不是操作系统墙钟",
+    }

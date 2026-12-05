@@ -91,6 +91,29 @@ def project_points(params: dict) -> dict:
     }
 
 
+def acceptance_latest(params: dict) -> dict:
+    """最近一次验收包（接受候选版之前界面必须展示它）。"""
+    import verdict as V
+
+    pid = params.get("task") or None
+    pkg = V.latest_acceptance(ROOT, pid)
+    return {"package": pkg, "verdict": (pkg or {}).get("verdict"),
+            "verdict_cn": V.VERDICT_CN.get((pkg or {}).get("verdict"), "无验收记录"),
+            "rules_summary": (pkg or {}).get("rules_summary")}
+
+
+def acceptance_get(params: dict) -> dict:
+    import verdict as V
+
+    rid = params.get("run_id") or ""
+    if not rid:
+        raise ValueError("缺少 run_id")
+    pkg = V.load_acceptance(ROOT, rid)
+    if pkg is None:
+        raise FileNotFoundError(f"没有验收包 {rid}")
+    return {"package": pkg}
+
+
 def code(params: dict) -> dict:
     task = _pid(params.get("task") or "q1")
     cand = None if task in VIEW_BASE else (LAST_CODE.get(task) or registry.agent_source(task))
@@ -161,6 +184,13 @@ def signal_scan(params: dict | None = None) -> dict:
 
 def rsi_state(params: dict | None = None) -> dict:
     return tune_mod.public_state()
+
+
+def run_ticket(body: dict | None = None) -> dict:
+    """给页面签发一次性 /api/run ticket。只能通过走完 check_write 的 POST 调到。"""
+    from . import security
+
+    return {"ok": True, "ticket": security.issue_ticket(), "ttl": security.TICKET_TTL}
 
 
 # ----------------------------------------------------------------- POST ----
@@ -344,7 +374,12 @@ def spec_apply(body: dict) -> dict:
 
 
 def spec_save(body: dict) -> dict:
-    """把界面里改过的点表/步序/联锁写回 projects/<id>/spec.json（= 用户确认）。"""
+    """把界面里改过的点表/步序/联锁写回 projects/<id>/spec.json（= 用户确认）。
+
+    规则校验分两层（改进方案 5.4）：
+      errors   结构化字段非法 / 旧散文也无法解析 → 400 拒绝落盘
+      warnings 仍是旧散文口径但可解析 → 落盘，同时回 warnings 让界面提示迁移
+    """
     pid = _pid(body.get("id"))
     spec = body.get("spec") or {}
     if not spec:
@@ -353,6 +388,8 @@ def spec_save(body: dict) -> dict:
     bad = []
     stvars = points.parse_st_vars(registry.load_source(pid))
     for r in spec.get("safety") or []:
+        if r.get("trigger"):
+            continue          # 结构化规则由 registry.save_spec 统一校验
         p = points.parse_safety(r.get("rule", ""))
         if not p:
             bad.append(f"「{r.get('name')}」写法不对")
@@ -360,9 +397,13 @@ def spec_save(body: dict) -> dict:
             bad.append(f"「{r.get('name')}」变量不在 ST 里")
     if bad:
         raise ValueError("安全规则有问题：" + "；".join(bad))
-    registry.save_spec(pid, spec)
+    try:
+        registry.save_spec(pid, spec)
+    except registry.SpecRuleError as e:
+        raise ValueError(str(e)) from e
     saved = registry.load_spec(pid)  # 回给界面的就是文件里的那份
-    return {"ok": True, "id": pid, "inferred": bool(saved.get("inferred")), "spec": saved}
+    _, warns = registry.check_rules(pid, saved)
+    return {"ok": True, "id": pid, "inferred": bool(saved.get("inferred")), "spec": saved, "warnings": warns}
 
 
 def import_st(body: dict) -> dict:
@@ -390,9 +431,18 @@ def code_save(body: dict) -> dict:
 
 
 def code_action(act: str, body: dict) -> dict:
+    import verdict as V
+
     pid = _pid(body.get("id") or body.get("task"))
-    fn = {"accept": registry.accept_agent_code, "rollback": registry.rollback_agent_code, "restore": registry.restore_backup}[act]
-    r = fn(pid)
+    if act == "accept":
+        # 闸门：最近一次验收包 verdict ≠ pass 时默认拒绝；force 需要界面二次确认并写审计
+        pkg = body.get("acceptance")
+        if pkg is None:
+            pkg = V.latest_acceptance(ROOT, pid)
+        r = registry.accept_agent_code(pid, force=bool(body.get("force")), gate=pkg)
+    else:
+        fn = {"rollback": registry.rollback_agent_code, "restore": registry.restore_backup}[act]
+        r = fn(pid)
     LAST_CODE.pop(pid, None)
     VIEW_BASE.discard(pid)
     return r
@@ -413,6 +463,8 @@ GET_ROUTES = {
     "/api/history": history,
     "/api/stats": stats,
     "/api/points": project_points,
+    "/api/acceptance": acceptance_latest,
+    "/api/acceptance/get": acceptance_get,
     "/api/code": code,
     "/api/faults": faults,
     "/api/spec/draft": spec_draft,
@@ -423,6 +475,7 @@ GET_ROUTES = {
 }
 
 POST_ROUTES = {
+    "/api/run/ticket": run_ticket,
     "/api/replay": replay_run,
     "/api/signal/analyze": signal_analyze,
     "/api/signal/inject": signal_inject,

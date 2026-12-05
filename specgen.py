@@ -442,11 +442,64 @@ def _targets_for(t: dict, spec: dict) -> list[str]:
     return [n for n in names if me and (strip(n) in me or me in strip(n))]
 
 
-def _mutants(source: str, tags: list[str], limit: int = 10) -> list[tuple[str, str]]:
+def scenario_ok(trace: list[dict], rule) -> bool:
+    """联锁的触发条件在轨迹里有没有真的成立过（成立不了 = 用例没把场景造出来，不能算程序的账）。
+
+    rule 可以是结构化规则 dict，也可以是旧文本（走 parse_rule）。
+    """
+    if isinstance(rule, dict) and rule.get("trigger"):
+        scan_ms = 10
+        trig = rule["trigger"]
+        conds = trig.get("all_of") or trig.get("any_of") or []
+        mode = "all_of" if "all_of" in trig else "any_of"
+        hold_ms = int(trig.get("hold_ms") or 0)
+        if not conds:
+            return True
+        run = 0
+        for t in trace:
+            st = t["state"]
+            res = []
+            for c in conds:
+                v = st.get(c.get("tag"))
+                if v is None:
+                    return False
+                v = float(v) if isinstance(v, (int, float)) else v
+                op = c.get("op")
+                ref = float(c.get("value"))
+                res.append({"=": v == ref, "<>": v != ref, ">": v > ref, "<": v < ref,
+                            ">=": v >= ref, "<=": v <= ref}.get(op, False))
+            hit = all(res) if mode == "all_of" else any(res)
+            run = run + 1 if hit else 0
+            if hit and (not hold_ms or run * scan_ms >= hold_ms):
+                return True
+        return False
+    p = parse_rule(rule or "")
+    if not p:
+        return True
+    cvar, op, cval, hold_s, _ = p
+    run = 0
+    for t in trace:
+        v = t["state"].get(cvar)
+        if v is None:
+            return False
+        v = float(v) if isinstance(v, (int, float)) else v
+        hit = {"=": v == cval, "<>": v != cval, ">": v > cval, "<": v < cval, ">=": v >= cval, "<=": v <= cval}[op]
+        run = run + 1 if hit else 0
+        if hit and (not hold_s or run >= hold_s * 100):
+            return True
+    return False
+
+
+def _mutants(source: str, tags: list[str], limit: int = 10, extra_tags: list[str] | None = None) -> list[tuple[str, str]]:
     """定向变异：每个变异只破坏一处，报 killed/total。
       IF <cond> THEN        → IF NOT (<cond>) THEN   改一个判断
       state := N            → (* state := N *)       删一条跳转
-      Tag := TRUE/FALSE     → 取反（只对期望点）     把某步输出置反"""
+      Tag := TRUE/FALSE     → 取反（只对期望点）     把某步输出置反
+
+    extra_tags：规则期望里出现的输出点。变异必须能破坏规则的期望实现，
+    否则「一个都抓不住」只是变异选得不好，不是用例没有判别力。
+    """
+    want = list(dict.fromkeys(list(tags) + list(extra_tags or [])))
     out: list[tuple[str, str]] = []
     lines = source.split("\n")
     for i, ln in enumerate(lines):
@@ -456,17 +509,23 @@ def _mutants(source: str, tags: list[str], limit: int = 10) -> list[tuple[str, s
         if m and "NOT (" not in ln:
             new = lines[:]; new[i] = ln[:m.start()] + f"IF NOT ({m.group(1)}) THEN" + ln[m.end():]
             out.append(("改判断: " + m.group(1).strip()[:40], "\n".join(new)))
-        for tg in tags:
+        for tg in want:
             m = re.search(rf"\b{re.escape(tg)}\s*:=\s*(TRUE|FALSE|1|0)\b", ln, re.I)
             if m:
                 flip = "FALSE" if m.group(1).upper() in ("TRUE", "1") else "TRUE"
                 new = lines[:]; new[i] = ln[:m.start()] + f"{tg} := {flip}" + ln[m.end():]
                 out.append((f"置反输出: {tg}", "\n".join(new)))
+            # 表达式赋值（AlarmHorn := (H2N2 < 2.0) OR ...）取反整个右值
+            m = re.search(rf"\b{re.escape(tg)}\s*:=\s*(.+?);\s*$", ln)
+            if m and not re.match(r"^(TRUE|FALSE|1|0)$", m.group(1).strip(), re.I):
+                new = lines[:]; new[i] = ln[:m.start()] + f"{tg} := NOT ({m.group(1)});" + ln[m.end():]
+                out.append((f"取反表达式: {tg}", "\n".join(new)))
         m = re.search(r"\bstate\s*:=\s*\d+\b", ln)
         if m:
             new = lines[:]; new[i] = ln[:m.start()] + "(* " + m.group(0) + " *)" + ln[m.end():]
             out.append(("删跳转: " + m.group(0), "\n".join(new)))
-    out.sort(key=lambda x: 0 if any(t in x[0] for t in tags) else 1)   # 期望点相关的排前面
+    # 期望点相关的排前面，保证 limit 截断时先留有用的
+    out.sort(key=lambda x: 0 if any(t in x[0] for t in want) else 1)
     return out[:limit]
 
 
@@ -520,19 +579,14 @@ def run_tests(source: str, tests: list[dict], spec: dict | None = None) -> list[
                     if s is not None and s not in seen:
                         seen.append(s)
                 row["states"] = seen
-                row["interlocks"] = [e["name"] for e in points.interlock_events(tr, spec)]
+                row["interlocks"] = [e["name"] for e in points.interlock_events(tr, spec)
+                                     if e.get("severity") in ("violation", "action")]
                 sf = points.safety_events(tr, spec)
-                row["safety"] = [e["name"] for e in sf if not e.get("error")]
-                if sf and sf[0].get("error"):
-                    row["detail"] = "安全规则有问题：" + sf[0]["error"]
-                elif sf:
-                    row["detail"] = f"安全违规：{sf[0]['name']}（c{sf[0]['cycle']}）· " + row["detail"]
-                    row["verdict"] = "fail"
-                    out.append(row); continue
+                row["safety"] = [e["name"] for e in sf if e.get("severity") == "violation"]
                 # 场景校验：针对的联锁触发条件没成立过 → 不算程序失败
                 if not ok:
                     tg = _targets_for(t, spec)
-                    unmet = [n for n in tg if n in il_by_name and not scenario_ok(tr, il_by_name[n].get("rule", ""))]
+                    unmet = [n for n in tg if n in il_by_name and not scenario_ok(tr, il_by_name[n])]
                     if tg and unmet and len(unmet) == len(tg):
                         row["verdict"] = "noscn"
                         row["detail"] = f"场景未建立：用例针对「{'、'.join(unmet)}」，但轨迹里触发条件从未成立（没注入触发信号）——这是用例要改，不是程序错。原期望：{detail}"
@@ -541,7 +595,14 @@ def run_tests(source: str, tests: list[dict], spec: dict | None = None) -> list[
                 row["verdict"] = "fail"
             else:
                 tags = sorted({v for d in (t.get("expect") or {}).values() for v in d})
-                muts = _mutants(source, tags)
+                # 变异必须能破坏规则期望里的输出点，否则 killed=0 只是变异选得不好
+                extra: list[str] = []
+                for n in _targets_for(t, spec):
+                    r = il_by_name.get(n) or {}
+                    for c in ((r.get("expect") or {}).get("all_of") or []):
+                        if c.get("tag"):
+                            extra.append(c["tag"])
+                muts = _mutants(source, tags, extra_tags=extra)
                 killed = 0; tried = 0
                 for label, msrc in muts:
                     try:
@@ -562,19 +623,44 @@ def run_tests(source: str, tests: list[dict], spec: dict | None = None) -> list[
 
 
 def coverage(results: list[dict], spec: dict) -> dict:
-    """用例跑完后的覆盖率。联锁分母剔除"没有期望值"的无效规则（它"被覆盖"是假覆盖）。"""
+    """用例跑完后的覆盖率。
+
+    联锁分母用「结构化规则」判定：没有结构化 trigger 且旧文本也解析不出的算 invalid
+    （它「被覆盖」是假覆盖）。safety 的分母是规则条数，不再用 len(spec.safety) 冒充。
+    """
+    import verdict as _v
+
     all_il = [r for r in spec.get("interlocks") or []]
+    sv = spec.get("state_var", "state")
+    tags = {p.get("tag") for p in (spec.get("points") or []) if isinstance(p, dict)} | {sv}
+
     def _valid(r):
-        p = parse_rule(r.get("rule", ""))
-        return bool(p and p[4])
+        rr = dict(r)
+        rr.setdefault("kind", "interlock")
+        if not rr.get("trigger"):
+            st = _v.legacy_to_structured(rr)
+            if not st:
+                return False
+            rr = st
+        return not _v.validate_structured_rule(rr, tags=tags, state_var=sv)
+
     valid_il = [r.get("name") for r in all_il if _valid(r)]
     invalid_il = [r.get("name") for r in all_il if not _valid(r)]
     steps = [s.get("n") for s in spec.get("steps") or [] if not s.get("branch")]
     fired = {n for r in results for n in r.get("interlocks", []) if r.get("verdict") in ("pass", "fail", "weak")}
     seen = {s for r in results for s in r.get("states", []) if r.get("verdict") in ("pass", "fail", "weak")}
     cnt = lambda v: sum(1 for r in results if r.get("verdict") == v)
+    # 每条规则被哪些用例激励到（stimulus_test_ids 优先，退回按名字匹配）
+    stim: dict[str, list[str]] = {}
+    for t in spec.get("tests") or []:
+        tid = t.get("id") or t.get("name")
+        for tg in t.get("targets") or []:
+            stim.setdefault(tg, []).append(tid)
+    no_stim = [n for n in valid_il if not stim.get(n)]
     return {
-        "interlocks": {"total": len(valid_il), "hit": len([n for n in valid_il if n in fired]), "missed": [n for n in valid_il if n not in fired], "invalid": invalid_il},
+        "interlocks": {"total": len(valid_il), "hit": len([n for n in valid_il if n in fired]),
+                       "missed": [n for n in valid_il if n not in fired], "invalid": invalid_il,
+                       "no_stimulus": no_stim},
         "steps": {"total": len(steps), "hit": len([s for s in steps if s in seen]), "missed": [s for s in steps if s not in seen]},
         "safety": {"total": len(spec.get("safety") or []), "violated": sum(1 for r in results if r.get("safety"))},
         "pass": cnt("pass"), "fail": cnt("fail"), "weak": cnt("weak"), "invalid": cnt("invalid") + cnt("error"), "noscn": cnt("noscn"),

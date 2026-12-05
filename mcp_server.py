@@ -6,17 +6,22 @@ over newline-delimited JSON-RPC 2.0. No third-party dependency: the MCP stdio
 transport is a text protocol, so the whole server is this file plus tools.py.
 
 Run:
-    .venv\\Scripts\\python.exe mcp_server.py
+    <repo>/.venv/Scripts/python.exe <repo>/mcp_server.py
 
-Client config (DSH: Plugins -> MCP, or a bundle with @deepseek-ai/dsh-mcp-client):
+Client config (DSH: Plugins -> MCP, or a bundle with @deepseek-ai/dsh-mcp-client).
+把 <REPO> 换成本仓库克隆后的绝对路径（不要写死某台机器的盘符）:
     {
       "mcpServers": {
         "plc-lab": {
-          "command": "E:\\\\Desktop\\\\DeepSeek\\\\DSH work\\\\plc-lab\\\\.venv\\\\Scripts\\\\python.exe",
-          "args": ["E:\\\\Desktop\\\\DeepSeek\\\\DSH work\\\\plc-lab\\\\mcp_server.py"]
+          "command": "<REPO>\\\\.venv\\\\Scripts\\\\python.exe",
+          "args": ["<REPO>\\\\mcp_server.py"],
+          "env": {"PLC_LAB_PROJECT": "q2"}
         }
       }
     }
+
+Support matrix: Windows + Git LFS（bin/plc.exe 必须是 LFS 真文件，不是指针）.
+指针状态下 simulate_st 会返回「未判定」，不会假装通过。
 
 Protocol notes:
   * stdout carries JSON-RPC only; diagnostics go to stderr.
@@ -37,11 +42,13 @@ from tools import ToolBox, build_toolbox  # noqa: E402
 import run_plc  # noqa: E402
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "plc-lab", "version": "1.0.0"}
+SERVER_INFO = {"name": "gongkong", "version": "2.0.0"}
 INSTRUCTIONS = (
-    "IEC 61131-3 Structured Text workbench. Loop: plc_save -> plc_check -> "
-    "plc_simulate -> read the trace -> fix. A program is finished when "
-    "plc_simulate reports no violations."
+    "IEC 61131-3 Structured Text workbench. Loop: validate_st -> simulate_st -> "
+    "read the trace -> fix. simulate_st returns a three-state verdict: "
+    "pass / fail / undetermined. undetermined means some interlock rule was "
+    "unparseable or never triggered — it is NOT a pass. A program is finished "
+    "only when verdict == pass."
 )
 AUDIT = ROOT / "out" / "audit.jsonl"
 

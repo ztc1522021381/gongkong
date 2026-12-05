@@ -1,4 +1,4 @@
-"""本地写接口的来源校验：令牌、Content-Type、Origin / Sec-Fetch-Site。"""
+"""本地写接口的来源校验：令牌、Content-Type、Origin / Sec-Fetch-Site、Host 白名单、/api/run ticket。"""
 import pytest
 
 from webapp import security
@@ -49,13 +49,59 @@ def test_write_ok():
     )
 
 
+# ------------------------------------------------------------ Host 白名单 ---
+def test_host_whitelist_blocks_dns_rebinding():
+    """DNS rebinding：攻击者域名解析到 127.0.0.1，Host 是攻击者域名，Origin 与 Host 还相等。"""
+    with pytest.raises(security.Forbidden):
+        security.check_write(
+            Headers({"Content-Type": "application/json", "Origin": "http://evil.example:7860",
+                     "X-CSRF-Token": security.TOKEN}),
+            "evil.example:7860",
+        )
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:7860", "localhost:7860", "[::1]:7860", "127.0.0.1"])
+def test_host_whitelist_accepts_loopback(host):
+    security.check_host(host)
+
+
+@pytest.mark.parametrize("host", ["evil.example", "192.168.1.5:7860", "attacker.local:7860", ""])
+def test_host_whitelist_rejects_others(host):
+    with pytest.raises(security.Forbidden):
+        security.check_host(host)
+
+
+# ------------------------------------------------------ /api/run ticket ---
 def test_read_rejects_cross_site():
     with pytest.raises(security.Forbidden):
-        security.check_read(Headers({"Origin": "http://evil.example"}), HOST)
+        security.check_read(Headers({"Origin": "http://evil.example"}), HOST, ticket="x")
     with pytest.raises(security.Forbidden):
-        security.check_read(Headers({"Sec-Fetch-Site": "cross-site"}), HOST)
+        security.check_read(Headers({"Sec-Fetch-Site": "cross-site"}), HOST, ticket="x")
 
 
-def test_read_allows_same_origin_and_no_origin():
-    security.check_read(Headers({"Origin": SAME}), HOST)
-    security.check_read(Headers({}), HOST)  # curl / EventSource 不带 Origin 时放行
+def test_read_rejects_no_ticket():
+    """旧的实现允许无 Origin 的同机 GET 直接开跑；现在没有 ticket 一律拒绝。"""
+    with pytest.raises(security.Forbidden):
+        security.check_read(Headers({}), HOST)
+    with pytest.raises(security.Forbidden):
+        security.check_read(Headers({"Origin": SAME}), HOST, ticket="")
+
+
+def test_ticket_single_use():
+    t = security.issue_ticket()
+    security.check_read(Headers({"Origin": SAME}), HOST, ticket=t)
+    with pytest.raises(security.Forbidden):   # 第二次用同一个 ticket 必须失败
+        security.check_read(Headers({"Origin": SAME}), HOST, ticket=t)
+
+
+def test_ticket_unknown_rejected():
+    with pytest.raises(security.Forbidden):
+        security.check_read(Headers({"Origin": SAME}), HOST, ticket="never-issued")
+
+
+def test_ticket_expires(monkeypatch):
+    t = security.issue_ticket()
+    real = security.time.time
+    monkeypatch.setattr(security.time, "time", lambda: real() + security.TICKET_TTL + 1)
+    with pytest.raises(security.Forbidden):
+        security.check_read(Headers({"Origin": SAME}), HOST, ticket=t)
