@@ -101,34 +101,46 @@ def main() -> int:
               f"{st} {[x.get('id') for x in d.get('directions', [])]}")
 
         # 5. 产物接口（先造一份产物）
+        # 阶段 5 之后产物按租户隔离（webapp/store.py），不再走 results.py 的
+        # out/sessions/<session>/ 路径。这里用匿名上下文（DSH_AUTH=off 默认）造数据。
         sys.path.insert(0, str(ROOT))
         import results as R
-        sid = "stage2-probe"
+        from webapp import identity as I
+        from webapp import store as S
+
+        S.ROOT = ROOT
+        ctx = I.anonymous_context("stage2-probe")
         run_id = "stage2-run"
-        R.write_artifact(ROOT, sid, run_id,
-                         R.make("code", "ST 源码", language="iecst", content="PROGRAM Main\nEND_PROGRAM"))
-        R.write_artifact(ROOT, sid, run_id,
+        S.write_artifact(ctx, run_id,
+                         R.make("code", "ST 源码", language="iecst",
+                                content="PROGRAM Main\nEND_PROGRAM"))
+        S.write_artifact(ctx, run_id,
                          R.make("verdict", "结论", verdict="undetermined",
                                 reasons=["rule_uncovered:安全门"],
-                                rules=[{"name": "安全门", "state": "uncovered", "trigger_seen_cycles": []}]))
-        R.write_artifact(ROOT, sid, run_id,
-                         R.make("table", "点表", columns=["tag", "addr"], rows=[["Start", "I0.0"]]))
-        st, body = get(base, f"/api/artifacts?run_id={run_id}&session={sid}")
+                                rules=[{"name": "安全门", "state": "uncovered",
+                                        "trigger_seen_cycles": []}]))
+        S.write_artifact(ctx, run_id,
+                         R.make("table", "点表", columns=["tag", "addr"],
+                                rows=[["Start", "I0.0"]]))
+        st, body = get(base, f"/api/artifacts?run_id={run_id}&session=stage2-probe")
         arts = json.loads(body).get("artifacts", []) if st == 200 else []
         check("/api/artifacts 返回 3 项", st == 200 and len(arts) == 3,
               f"{st} {[a['type'] for a in arts]}")
         if arts:
-            st, body = get(base, f"/api/artifact?object_key={arts[0]['object_key']}&session={sid}")
+            st, body = get(base, f"/api/artifact?object_key={arts[0]['object_key']}"
+                                 f"&session=stage2-probe")
             a = json.loads(body).get("artifact") if st == 200 else {}
             check("/api/artifact 能读回内容", st == 200 and a.get("type") == "code",
                   f"{st} {a.get('type')}")
 
         # 6. 越界读产物被拒
+        # 阶段 5 之后 store 层抛 TenantError（PermissionError 子类）→ 403。
+        # 403 是正确语义：路径越界属于「拒绝」，不是「找不到」。
         st, _ = get(base, "/api/artifact?object_key=../../etc/passwd&session=x")
-        check("越界读产物被拒", st in (404, 400), f"{st}")
+        check("越界读产物被拒", st in (400, 403, 404), f"{st}")
 
         # 7. 运行列表接口
-        st, body = get(base, f"/api/runs?session={sid}")
+        st, body = get(base, "/api/runs?session=stage2-probe")
         check("/api/runs 可访问", st == 200, f"{st}")
 
         # 8. 服务日志里不能有脚本相关报错（后端只记 HTTP）
@@ -141,9 +153,9 @@ def main() -> int:
         except subprocess.TimeoutExpired:
             proc.kill()
         lf.close()
-        # 清理探针产物
+        # 清理探针产物（阶段 5 之后按租户目录）
         import shutil
-        shutil.rmtree(ROOT / "out" / "sessions" / "stage2-probe", ignore_errors=True)
+        shutil.rmtree(ROOT / "out" / "tenants" / "default", ignore_errors=True)
 
     print("=" * 68)
     if fails:
