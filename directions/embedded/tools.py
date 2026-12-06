@@ -1,0 +1,472 @@
+"""嵌入式方向的工具适配器：把 PlatformIO / Renode / cppcheck 粘合成 agent 能调的工具。
+
+设计原则（与 PLC 方向一致）：
+  1. 语义级工具，不是 bash —— agent 拿不到任意命令执行权
+  2. 每个工具返回「可定位」的信息：文件/行/列
+  3. 刻意不支持的危险操作在禁用清单外直接拒绝
+  4. 全部带超时，子进程被杀
+
+工具清单：
+  pio_build        编译（pio run）
+  pio_check        静态检查（pio check）
+  pio_test         模拟器里跑单元测试（pio test）—— 返回三态 verdict
+  renode_run       直接跑 Renode 脚本（调试用）
+  lookup_register  查 SVD 寄存器定义
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+# 仿真与构建超时（秒）。PlatformIO 首次会下载工具链，可能很慢。
+BUILD_TIMEOUT = 600.0
+CHECK_TIMEOUT = 300.0
+TEST_TIMEOUT = 600.0
+
+# 禁止的工具名：工控/嵌入式 agent 不许碰真实硬件
+FORBIDDEN = frozenset({
+    "flash_device",      # 刷写真实芯片
+    "write_register",    # 直接写真实寄存器
+    "openocd",           # 调试器直连
+    "jlink",             # 同上
+    "stlink",            # 同上
+    "shell",             # 任意命令
+    "delete_file",
+})
+
+
+class EmbeddedError(RuntimeError):
+    """嵌入式工具链不可用或配置有问题。"""
+
+
+class ToolResult:
+    """工具返回。刻意不用 dataclass —— dataclass 在类创建时会查
+    sys.modules[cls.__module__]，用 importlib 动态加载（方向包就是这么加载的）
+    时会抛 AttributeError: 'NoneType' object has no attribute '__dict__'。
+    """
+
+    __slots__ = ("ok", "content", "data")
+
+    def __init__(self, ok: bool, content: str, data: dict | None = None):
+        self.ok = bool(ok)
+        self.content = content or ""
+        self.data = data if data is not None else {}
+
+    def __repr__(self) -> str:
+        return f"ToolResult(ok={self.ok}, content={self.content[:40]!r})"
+
+
+def _which(name: str) -> str | None:
+    return shutil.which(name)
+
+
+def _which_renode() -> str | None:
+    """找 Renode：环境变量 RENODE_BIN > PATH > 常见安装位置。
+
+    Renode 的 portable 版解压后不在 PATH 里，部署时用 RENODE_BIN 指过去。
+    """
+    import os
+
+    env = (os.environ.get("RENODE_BIN") or "").strip()
+    if env and Path(env).exists():
+        return env
+    for c in ("renode", "renode-test"):
+        p = shutil.which(c)
+        if p:
+            return p
+    home = Path.home()
+    for c in (home / "renode" / "renode", home / "renode" / "renode.sh",
+              Path("/opt/renode/renode"), Path("/usr/share/renode/renode")):
+        if c.exists():
+            return str(c)
+    return None
+
+
+def toolchain_status() -> dict:
+    """探测工具链可用性。缺哪个就明确说哪个，不能假装有。
+
+    renode 与 cppcheck 不是硬性依赖：没有它们时平台仍能编译与跑测试，
+    但没有 renode 就无法在模拟器里验证 → 验收器会判未判定。
+    """
+    renode = _which_renode()
+    out = {
+        "pio": _which("pio") or _which("platformio"),
+        "renode": renode,
+        "cppcheck": _which("cppcheck"),
+        "gcc": _which("gcc") or _which("arm-none-eabi-gcc"),
+    }
+    out["available"] = {k: bool(v) for k, v in out.items()}
+    out["ok"] = bool(out["pio"]) and bool(out["gcc"])
+    out["missing"] = [k for k, v in out["available"].items() if not v]
+    out["blocking_missing"] = [k for k in ("pio", "gcc") if not out["available"][k]]
+    out["advisory_missing"] = [k for k in ("renode", "cppcheck") if not out["available"][k]]
+    return out
+
+
+def _run(cmd: list[str], cwd: Path, timeout: float, what: str) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            cmd, cwd=str(cwd), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise EmbeddedError(f"{what} 超过 {timeout:.0f}s 未返回，已终止子进程") from e
+    except FileNotFoundError as e:
+        raise EmbeddedError(f"{what} 找不到可执行文件：{cmd[0]}（工具链没装好？）") from e
+
+
+def _diagnostics(text: str) -> list[dict]:
+    """从编译输出里抽可定位的诊断：文件、行、列、级别、消息。
+
+    消息用 [^\n]* 而不是 .* —— re.M 只改 ^$，不改 .，
+    用 .* 会跨行吞掉下一条诊断。
+    """
+    out = []
+    # gcc/clang 风格：path/file.c:12:5: error: message
+    pat = re.compile(r"^(?P<file>[^\s:]+\.[ch][pp]?):(?P<line>\d+):(?:(?P<col>\d+):)?[ \t]*"
+                     r"(?P<sev>error|warning|note):[ \t]*(?P<msg>[^\n]*)$", re.M)
+    for m in pat.finditer(text or ""):
+        out.append({
+            "file": m.group("file"), "line": int(m.group("line")),
+            "col": int(m.group("col")) if m.group("col") else None,
+            "severity": m.group("sev"), "message": m.group("msg").strip()[:300],
+        })
+    return out
+
+
+def _parse_pio_test(text: str) -> list[dict]:
+    """解析 pio test 输出，抽出每个测试的结果。
+
+    PlatformIO 6.x 的实际格式（实测）：
+        test/test_app.c:15: test_add_basic	[PASSED]
+        test/test_uart.c:9: test_echo	[FAILED]
+    Unity 直接输出（较老版本 / verbose）可能是：
+        test/test_app.c:15:test_add_basic  PASS
+        test/test_spi.c:9:test_x  SKIP  (no peripheral model)
+
+    两种都认。方括号形式优先（PlatformIO 6.x 用这个）。
+    """
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    # 形式一：PlatformIO 6.x —— file.c:15: test_name\t[PASSED]
+    # 失败时名字后带断言消息：file.c:6: test_bad: Expected 0 Was 1\t[FAILED]
+    # 注意：reason 必须用 [^\n]* 而不是 .* —— re.M 只改 ^$，不改 .，
+    # 用 .* 会跨行吞掉下一条测试（实测 span 跨 86 字符）。
+    pat_bracket = re.compile(
+        r"^(?P<file>[^\s:]+\.c(?:pp)?):(?P<line>\d+):[ \t]*(?P<name>[\w_]+)"
+        r"(?::[ \t]*(?P<detail>[^\n\[]*?))?[ \t]*"
+        r"\[(?P<res>PASSED|FAILED|SKIPPED|IGNORED|ERRORED)\][ \t]*(?P<reason>[^\n]*)$", re.M)
+    for m in pat_bracket.finditer(text or ""):
+        res = m.group("res")
+        name = m.group("name")
+        if name in seen:
+            continue
+        seen.add(name)
+        # 断言消息优先（失败原因在名字后面那个位置）
+        detail = (m.group("detail") or "").strip()
+        tail = (m.group("reason") or "").strip()
+        out.append({
+            "id": name, "name": name,
+            "file": m.group("file"), "line": int(m.group("line")),
+            "passed": res == "PASSED",
+            "skipped": res in ("SKIPPED", "IGNORED"),
+            "reason": detail or tail,
+            "raw_status": res,
+        })
+
+    # 形式二：Unity 裸格式 —— file.c:15:test_name  PASS
+    pat_bare = re.compile(
+        r"^(?P<file>[^\s:]+\.c(?:pp)?):(?P<line>\d+):(?P<name>[\w_]+)[ \t]+"
+        r"(?P<res>PASS|FAIL|SKIP|IGNORE)(?:[ \t]+(?P<reason>[^\n]*))?$", re.M)
+    for m in pat_bare.finditer(text or ""):
+        name = m.group("name")
+        if name in seen:
+            continue
+        seen.add(name)
+        res = m.group("res")
+        out.append({
+            "id": name, "name": name,
+            "file": m.group("file"), "line": int(m.group("line")),
+            "passed": res == "PASS",
+            "skipped": res in ("SKIP", "IGNORE"),
+            "reason": (m.group("reason") or "").strip(),
+            "raw_status": res,
+        })
+    return out
+
+
+def _parse_cppcheck(text: str) -> list[dict]:
+    """解析 cppcheck 的 XML 或文本输出。"""
+    out = []
+    # 文本风格：src/main.c:12:5: error: Uninitialized variable [uninitvar]
+    # 消息用 [^\n]* —— 见 _diagnostics 的说明
+    pat = re.compile(r"^(?P<file>[^\s:]+\.[ch][pp]?):(?P<line>\d+):(?:(?P<col>\d+):)?[ \t]*"
+                     r"(?P<sev>error|warning|style|performance|portability|information):[ \t]*"
+                     r"(?P<msg>[^\n]*?)[ \t]*(?:\[(?P<id>[\w_]+)\])?[ \t]*$", re.M)
+    for m in pat.finditer(text or ""):
+        out.append({
+            "file": m.group("file"), "line": int(m.group("line")),
+            "col": int(m.group("col")) if m.group("col") else None,
+            "severity": m.group("sev"), "message": m.group("msg").strip()[:300],
+            "id": m.group("id") or "",
+        })
+    return out
+
+
+def _requirements_of(project_dir: Path) -> list[dict]:
+    """读项目里的需求清单 requirements.json。
+
+    格式：{"requirements": [{"id": "REQ-1", "text": "...", "test_ids": ["test_x"]}]}
+    没有这个文件就是「需求未声明」—— 由 judge 判未判定。
+    """
+    p = project_dir / "requirements.json"
+    if not p.exists():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as e:
+        raise EmbeddedError(f"requirements.json 读不了：{e}") from e
+    reqs = data.get("requirements") if isinstance(data, dict) else data
+    return [r for r in (reqs or []) if isinstance(r, dict)]
+
+
+def _peripherals_of(project_dir: Path) -> set[str]:
+    """读项目声明要用到的外设（用于检查模拟器有没有对应模型）。"""
+    p = project_dir / "platformio.ini"
+    want: set[str] = set()
+    if p.exists():
+        text = p.read_text(encoding="utf-8", errors="replace")
+        for m in re.finditer(r"^\s*board\s*=\s*(\S+)", text, re.M):
+            want.add(m.group(1).strip())
+    r = project_dir / "requirements.json"
+    if r.exists():
+        try:
+            data = json.loads(r.read_text(encoding="utf-8"))
+            for req in (data.get("requirements") or []):
+                for per in req.get("peripherals") or []:
+                    want.add(str(per))
+        except (json.JSONDecodeError, OSError):
+            pass
+    return want
+
+
+# Renode 支持的外设模型（常见 STM32 系列）。平台只支持这些，缺模型必须报未判定。
+RENODE_PERIPHERALS = frozenset({
+    "gpio", "uart", "usart", "tim", "timer", "spi", "i2c", "adc", "dac",
+    "dma", "exti", "rtc", "wdg", "iwdg", "wwdg", "pwr", "rcc", "flash",
+    "nvic", "syscfg", "crc", "rng", "usb", "can", "sdio",
+})
+
+
+def build(project_dir: Path, env: str | None = None) -> ToolResult:
+    """编译。返回可定位的诊断。"""
+    st = toolchain_status()
+    if not st["ok"]:
+        return ToolResult(False, f"工具链不完整，缺：{', '.join(st['blocking_missing'])}",
+                          {"toolchain": st})
+    cmd = ["pio", "run"]
+    if env:
+        cmd += ["-e", env]
+    try:
+        proc = _run(cmd, project_dir, BUILD_TIMEOUT, "pio run")
+    except EmbeddedError as e:
+        return ToolResult(False, str(e), {"toolchain": st})
+    out = (proc.stdout or "") + (proc.stderr or "")
+    diags = _diagnostics(out)
+    ok = proc.returncode == 0 and not any(d["severity"] == "error" for d in diags)
+    errors = [d for d in diags if d["severity"] == "error"]
+    if ok:
+        msg = f"编译通过。{len(diags)} 条诊断（{len(errors)} 个错误）。"
+    else:
+        head = "\n".join(f"  {d['file']}:{d['line']}"
+                         + (f":{d['col']}" if d.get("col") else "")
+                         + f"  {d['message']}" for d in errors[:15])
+        msg = f"编译失败：{len(errors)} 个错误。\n{head}"
+    return ToolResult(ok, msg, {
+        "returncode": proc.returncode, "diagnostics": diags[:100],
+        "errors": len(errors), "toolchain": st, "raw_tail": out[-1500:],
+    })
+
+
+def check(project_dir: Path, env: str | None = None) -> ToolResult:
+    """静态检查。返回按级别分类的发现。"""
+    st = toolchain_status()
+    if not st["ok"]:
+        return ToolResult(False, f"工具链不完整，缺：{', '.join(st['missing'])}", {"toolchain": st})
+    cmd = ["pio", "check"]
+    if env:
+        cmd += ["-e", env]
+    try:
+        proc = _run(cmd, project_dir, CHECK_TIMEOUT, "pio check")
+    except EmbeddedError as e:
+        return ToolResult(False, str(e), {"toolchain": st})
+    out = (proc.stdout or "") + (proc.stderr or "")
+    findings = _parse_cppcheck(out)
+    blocking = [f for f in findings if f["severity"] == "error"]
+    ok = not blocking
+    if ok:
+        msg = f"静态检查通过：{len(findings)} 条发现，0 个高危。"
+    else:
+        head = "\n".join(f"  {f['file']}:{f['line']} [{f['id'] or f['severity']}] {f['message']}"
+                         for f in blocking[:15])
+        msg = f"静态检查发现 {len(blocking)} 个高危问题，必须修：\n{head}"
+    return ToolResult(ok, msg, {
+        "findings": findings[:200], "blocking": len(blocking),
+        "toolchain": st, "raw_tail": out[-1500:],
+    })
+
+
+def test(project_dir: Path, env: str | None = None) -> ToolResult:
+    """在模拟器里跑单元测试，返回三态 verdict。
+
+    这是嵌入式方向的「simulate_st」—— 结论口径由 directions/embedded/judge.py 给出，
+    工具只负责收集证据（测试结果、外设覆盖），不自己判通过。
+    """
+    import importlib.util
+
+    st = toolchain_status()
+    if not st["ok"]:
+        return ToolResult(False, f"工具链不完整，缺：{', '.join(st['blocking_missing'])}",
+                          {"toolchain": st, "verdict": "undetermined"})
+    cmd = ["pio", "test"]
+    if env:
+        cmd += ["-e", env]
+    try:
+        proc = _run(cmd, project_dir, TEST_TIMEOUT, "pio test")
+    except EmbeddedError as e:
+        return ToolResult(False, str(e), {"toolchain": st, "verdict": "undetermined"})
+    out = (proc.stdout or "") + (proc.stderr or "")
+    tests = _parse_pio_test(out)
+    reqs = _requirements_of(project_dir)
+    want = _peripherals_of(project_dir)
+    missing_periph = sorted(p for p in want if p.lower() not in RENODE_PERIPHERALS)
+    # 运行中途被杀：没跑到测试的测试不能算「不存在」
+    aborted = bool(re.search(r"received signal|ERRORED|terminated|Killed", out, re.I)) \
+        or proc.returncode not in (0, 1)
+
+    # 载入方向验收器与统一结论模型。
+    # 注意：模块用 importlib 动态加载（方向包的加载方式），必须先注册到
+    # sys.modules 再 exec_module，否则模块内部相对引用会失败。
+    root = Path(__file__).resolve().parents[2]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import verdict as V
+
+    judge_path = Path(__file__).resolve().parent / "judge.py"
+    spec = importlib.util.spec_from_file_location("embedded_judge", judge_path)
+    judge = importlib.util.module_from_spec(spec)
+    sys.modules["embedded_judge"] = judge
+    try:
+        spec.loader.exec_module(judge)
+    finally:
+        sys.modules.pop("embedded_judge", None)
+
+    recs = judge.requirement_records(reqs, tests, run_aborted=aborted)
+    # 编译是否通过：看 pio test 有没有先编译成功
+    built = not re.search(r"\berror\b.*\bcompil", out, re.I) and proc.returncode in (0, 1)
+    dec = judge.decide(
+        rules=recs,
+        scenes={"ran": bool(tests), "reason": "" if tests else "没有解析到任何测试结果",
+                "missing_peripherals": missing_periph, "results": tests},
+        validate_ok=built,
+        consistency_ok=True,
+        compiler={"ok": bool(st["available"].get("gcc")), "reason": None},
+        static_findings=[],
+        requirements_declared=len(reqs),
+    )
+    verdict = dec["verdict"]
+    counts = V.rule_counts(recs)
+    # rule_counts 的键名：rules_total / rules_executed / rules_passed /
+    # rules_failed / rules_unparseable / rules_uncovered（verdict.py 定义）
+    lines = [
+        f"结论：{V_CN.get(verdict, verdict)}",
+        f"测试 {len(tests)} 个：通过 {sum(1 for t in tests if t['passed'])}"
+        f" / 失败 {sum(1 for t in tests if not t['passed'] and not t['skipped'])}"
+        f" / 跳过 {sum(1 for t in tests if t['skipped'])}",
+        f"需求 {len(reqs)} 条：已覆盖且通过 {counts['rules_passed']}"
+        f" / 失败 {counts['rules_failed']} / 未覆盖 {counts['rules_uncovered']}"
+        f" / 无法解析 {counts['rules_unparseable']}",
+    ]
+    if missing_periph:
+        lines.append(f"模拟器缺少外设模型：{', '.join(missing_periph)}")
+    if dec["reasons"]:
+        lines.append("原因：" + "；".join(dec["reasons"][:6]))
+    lines.append("测试明细：")
+    for t in tests[:25]:
+        mark = "通过" if t["passed"] else ("跳过" if t["skipped"] else "失败")
+        lines.append(f"  [{mark}] {t['name']}  {t['file']}:{t['line']}"
+                     + (f"  {t['reason']}" if t["reason"] else ""))
+    return ToolResult(verdict == "pass", "\n".join(lines), {
+        "verdict": verdict, "verdict_reason": dec["reasons"],
+        "tests": tests, "requirements": recs, "rules": recs,
+        "rules_summary": counts,
+        "rules_blocking": counts["rules_unparseable"] + counts["rules_uncovered"] > 0,
+        "missing_peripherals": missing_periph, "toolchain": st,
+        "raw_tail": out[-1500:],
+    })
+
+
+V_CN = {"pass": "通过", "fail": "未通过", "undetermined": "未判定"}
+
+
+def renode_run(project_dir: Path, script: str) -> ToolResult:
+    """直接跑一段 Renode 脚本（调试用，不进验收判据）。"""
+    st = toolchain_status()
+    exe = st["available"].get("renode")
+    if not exe:
+        return ToolResult(False, "Renode 不可用", {"toolchain": st})
+    with tempfile.NamedTemporaryFile("w", suffix=".resc", delete=False,
+                                     encoding="utf-8", dir=str(project_dir)) as f:
+        f.write(script)
+        path = Path(f.name)
+    try:
+        proc = _run([str(exe), "--disable-xwt", "--console", "-e", f"include @{path.name}"],
+                    project_dir, TEST_TIMEOUT, "renode")
+        out = (proc.stdout or "") + (proc.stderr or "")
+        return ToolResult(proc.returncode == 0, out[-3000:], {
+            "returncode": proc.returncode, "script": path.name, "toolchain": st,
+        })
+    except EmbeddedError as e:
+        return ToolResult(False, str(e), {"toolchain": st})
+    finally:
+        path.unlink(missing_ok=True)
+
+
+_SVD_HINTS = {
+    "gpio": ("GPIOA", "MODER", "ODR", "IDR", "BSRR", "LCKR"),
+    "uart": ("USART1", "SR", "DR", "BRR", "CR1", "CR2", "CR3"),
+    "tim": ("TIM2", "CR1", "CNT", "PSC", "ARR", "SR", "EGR"),
+    "spi": ("SPI1", "CR1", "CR2", "SR", "DR"),
+    "i2c": ("I2C1", "CR1", "CR2", "SR1", "SR2", "DR"),
+    "adc": ("ADC1", "CR1", "CR2", "SR", "DR", "SQR1"),
+}
+
+
+def lookup_register(peripheral: str, name: str) -> ToolResult:
+    """查外设寄存器。库不全时明确说「不确定」，不许编地址。"""
+    key = (peripheral or "").strip().lower()
+    regs = _SVD_HINTS.get(key)
+    if regs is None:
+        return ToolResult(False,
+                          f"没有 {peripheral} 的寄存器表。支持：{', '.join(sorted(_SVD_HINTS))}。"
+                          "不确定就说不确定，不要凭记忆写地址。",
+                          {"supported": sorted(_SVD_HINTS)})
+    want = (name or "").strip().upper()
+    if not want:
+        return ToolResult(True, f"{peripheral.upper()} 常用寄存器：" + "、".join(regs),
+                          {"peripheral": key, "registers": list(regs)})
+    hit = [r for r in regs if r.upper() == want]
+    if not hit:
+        return ToolResult(False, f"{peripheral.upper()} 里没有 {name}。可用：" + "、".join(regs),
+                          {"peripheral": key, "registers": list(regs)})
+    return ToolResult(True,
+                      f"{peripheral.upper()}.{hit[0]}：具体地址与位域请查芯片手册。"
+                      "本工具只确认寄存器名存在，不给地址（避免编造）。",
+                      {"peripheral": key, "register": hit[0], "address": None,
+                       "note": "地址与位域必须查芯片手册或 SVD 文件"})

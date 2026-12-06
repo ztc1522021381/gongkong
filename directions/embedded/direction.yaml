@@ -1,18 +1,47 @@
 {
   "id": "embedded",
   "name": "嵌入式",
-  "status": "building",
-  "unavailable_reason": "建设中：工具链与验收器尚未接入",
+  "status": "available",
   "icon": "▣",
   "theme": { "primary": "#8a5cf6", "accent": "#f5a524" },
-  "welcome": "嵌入式方向正在建设中。",
-  "suggestions": [],
-  "disclaimer": "尚未开放。接入前不会给出任何结论。",
-  "planned": {
-    "capabilities": ["PlatformIO Core", "cppcheck", "Unity", "Renode", "cmsis-svd"],
-    "verifier": "编译通过 + 静态检查无高危 + 每条需求对应的测试在模拟器里通过 → 通过；缺测试或模拟器缺外设模型 → 未判定",
-    "note": "平台内核与外壳不需改代码就能接入；先写责任边界再接能力。"
+  "welcome": "描述你的固件需求，我写 C 代码、编译、静态检查，并在模拟器里跑单元测试验证。",
+  "suggestions": [
+    "STM32F4 的 GPIO 闪灯：PA5 每 500ms 翻转一次",
+    "UART 回显：收到字节原样发回，带超时保护",
+    "定时器中断：TIM2 每 1ms 触发，计数到 1000 翻转 LED"
+  ],
+  "disclaimer": "模拟器结果不等于真机测试结论；平台不会连接或刷写真实硬件。",
+  "prompt": "prompt.md",
+  "judge": "judge.py",
+  "models": {
+    "enforce": false,
+    "default": "deepseek-chat",
+    "certified": ["deepseek-chat", "qwen-plus", "glm-4-flash", "moonshot-v1-8k", "gpt-4o-mini", "qwen2.5:7b"]
   },
-  "renderers": ["code", "table", "log", "verdict", "acceptance"],
-  "limits": { "max_turns": 20, "run_timeout_s": 600, "tool_timeout_s": 300 }
+  "tools": [
+    { "name": "pio_build", "source": "direction:embedded" },
+    { "name": "pio_check", "source": "direction:embedded" },
+    { "name": "pio_test", "source": "direction:embedded" },
+    { "name": "renode_run", "source": "direction:embedded" },
+    { "name": "lookup_register", "source": "direction:embedded" },
+    { "name": "read_file", "source": "platform" },
+    { "name": "save_file", "source": "platform" }
+  ],
+  "views": [
+    { "id": "sources", "name": "源码", "renderer": "code" },
+    { "id": "build", "name": "构建", "renderer": "log" },
+    { "id": "static", "name": "静态检查", "renderer": "table" },
+    { "id": "tests", "name": "测试", "renderer": "table" },
+    { "id": "devices", "name": "外设", "renderer": "diagram" }
+  ],
+  "renderers": ["code", "table", "log", "verdict", "acceptance", "diff", "file", "diagram"],
+  "limits": { "max_turns": 20, "run_timeout_s": 600, "tool_timeout_s": 300 },
+  "data_dir": "projects",
+  "capabilities": {
+    "platformio": { "min": "6.0", "role": "编译与单元测试", "license": "Apache-2.0" },
+    "renode": { "min": "1.15", "role": "模拟器内跑测试（验证器的证据来源）", "license": "MIT" },
+    "cppcheck": { "min": "2.10", "role": "静态检查", "license": "GPL-3.0", "isolation": "独立进程" },
+    "unity": { "min": "2.6", "role": "单元测试框架", "license": "MIT" },
+    "cmsis-svd": { "min": "0.6", "role": "寄存器定义查询", "license": "Apache-2.0" }
+  }
 }

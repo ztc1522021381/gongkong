@@ -24,7 +24,10 @@ def test_three_directions_loaded():
     dirs = D.load_all(refresh=True)
     assert set(dirs) == {"plc", "embedded", "chem"}
     assert dirs["plc"].available is True
-    assert dirs["embedded"].available is False
+    # 嵌入式已接入（有 judge.py + prompt.md + 工具适配器）
+    assert dirs["embedded"].available is True
+    assert dirs["embedded"].judge_path and dirs["embedded"].judge_path.exists()
+    # 化工仍是占位
     assert dirs["chem"].available is False
 
 
@@ -45,11 +48,16 @@ def test_public_shape_for_frontend():
               "status", "available", "models", "renderers", "views", "tools", "has_judge"):
         assert k in p, k
     assert p["has_judge"] is True
+    # 嵌入式同样有验收器，公共字段齐全
+    e = D.get("embedded").public()
+    for k in ("id", "name", "icon", "theme", "welcome", "suggestions", "disclaimer",
+              "status", "available", "models", "renderers", "views", "tools", "has_judge"):
+        assert k in e, k
+    assert e["has_judge"] is True and e["available"] is True
     # 建设中的方向：前端显示占位，不允许运行
-    for pid in ("embedded", "chem"):
-        q = D.get(pid).public()
-        assert q["available"] is False and q["has_judge"] is False
-        assert q["unavailable_reason"]
+    q = D.get("chem").public()
+    assert q["available"] is False and q["has_judge"] is False
+    assert q["unavailable_reason"]
 
 
 def test_unknown_direction_raises():
