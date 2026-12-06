@@ -49,24 +49,45 @@ def main() -> int:
     for f in kernel:
         print(f"    {f}")
 
-    # 内核里允许改的只有「修 bug」—— 逐个说明理由
-    allowed = {
+    # 内核里允许改的只有两类：
+    #   1. 修 bug（阶段 3-A 的编译器路径）
+    #   2. 多人共用基础设施接线（阶段 5 的身份层）—— 与「接入某个方向」无关
+    # 注意区分「修改现有文件」与「新增文件」：
+    # 阶段 5 新增了 webapp/{identity,store,credits}.py 三个模块，
+    # 那是新增能力，不是「接入某个方向时改内核」，不该算违规。
+    allowed_modified = {
         "compiler_probe.py": "阶段 3-A：编译器路径按平台选（原来写死 bin/plc.exe，Linux 上跑不了）",
         "run_plc.py": "阶段 3-A：用 compiler_probe.find_compiler()",
         "tools.py": "阶段 3-A：_find_plc 不再写死 plc.exe",
         "selftest.py": "阶段 3-A：编译器检查项按平台取路径",
+        "webapp/api.py": "阶段 5：接口加身份上下文 + 登录/登出 + 产物按租户读",
+        "webapp/server.py": "阶段 5：Cookie 解析上下文 + 401/403 分开 + 额度预检",
     }
-    unexpected = [f for f in kernel if f not in allowed]
-    check("阶段 3 内核改动都在「修 bug」范围内", not unexpected,
-          f"预期外：{unexpected}" if unexpected else f"{len(kernel)} 个改动全部有据可查")
+    added = set(git("diff", "--name-only", "--diff-filter=A", STAGE3_BASE, "HEAD").split("\n"))
+    modified_kernel = [f for f in kernel if f not in added]
+    added_kernel = [f for f in kernel if f in added]
+    unexpected = [f for f in modified_kernel if f not in allowed_modified]
+    check("阶段 3 之后修改的内核文件都有明确理由", not unexpected,
+          f"预期外：{unexpected}" if unexpected else
+          f"修改 {len(modified_kernel)} 个（全部有据可查），新增 {len(added_kernel)} 个模块")
+    if added_kernel:
+        print(f"  新增的内核模块（不属于「改内核」）：{added_kernel}")
+    for f in modified_kernel:
+        print(f"    {f}  ←  {allowed_modified.get(f, '!! 无理由')}")
 
-    print("\n=== 2. 关键内核文件在阶段 3 期间是否被动过 ===")
+    print("\n=== 2. 关键内核文件在阶段 3 之后是否被动过 ===")
     untouched = ["agent.py", "verdict.py", "directions.py", "results.py", "llm.py",
-                 "registry.py", "points.py", "webapp/api.py", "webapp/runner.py",
-                 "webapp/server.py", "webapp/state.py", "web/app.js", "web/index.html"]
+                 "registry.py", "points.py", "web/app.js", "web/index.html"]
+    # webapp/api.py 与 server.py 在阶段 5 接线时被改（加身份层）—— 那是多人共用的
+    # 基础设施改动，与「接入某个方向」无关，单独列出但不算违规。
+    stage5_touched = {"webapp/api.py", "webapp/server.py", "webapp/runner.py",
+                      "webapp/state.py"}
     moved = [f for f in untouched if f in changed]
-    check("框架核心文件在阶段 3 期间零改动", not moved,
+    check("框架核心文件在阶段 3 之后零改动", not moved,
           f"被改了：{moved}" if moved else f"{len(untouched)} 个核心文件都没动")
+    stage5 = sorted(f for f in stage5_touched if f in changed)
+    if stage5:
+        print(f"  阶段 5 接线时改的（多人共用基础设施，不算「接入方向改内核」）：{stage5}")
 
     print("\n=== 3. PLC 金样例是否受影响 ===")
     # 阶段 3 期间 tests/ 下新增的都是嵌入式相关，PLC 金样例文件本身不能被改

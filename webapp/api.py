@@ -1,4 +1,4 @@
-﻿"""控制台的 JSON 接口。每个函数返回要序列化成 JSON 的 dict。
+"""控制台的 JSON 接口。每个函数返回要序列化成 JSON 的 dict。
 
 约定：
 - 项目 id 一律过 registry.project_dir() 白名单，非法名抛 ValueError（server 转 400）。
@@ -100,6 +100,74 @@ def project_points(params: dict) -> dict:
     }
 
 
+def auth_status(params: dict | None = None) -> dict:
+    """登录状态与额度（前端据此决定显示登录页还是主界面）。"""
+    from . import identity as I
+
+    return {
+        "required": I.is_required(),
+        "mode": I.auth_mode(),
+        "cookie": I.SESSION_COOKIE,
+    }
+
+
+def auth_me(params: dict, ctx) -> dict:
+    """当前身份与余额。"""
+    from . import credits as C
+    from . import identity as I
+
+    return {
+        "context": ctx.as_dict(),
+        "balance": None if ctx.is_anonymous else C.balance(ctx),
+        "run_cap": C.RUN_CAP,
+        "rates": {"tokens_per_credit": C.TOKENS_PER_CREDIT,
+                  "cpu_seconds_per_credit": C.CPU_SECONDS_PER_CREDIT},
+    }
+
+
+def auth_login(body: dict, user_agent: str = "") -> tuple[dict, str]:
+    """登录。成功返回 (payload, Set-Cookie 头)，失败抛 PermissionError。
+
+    失败时不区分「租户不存在」「用户不存在」「口令错」—— 避免枚举。
+    """
+    from . import identity as I
+
+    tenant = (body.get("tenant") or I.DEFAULT_TENANT).strip()
+    username = (body.get("username") or "").strip()
+    password = body.get("password") or ""
+    if not username or not password:
+        raise ValueError("用户名和口令不能为空")
+    uid = I.authenticate(tenant, username, password)
+    if uid is None:
+        raise PermissionError("租户、用户名或口令不对")
+    sid = I.create_session(tenant, uid, user_agent)
+    cookie = (f"{I.SESSION_COOKIE}={sid}; Path=/; HttpOnly; SameSite=Lax; "
+              f"Max-Age={int(I.SESSION_TTL)}")
+    ctx = I.Context(tenant, uid, sid)
+    I.audit(ctx, "login", username, "登录成功")
+    return {"ok": True, "context": ctx.as_dict()}, cookie
+
+
+def auth_logout(body: dict, user_agent: str = "") -> tuple[dict, str]:
+    """登出：删服务端会话 + 清 Cookie。"""
+    from . import identity as I
+
+    cookie = body.get("_cookie") or ""
+    sid = ""
+    for part in (cookie or "").split(";"):
+        kv = part.strip()
+        if kv.startswith(I.SESSION_COOKIE + "="):
+            sid = kv[len(I.SESSION_COOKIE) + 1:].strip()
+            break
+    if sid:
+        ctx = I.resolve_session(sid)
+        if ctx:
+            I.audit(ctx, "logout", ctx.user_id, "登出")
+        I.destroy_session(sid)
+    clear = f"{I.SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+    return {"ok": True}, clear
+
+
 def directions(params: dict | None = None) -> dict:
     """方向列表与展示配置。前端外壳按这些字段参数化页面，不写死任何方向的样式。"""
     import directions as D
@@ -108,46 +176,45 @@ def directions(params: dict | None = None) -> dict:
 
 
 def artifacts_list(params: dict) -> dict:
-    """某次运行的产物清单（右侧结果面板按类型渲染）。"""
+    """某次运行的产物清单（右侧结果面板按类型渲染）。按租户隔离。"""
     run_id = params.get("run_id") or ""
     if not run_id:
         raise ValueError("缺少 run_id")
-    return {"artifacts": R.list_artifacts(ROOT, _sid(params), run_id)}
+    from . import store
+
+    return {"artifacts": store.list_artifacts(_ctx(params), run_id)}
 
 
 def artifact_get(params: dict) -> dict:
     key = params.get("object_key") or ""
     if not key:
         raise ValueError("缺少 object_key")
-    return {"artifact": R.read_artifact(ROOT, key)}
+    from . import store
+
+    return {"artifact": store.read_artifact(_ctx(params), key)}
 
 
 def runs_list(params: dict) -> dict:
-    """当前会话的运行记录（会话历史用）。"""
-    sid = _sid(params) or "default"
-    base = ROOT / "out" / "sessions" / sid / "runs"
+    """当前租户的运行记录（会话历史用）。按租户隔离。"""
+    from . import store
+
+    ctx = _ctx(params)
+    rows = store.list_runs(ctx, 50)
     out = []
-    if base.is_dir():
-        for d in sorted(base.iterdir(), reverse=True):
-            acc = d / "acceptance.json"
-            if not acc.exists():
-                continue
-            try:
-                pkg = json.loads(acc.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
-                continue
-            out.append({
-                "run_id": pkg.get("run_id") or d.name,
-                "project_id": pkg.get("project_id"),
-                "verdict": pkg.get("verdict"),
-                "verdict_cn": pkg.get("verdict_cn"),
-                "verdict_reason": pkg.get("verdict_reason") or [],
-                "started_at": pkg.get("started_at"),
-                "finished_at": pkg.get("finished_at"),
-                "vertical": (pkg.get("vertical") or {}).get("id"),
-                "artifacts": len(R.list_artifacts(ROOT, sid, d.name)),
-            })
-    return {"runs": out[:50], "session": sid}
+    for r in rows:
+        out.append({
+            "run_id": r["run_id"],
+            "project_id": r["project_id"],
+            "verdict": r["verdict"],
+            "verdict_cn": {"pass": "通过", "fail": "未通过",
+                           "undetermined": "未判定"}.get(r["verdict"], r["verdict"]),
+            "verdict_reason": (r.get("reason") or "").split("；") if r.get("reason") else [],
+            "started_at": r.get("started_at"),
+            "finished_at": r.get("finished_at"),
+            "vertical": r.get("direction"),
+            "artifacts": len(store.list_artifacts(ctx, r["run_id"])),
+        })
+    return {"runs": out, "session": ctx.session_id, "tenant": ctx.tenant_id}
 
 
 def acceptance_latest(params: dict) -> dict:
@@ -533,7 +600,10 @@ def project_delete(body: dict) -> dict:
 
 
 # 路由表：路径 → 函数。GET 的函数收 params（query），POST 的收 body（JSON）。
+# 带租户的接口签名是 (params, ctx)；公开接口只收 params。
 GET_ROUTES = {
+    "/api/auth/status": auth_status,
+    "/api/auth/me": auth_me,
     "/api/directions": directions,
     "/api/projects": projects,
     "/api/runs": runs_list,
@@ -555,6 +625,8 @@ GET_ROUTES = {
 }
 
 POST_ROUTES = {
+    "/api/auth/login": auth_login,
+    "/api/auth/logout": auth_logout,
     "/api/run/ticket": run_ticket,
     "/api/replay": replay_run,
     "/api/signal/analyze": signal_analyze,
@@ -580,4 +652,46 @@ POST_ROUTES = {
     "/api/project/delete": project_delete,
 }
 for _act in ("accept", "rollback", "restore"):
-    POST_ROUTES["/api/code/" + _act] = (lambda act: (lambda body: code_action(act, body)))(_act)
+    POST_ROUTES["/api/code/" + _act] = (lambda act: (lambda body, ctx=None: code_action(act, body)))(_act)
+
+# 不需要身份的接口（登录前也要能访问）
+PUBLIC_GET = frozenset({"/api/auth/status", "/api/directions"})
+PUBLIC_POST = frozenset({"/api/auth/login", "/api/auth/logout"})
+
+
+def _with_ctx(fn):
+    """给只收一个参数的接口包上 ctx。
+
+    逐个改 38 个函数体风险大（容易漏改、容易改错），用适配器统一处理：
+    签名变成 (params, ctx)，但函数体不用动 —— 它内部用的是 _sid(params)
+    取 session，租户过滤由 store 层负责（那里已经强制要 Context）。
+
+    刻意不用 functools.wraps：它会复制原函数签名（1 个参数），
+    让 inspect 看到与实际行为不符的签名，掩盖「这个接口其实收 ctx」这件事。
+    """
+    def wrapper(params, ctx=None):
+        # 把上下文塞进 params，函数内部用 _ctx(params) 取
+        p = dict(params or {})
+        p["_ctx"] = ctx
+        return fn(p)
+    wrapper.__name__ = getattr(fn, "__name__", "route")
+    wrapper.__doc__ = getattr(fn, "__doc__", None)
+    return wrapper
+
+
+for _p, _fn in list(GET_ROUTES.items()):
+    # 已经收 ctx 的（auth_me）与公开接口都不包装
+    if _p in PUBLIC_GET or _p == "/api/auth/me":
+        continue
+    GET_ROUTES[_p] = _with_ctx(_fn)
+for _p, _fn in list(POST_ROUTES.items()):
+    if _p in PUBLIC_POST or _p in ("/api/code/accept", "/api/code/rollback", "/api/code/restore"):
+        continue
+    POST_ROUTES[_p] = _with_ctx(_fn)
+
+
+def _ctx(params: dict | None):
+    """从 params 里取上下文（由 _with_ctx 塞进来）。"""
+    from . import identity as I
+
+    return (params or {}).get("_ctx") or I.anonymous_context((params or {}).get("session") or "")

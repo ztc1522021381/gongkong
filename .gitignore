@@ -21,6 +21,12 @@ projects/*/tests.last.json
 accept.jsonl
 out/runs/
 
+# 阶段 5 多人共用：身份库与按租户分的业务数据（运行时生成）
+out/platform.db
+out/platform.db-wal
+out/platform.db-shm
+out/tenants/
+
 # 依赖目录（dsh-plugin/node_modules 以前被提交进了仓库）
 node_modules/
 

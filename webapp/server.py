@@ -14,8 +14,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import api, state
+from . import api, identity, state
 from .common import is_project
+from .identity import Unauthenticated
 from .runner import run_selftest_blocking, run_task_blocking
 from .security import META_PLACEHOLDER, TOKEN, Forbidden, check_host, check_read, check_write
 
@@ -61,9 +62,23 @@ class Handler(BaseHTTPRequestHandler):
     def _fail(self, status: int, message: str) -> None:
         self._send_json(status, {"error": message})
 
+    def _context(self, params: dict | None = None):
+        """解析请求的身份上下文。
+
+        DSH_AUTH=required 时拿不到上下文就 401（不继续执行）；
+        off 时退化成匿名上下文（单机/CLI/CI 兼容）。
+        """
+        hint = (params or {}).get("session") or ""
+        return identity.context_from_request(dict(self.headers), hint)
+
     def _error(self, exc: Exception) -> None:
-        """接口异常 → 状态码。"""
-        if isinstance(exc, FileNotFoundError):
+        """接口异常 → 状态码。
+
+        未登录必须是 401（不是 403）：401 告诉客户端「去登录」，403 是「登录了但没权限」。
+        """
+        if isinstance(exc, Unauthenticated):
+            self._fail(401, str(exc))
+        elif isinstance(exc, FileNotFoundError):
             self._fail(404, str(exc))
         elif isinstance(exc, PermissionError):
             self._fail(403, str(exc))
@@ -114,15 +129,26 @@ class Handler(BaseHTTPRequestHandler):
                 self._fail(403, str(e))
                 return
             params = _qs(qs)
+            try:
+                ctx = self._context(params)
+            except Unauthenticated as e:
+                self._fail(401, str(e))
+                return
             self._stream(params.get("task", "q1"), params.get("prompt") or None,
-                         params.get("direction") or None, params.get("session") or None)
+                         params.get("direction") or None, params.get("session") or None,
+                         ctx)
             return
         fn = api.GET_ROUTES.get(path)
         if fn is None:
             self._fail(404, "not found")
             return
+        params = _qs(qs)
         try:
-            payload = fn(_qs(qs))
+            # 公开接口（登录、方向列表）不需要身份
+            if path in api.PUBLIC_GET:
+                payload = fn(params)
+            else:
+                payload = fn(params, self._context(params))
         except Exception as exc:  # noqa: BLE001 - 统一映射
             self._error(exc)
             return
@@ -166,15 +192,32 @@ class Handler(BaseHTTPRequestHandler):
             self._fail(404, "not found")
             return
         try:
-            payload = fn(req)
+            # 登录/登出不需要已有身份；其余写接口都要
+            if path in api.PUBLIC_POST:
+                # 登出要读 Cookie 才能删服务端会话 —— Cookie 在请求头里，不在 body 里
+                req = dict(req)
+                req["_cookie"] = self.headers.get("Cookie") or ""
+                payload, cookie = fn(req, self.headers.get("User-Agent") or "")
+            else:
+                payload, cookie = fn(req, self._context(req)), None
         except Exception as exc:  # noqa: BLE001 - 统一映射
             self._error(exc)
             return
-        self._send_json(409 if payload.get("conflict") else 200, payload)
+        status = 409 if payload.get("conflict") else 200
+        if cookie:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Set-Cookie", cookie)
+            self.send_header("Content-Length", str(len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))))
+            self.end_headers()
+            self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        else:
+            self._send_json(status, payload)
 
     # ------------------------------------------------------------------ SSE --
     def _stream(self, task: str, prompt: str | None = None, direction: str | None = None,
-                session: str | None = None) -> None:
+                session: str | None = None, ctx=None) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -183,6 +226,16 @@ class Handler(BaseHTTPRequestHandler):
 
         if task != "selftest" and not is_project(task):
             self.wfile.write(b'data: {"kind":"fatal","message":"unknown task"}\n\n')
+            return
+
+        # 额度预检：不够就不让运行开始（匿名模式豁免）
+        try:
+            from . import credits
+            credits.precheck(ctx or identity.anonymous_context(session or "local"))
+        except Exception as e:  # noqa: BLE001 - 额度不足要明确告诉前端
+            msg = f"额度不足，无法运行：{e}" if "额度" in str(e) else f"额度检查失败：{e}"
+            self.wfile.write(("data: " + json.dumps({"kind": "fatal", "message": msg},
+                                                    ensure_ascii=False) + "\n\n").encode("utf-8"))
             return
 
         # 方向必须是 available：建设中的方向不跑（没有验收器就没有结论）
@@ -208,7 +261,10 @@ class Handler(BaseHTTPRequestHandler):
         if task == "selftest":
             t = threading.Thread(target=run_selftest_blocking, args=(q,), daemon=True)
         else:
-            t = threading.Thread(target=run_task_blocking, args=(task, q, prompt, direction, session), daemon=True)
+            t = threading.Thread(
+                target=run_task_blocking,
+                args=(task, q, prompt, direction, session, ctx),
+                daemon=True)
         t.start()
 
         try:

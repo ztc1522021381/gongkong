@@ -66,6 +66,12 @@ def is_required() -> bool:
 
 
 # ---------------------------------------------------------------- 上下文 ---
+class Unauthenticated(PermissionError):
+    """未登录或会话过期。映射成 401（不是 403）—— 401 告诉客户端「去登录」，
+    403 是「登录了但没权限」。两者语义不同，混用会让前端不知道该跳登录页还是报错。
+    """
+
+
 @dataclass(frozen=True)
 class Context:
     """一个请求的身份上下文。所有业务查询都必须带它。"""
@@ -303,7 +309,7 @@ def context_from_request(headers: dict, session_hint: str = "") -> Context:
             break
     ctx = resolve_session(sid)
     if ctx is None:
-        raise PermissionError("未登录或会话已过期")
+        raise Unauthenticated("未登录或会话已过期")
     return ctx
 
 
