@@ -20,13 +20,14 @@ gongkong/
 ├── directions.py              方向注册表：扫描 directions/ 自动加载
 ├── directions/
 │   ├── plc/                   direction.yaml · prompt.md · judge.py
-│   ├── embedded/              建设中占位
-│   └── chem/                  建设中占位（含责任边界）
+│   ├── embedded/              direction.yaml · prompt.md · judge.py · tools.py · renode.py · samples/
+│   └── chem/                  建设中占位
 ```
 
 **加方向不改内核**：往 `directions/` 加一个目录就行，内核（agent 循环、llm、
 工具注册与治理层、verdict 三态框架）一行都不用改。
-`tools/check_direction_extensibility.py` 验证这一点。
+`tools/check_direction_extensibility.py` 验证这一点，
+`tools/check_stage3_isolation.py` 核对「接入嵌入式期间内核改动数 = 0」。
 
 ### 三条硬规则
 
@@ -36,10 +37,55 @@ gongkong/
    `timeseries` / `verdict` / `acceptance` / `log` / `file` / `diff` / `diagram` / `markdown`）。
 3. **方向 id 必须与目录名一致**，且在白名单内。
 
+### 嵌入式方向（v16 阶段 3）
+
+判据与 PLC 同构（规则四态 + 整次三态），但「规则」的含义不同：
+PLC 的规则是**联锁**（触发条件 + 期望），嵌入式的规则是**需求**，
+每条需求必须有对应的单元测试。
+
+| 规则四态 | 嵌入式含义 |
+|---|---|
+| `executed_pass` | 有测试，测试在模拟器里通过 |
+| `executed_fail` | 有测试，测试失败 |
+| `unparseable` | 需求文本空，或引用的测试不存在 |
+| `uncovered` | 需求没测试 / 测试被跳过 / 运行中断没跑到 |
+
+三态判据：
+
+```
+编译失败 或 测试失败 或 静态检查有高危     → 未通过
+需求没对应测试 / 模拟器缺外设模型 / 零需求  → 未判定
+编译通过 + 静态无高危 + 每条需求测试通过    → 通过
+```
+
+**能力**：PlatformIO 6.2.0（编译/测试/静态检查）+ Renode 1.17.1（真实 ARM 固件 +
+67 个 STM32F4 外设模型）+ Unity 2.6.1 + cppcheck 2.11。
+
+**金样例**（`directions/embedded/samples/`，实测 22 个测试、6 条需求全覆盖）：
+`gpio_blink`（GPIO 闪灯）、`uart_echo`（回显 + 溢出 + 超时）、`timer_irq`（定时器中断）。
+
+**负向验证**（5 种破坏必须被抓）：
+
+| 破坏 | 期望 | 实测 |
+|---|---|---|
+| 引入越界写（缓冲满还写） | fail | ✓ |
+| 翻转周期算错（1000→1001） | fail | ✓ |
+| 删掉一条需求的测试引用 | undetermined | ✓ |
+| 删掉 `requirements.json` | undetermined | ✓ |
+| 引入未初始化变量 | fail | ✓ |
+
+两个「空真」漏洞已修：
+- **零需求判通过** —— 没有 `requirements.json` 时「每条需求都被覆盖」是空真，
+  与阶段 0 修的「空规则集得通过」同类。零需求一律未判定。
+- **已抓到的测试失败被稀释成未判定** —— `pio test` 失败后 SIGHUP 提前退出，
+  后续测试不出现在输出里，原实现把「没出现」当「测试不存在」。改为：
+  正常运行但测试不存在 → `unparseable`；运行中断没跑到 → `uncovered`；
+  已抓到任何失败 → `executed_fail` 优先，绝不被稀释。
+
 ### 建设中方向
 
-嵌入式与化工当前是 `status: building`：控制台显示「建设中」占位，**不允许运行**，
-`/api/run` 会明确拒绝并说明原因。化工方向的责任边界写在
+化工当前是 `status: building`：控制台显示「建设中」占位，**不允许运行**，
+`/api/run` 会明确拒绝并说明原因。责任边界写在
 `directions/chem/direction.yaml` 的 `planned.responsibility_boundary` 里 ——
 不输出可直接用于现场的报警值/联锁值/安全阀整定值，不替代 HAZOP/LOPA/SIL 定级。
 
@@ -281,8 +327,9 @@ gongkong/
 ├── web/                       index.html + app.js（原生 JS，无构建）
 ├── directions.py              方向注册表：扫描 directions/ 自动加载，无 judge 不得上架
 ├── directions/plc/            direction.yaml · prompt.md · judge.py（第一个方向）
-├── directions/embedded/       建设中占位
+├── directions/embedded/       direction.yaml · prompt.md · judge.py · tools.py · renode.py · samples/（三个金样例）
 ├── directions/chem/           建设中占位（含责任边界）
+├── deploy/setup_linux.sh      Linux 一键部署（装依赖 + 拉编译器 + 验证判定链）
 ├── verdict.py                 结论模型：规则四态 + 整次三态 + 结构化校验 + 验收包（全仓唯一的「通过」定义）
 ├── compiler_probe.py          编译器可用性探针（识别 LFS 指针 / 缺失 / 过小）
 ├── agent.py                   loop（无花招）；提示词按方向读 directions/<id>/prompt.md
@@ -296,7 +343,7 @@ gongkong/
 ├── proxy.py                   OpenAI 兼容代理（--dsh / --mock / 直连）
 ├── mcp_server.py              MCP stdio 服务器（零依赖）
 ├── selftest.py                离线自检（CLI 与控制台共用）
-├── tools/                     migrate_specs.py 结构化迁移 · check_cases.py 实跑用例 · check_undetermined.py 未判定底线 · e2e_check.py 端到端 · trace_case.py 单用例轨迹 · check_direction_extensibility.py 方向扩展性 · freeze_golden.py 金样例快照
+├── tools/                     migrate_specs.py 结构化迁移 · check_cases.py 实跑用例 · check_undetermined.py 未判定底线 · e2e_check.py 端到端 · trace_case.py 单用例轨迹 · check_direction_extensibility.py 方向扩展性 · check_stage2.py 前端模块与产物 · check_browser.mjs 无头浏览器实测 · check_stage3_isolation.py 接入方向不改内核 · freeze_golden.py 金样例快照
 ├── tests/                     pytest：纯 Python 部分不需要 plc.exe，编译器相关按 compiler_status 真跳过
 │   └── golden/                判定链金样例快照
 ├── dsh-plugin/                DSH 插件（含 engine/bridge.py；engine/layout.py 只是转发根目录那份）
@@ -514,15 +561,39 @@ gongkong/
 ### 实测数字
 
 ```
-pytest                    218 passed
+pytest                    319 passed
 selftest.py               12/12 通过（编译器 sha256=26b8a0f8…）
 test_bridge.py            7/7 通过
 tools/check_cases.py      22 条用例全绿 · 变异 62/217 · 19 条联锁全覆盖
 tools/check_undetermined.py  4 个项目全部 undetermined，工具文案无「仿真通过」
 tools/e2e_check.py        12/12 通过（Host 白名单 / 三道写校验 / ticket 单次使用 / 接受闸门 / 审计）
 tools/check_direction_extensibility.py  10/10（新增方向只加目录，未改内核）
+tools/check_stage2.py     20/20（前端模块可取、路径越界被拒、产物读写）
+tools/check_browser.mjs   42/42（无头浏览器实测：渲染器、面板、方向切换）
+tools/check_stage3_isolation.py  8/8（阶段 3 期间内核改动数 = 0）
 tests/test_golden_verdict_chain.py  25 项（判定链金样例）
+tests/test_embedded_direction.py    37 项（需求四态 / 三态 / 输出解析 / 寄存器查询）
+tests/test_embedded_samples.py      25 项（金样例结构完整性）
+tests/test_embedded_renode.py       17 项（Renode 接入契约）
 ```
+
+### Linux 引擎（内网服务器平台）
+
+内网服务器是 Linux（TC 拍板）。用官方 `plc-linux-x86_64` 实测，
+**结论与 Windows 逐项一致**：
+
+| 项 | Windows | Linux |
+|---|---|---|
+| pytest | 通过 | 通过 |
+| 22 条用例 | 全绿 | 全绿 |
+| 变异 | 62/217（17/40、7/40、12/70、26/67） | 逐项相同 |
+| 无激励 | 4 项目全未判定 | 4 项目全未判定 |
+| selftest | 12/12 | 12/12 |
+
+部署：`bash deploy/setup_linux.sh`（装依赖 + 拉编译器 + 验证判定链）。
+
+**llvmlite 必须 ≥ 0.44**（LLVM 15+ 默认 opaque pointers）。0.42 与 RuSTy 1.0.8 的 IR
+不兼容，报 `warning: ptr type is only supported in -opaque-pointers mode`，仿真会失败。
 
 ---
 
@@ -555,3 +626,8 @@ MIT，见 [LICENSE](LICENSE)。
 | 2026-12-05 | v15 | **工业级改进方案落地**：结论三态与规则四态（`verdict.py`）贯通工具/收尾/统计/界面；19 条联锁全部结构化（4 条曾静默跳过）；22 条激励用例进主闭环 + 变异自检；验收包 `acceptance.json` 落盘；接受候选版闸门 + 强制审计；编译器 LFS 指针识别 + 双 CI job；Host 白名单 + `/api/run` 一次性 ticket；趋势页强制「演示」徽章；agent 提示词改为「只有 verdict=pass 才允许宣称完成」；`run_tests` 进收尾；水罐补 `Fault` 实现 |
 | 2026-12-05 | v16 阶段 0 | **全仓只剩一处「通过」定义**：`decide_verdict(rules=[])` 空规则集返回 pass 的漏洞修掉（要求条数等于规格声明）；CI `pipefail`；验收包不接受调用方传入 + 接受时比对 `code_sha256`；`eval.py` 与 `dsh-plugin` 改为读统一判定；删 `specgen` 重复的 `scenario_ok`；`selftest` UTF-8 输出；判定链金样例 25 项 |
 | 2026-12-05 | v16 阶段 1 | **多方向骨架**：`directions/` + `direction.yaml` 规范 + 加载器；PLC 提示词与验收器搬进 `directions/plc/`；嵌入式与化工占位（含化工责任边界）；无 `judge.py` 不得上架；方向不能自带前端代码；超时不再回放旧记录（录播删除）；状态按 `(session, task)` 隔离；前端方向切换 + 模型下拉 + 方向欢迎区 |
+| 2026-12-05 | v16 阶段 2 | **通用外壳**：结果类型契约（10 种，SVG 服务端净化）+ 产物落盘；`app.js` 拆模块（core/state/renderers/panel/directions）；右侧结果预览区按类型渲染；左栏会话历史；工具面板不做（Agent 自己决定）；`/api/artifacts` `/api/artifact` `/api/runs` |
+| 2026-12-06 | v16 阶段 3-A/B | **Linux 平台**：编译器路径按平台选（原写死 `bin/plc.exe`）；`deploy/setup_linux.sh` 一键部署；CI 新增 `linux-engine` job 真跑判定链。实测结论与 Windows 逐项一致（变异 62/217 完全相同） |
+| 2026-12-06 | v16 阶段 3-C | **嵌入式方向包**：需求四态 + 三态验收器（PlatformIO/cpptchek/Renode/Unity）；修掉两个空真漏洞（零需求判通过、已抓到的失败被稀释成未判定）；`pio check` 补扫 `lib/`（原本只扫 `src/`，漏掉被测代码） |
+| 2026-12-06 | v16 阶段 3-D | **嵌入式金样例**：gpio_blink / uart_echo / timer_irq（22 测试、6 需求全覆盖）+ 5 种破坏的负向验证全部被抓 |
+| 2026-12-06 | v16 阶段 3-E | **Renode 接入**：真实 ARM 固件端到端（PlatformIO 编 ELF → Renode 加载 STM32F4 → 读外设寄存器）；67 个外设实例、外设名解析、缺模型判未判定 |
