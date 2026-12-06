@@ -294,20 +294,77 @@ def build(project_dir: Path, env: str | None = None) -> ToolResult:
     })
 
 
+def _which_cppcheck() -> str | None:
+    """找 cppcheck：PATH > PlatformIO 装的 tool-cppcheck。
+
+    PlatformIO 把 cppcheck 放在 ~/.platformio/packages/tool-cppcheck/，不在 PATH 里。
+    """
+    p = _which("cppcheck")
+    if p:
+        return p
+    import os
+
+    for base in (os.environ.get("PLATFORMIO_CORE_DIR"),
+                 str(Path.home() / ".platformio"), "/root/.platformio"):
+        if not base:
+            continue
+        cand = Path(base) / "packages" / "tool-cppcheck" / "cppcheck"
+        if cand.exists():
+            return str(cand)
+    return None
+
+
 def check(project_dir: Path, env: str | None = None) -> ToolResult:
-    """静态检查。返回按级别分类的发现。"""
+    """静态检查。返回按级别分类的发现。
+
+    关键：pio check 默认只扫 src/，**不扫 lib/** —— 而被测代码通常在 lib/ 下
+    （pio test 只链 lib/ 与 test/，不链 src/）。实测漏掉未初始化变量就是这个原因。
+    所以这里除了 pio check，还直接用 cppcheck 补扫 lib/ 与 test/。
+    """
     st = toolchain_status()
     if not st["ok"]:
-        return ToolResult(False, f"工具链不完整，缺：{', '.join(st['missing'])}", {"toolchain": st})
+        return ToolResult(False, f"工具链不完整，缺：{', '.join(st['blocking_missing'])}",
+                          {"toolchain": st})
+    findings: list[dict] = []
+    raw_parts: list[str] = []
+
+    # 1. pio check（扫 src/，配置来自 platformio.ini）
     cmd = ["pio", "check"]
     if env:
         cmd += ["-e", env]
     try:
         proc = _run(cmd, project_dir, CHECK_TIMEOUT, "pio check")
+        out = (proc.stdout or "") + (proc.stderr or "")
+        raw_parts.append(out)
+        findings.extend(_parse_cppcheck(out))
     except EmbeddedError as e:
-        return ToolResult(False, str(e), {"toolchain": st})
-    out = (proc.stdout or "") + (proc.stderr or "")
-    findings = _parse_cppcheck(out)
+        raw_parts.append(str(e))
+
+    # 2. 补扫 lib/ 与 test/（pio check 覆盖不到）
+    extra_dirs = [d for d in ("lib", "test") if (project_dir / d).is_dir()]
+    cc = _which_cppcheck()
+    if extra_dirs and cc:
+        try:
+            proc = _run([cc, "--enable=warning,style,performance,portability",
+                         "--inline-suppr", "--error-exitcode=0", *extra_dirs],
+                        project_dir, CHECK_TIMEOUT, "cppcheck")
+            out = (proc.stdout or "") + (proc.stderr or "")
+            raw_parts.append(out)
+            findings.extend(_parse_cppcheck(out))
+        except EmbeddedError as e:
+            raw_parts.append(str(e))
+
+    # 去重（pio check 与补扫可能都报同一处）
+    seen: set[tuple] = set()
+    uniq: list[dict] = []
+    for f in findings:
+        key = (f.get("file"), f.get("line"), f.get("id") or f.get("message"))
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(f)
+    findings = uniq
+
     blocking = [f for f in findings if f["severity"] == "error"]
     ok = not blocking
     if ok:
@@ -318,7 +375,8 @@ def check(project_dir: Path, env: str | None = None) -> ToolResult:
         msg = f"静态检查发现 {len(blocking)} 个高危问题，必须修：\n{head}"
     return ToolResult(ok, msg, {
         "findings": findings[:200], "blocking": len(blocking),
-        "toolchain": st, "raw_tail": out[-1500:],
+        "scanned": ["src"] + extra_dirs, "cppcheck": cc,
+        "toolchain": st, "raw_tail": "\n".join(raw_parts)[-1500:],
     })
 
 
@@ -368,6 +426,14 @@ def test(project_dir: Path, env: str | None = None) -> ToolResult:
         sys.modules.pop("embedded_judge", None)
 
     recs = judge.requirement_records(reqs, tests, run_aborted=aborted)
+    # 静态检查也要进验收判据：编译通过 ≠ 代码安全。
+    # 单独跑 check()（它会补扫 lib/ 与 test/），把高危发现交给 judge。
+    static_findings: list[dict] = []
+    try:
+        cr = check(project_dir, env)
+        static_findings = cr.data.get("findings") or []
+    except Exception as e:  # noqa: BLE001 - 静态检查失败不能吞掉结论，但要留痕
+        sys.stderr.write(f"[embedded] 静态检查失败：{type(e).__name__}: {e}\n")
     # 编译是否通过：看 pio test 有没有先编译成功
     built = not re.search(r"\berror\b.*\bcompil", out, re.I) and proc.returncode in (0, 1)
     dec = judge.decide(
@@ -377,7 +443,7 @@ def test(project_dir: Path, env: str | None = None) -> ToolResult:
         validate_ok=built,
         consistency_ok=True,
         compiler={"ok": bool(st["available"].get("gcc")), "reason": None},
-        static_findings=[],
+        static_findings=static_findings,
         requirements_declared=len(reqs),
     )
     verdict = dec["verdict"]
@@ -408,6 +474,8 @@ def test(project_dir: Path, env: str | None = None) -> ToolResult:
         "rules_summary": counts,
         "rules_blocking": counts["rules_unparseable"] + counts["rules_uncovered"] > 0,
         "missing_peripherals": missing_periph, "toolchain": st,
+        "static_findings": static_findings,
+        "static_blocking": sum(1 for f in static_findings if f.get("severity") == "error"),
         "raw_tail": out[-1500:],
     })
 

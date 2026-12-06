@@ -1,0 +1,24 @@
+{
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "text": "UART 收到的字节原样发回，顺序不变",
+      "test_ids": ["test_echoes_bytes_in_order", "test_empty_buffer_sends_nothing"],
+      "peripherals": ["uart"]
+    },
+    {
+      "id": "REQ-2",
+      "text": "缓冲满时丢弃多余字节，不越界写；空指针不崩",
+      "test_ids": ["test_buffer_full_drops_extra", "test_take_respects_capacity",
+                   "test_null_safe"],
+      "peripherals": ["uart"]
+    },
+    {
+      "id": "REQ-3",
+      "text": "10ms 内收不到完整帧就报超时错误",
+      "test_ids": ["test_push_resets_timeout", "test_timeout_reported",
+                   "test_not_timed_out_with_data"],
+      "peripherals": ["uart"]
+    }
+  ]
+}

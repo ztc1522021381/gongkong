@@ -26,3 +26,13 @@ node_modules/
 
 # dsh-plugin 里的引擎副本：由 setup.ps1 从 bin/plc.exe 复制，避免同一份 122MB 文件入库两次
 dsh-plugin/engine/plc.exe
+dsh-plugin/engine/plc
+
+# Linux 编译器（152MB）：由 deploy/setup_linux.sh 下载，不入库
+bin/plc
+!bin/plc.exe
+
+# 嵌入式方向金样例的 PlatformIO 构建产物（可再生）
+.pio/
+.pioenvs/
+.vscode/

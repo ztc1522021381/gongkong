@@ -1,0 +1,13 @@
+{
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "text": "PA5 每 500ms 翻转一次（仿真时间基 1ms/tick，即 500 tick）",
+      "test_ids": ["test_first_period_low", "test_second_period_high",
+                   "test_stable_within_period", "test_returns_to_initial_after_4_periods",
+                   "test_flip_boundary_exact", "test_idempotent",
+                   "test_state_only_depends_on_tick"],
+      "peripherals": ["gpio"]
+    }
+  ]
+}

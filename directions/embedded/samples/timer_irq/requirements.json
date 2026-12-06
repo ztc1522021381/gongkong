@@ -1,0 +1,17 @@
+{
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "text": "TIM2 每 1ms 触发一次中断，计数到 1000 时翻转 LED",
+      "test_ids": ["test_counts_every_irq", "test_no_flip_before_1000",
+                   "test_flips_at_1000", "test_returns_after_2000"],
+      "peripherals": ["tim", "gpio"]
+    },
+    {
+      "id": "REQ-2",
+      "text": "翻转周期精确为 1000 tick，不漏拍不漂移；空指针不崩",
+      "test_ids": ["test_no_missed_flip", "test_flip_period_exact", "test_null_safe"],
+      "peripherals": ["tim"]
+    }
+  ]
+}
