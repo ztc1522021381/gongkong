@@ -800,6 +800,13 @@ async function runAgent(task, prompt) {
   // /api/run 现在要一次性 ticket（EventSource 不能带自定义头，走 query）
   const tk = await postJSON("/api/run/ticket", {});
   if (tk.error || !tk.ticket) {
+    // 未登录（401）要弹登录框，不是报「ticket 失败」
+    if (/未登录|会话已过期|401/.test(String(tk.error || ""))) {
+      $("verdict").textContent = "需要登录"; $("verdict").style.color = "var(--warn)";
+      if ($("loginMask")) $("loginMask").style.display = "";
+      doneAgent(false, "需要登录后才能调用其他模型");
+      return;
+    }
     $("verdict").textContent = "出错"; $("verdict").style.color = "var(--bad)";
     doneAgent(false, "申请运行 ticket 失败：" + (tk.error || "未知错误"));
     return;
@@ -863,9 +870,21 @@ async function runAgent(task, prompt) {
         doneAgent(v === "pass", "", m.degraded, v);
         break;
       }
-      case "fatal":
-        es.close(); addStep("bad", "✖", "错误：" + m.message); $("verdict").textContent = "出错"; $("verdict").style.color = "var(--bad)"; doneAgent(false, m.message);
+      case "fatal": {
+        es.close();
+        // 额度不足是「没跑成」，不是「程序错」——不能显示成红色出错
+        const credit = /额度/.test(m.message || "");
+        if (credit) {
+          addStep("warn", "⏱", "额度不足，运行未开始：" + m.message);
+          $("verdict").textContent = "未判定（额度用尽）"; $("verdict").style.color = "var(--warn)";
+          doneAgent(false, "额度不足，本次没有结论（未判定，不是未通过）");
+        } else {
+          addStep("bad", "✖", "错误：" + m.message);
+          $("verdict").textContent = "出错"; $("verdict").style.color = "var(--bad)";
+          doneAgent(false, m.message);
+        }
         break;
+      }
     }
   };
   es.onerror = () => {
@@ -882,6 +901,7 @@ async function doneAgent(ok, msg, degraded, verdict) {
   if (S.agentTraces === 0 && !ok && !msg && !degraded) speak("Agent 没跑完：确认模型代理（18080）已启动", true);
   await loadCode(); await loadStatsHistory(); await loadAcceptance(); loadFaultRows();
   await loadRuns();   // 会话历史刷新
+  await refreshMe();  // 余额可能变了（这次运行扣了额度）
   if (msg) speak(msg, true);
   renderTop();
 }
@@ -1503,6 +1523,10 @@ getJSON("/api/llm/config").then(r => { LLM = r; heroSync(); }).catch(() => {});
   const q = new URLSearchParams(location.search);
   const hv = (location.hash || "").replace("#", "") || q.get("view");
   if (hv && $("v-" + hv)) showView(hv);
+  // 先问后端要不要登录：只有配了自己的 key/反代时才有账户 UI
+  await loadAuthStatus();
+  bindAuthUI();
+  await refreshMe();
   await loadDirections();                 // 先加载方向：主题、欢迎区、可用视图都跟着它
   await loadProjects(q.get("task") || "q1");
   await loadTask(q.get("task") || (S.projects[0] || {}).id || "q1");

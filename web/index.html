@@ -82,6 +82,12 @@
   .runrow .nm{display:block;font-size:12px;margin:2px 0}
   .runrow .ms{font-size:10.5px;color:var(--dim)}
 
+  /* 顶栏账户区：只在配了自己的 key/反代时显示 */
+  .acct{display:flex;align-items:center;gap:6px}
+  .acct-bal{font-size:12px;color:var(--text);background:var(--s2);border:1px solid var(--line);
+            border-radius:var(--r2);padding:4px 8px;font-family:Consolas,monospace}
+  .acct-user{font-size:11.5px;color:var(--dim)}
+
   /* ---------------- 右侧结果预览区（阶段 2）---------------- */
   #resultPanel{flex:none;width:0;overflow:hidden;background:var(--s1);border-left:1px solid var(--line);
                transition:width var(--t);display:flex;flex-direction:column}
@@ -590,6 +596,13 @@
   <select id="projSel" title="项目"></select>
   <select id="modelSel" title="模型（认证清单内）"></select>
   <span class="spacer"></span>
+  <!-- 只有配了自己的 key/反代时才显示（默认隐藏）：自用模型没有余额与登录概念 -->
+  <span id="acctBox" class="acct" style="display:none">
+    <span class="acct-bal" id="acctBal" title="平台内部额度">—</span>
+    <button class="ghost" id="btnVendorBal" title="查模型厂商的真实余额">查厂商余额</button>
+    <span class="acct-user" id="acctUser"></span>
+    <button class="ghost" id="btnLogout">登出</button>
+  </span>
   <button class="ghost" id="btnImport">导入 .st</button>
   <input type="file" id="fileIn" accept=".st,.txt,.iec" hidden>
   <button class="ghost" id="btnLlm">模型配置</button>
@@ -602,6 +615,19 @@
   <div class="db-welcome" id="dirWelcome"></div>
   <div class="db-sugs" id="dirSugs"></div>
   <div class="db-note" id="dirNote"></div>
+</div>
+
+<!-- 登录遮罩：只在「配了自己的 key/反代」且未登录时出现。平台默认模型不需要登录。 -->
+<div id="loginMask" class="modal-mask" style="display:none">
+  <div class="modal">
+    <h3>登录</h3>
+    <div class="db-note" style="margin:0 0 10px">当前模型是「其他模型」（自己配的 key 或反代），需要登录以记录用量。</div>
+    <div class="frow"><label>租户</label><input id="lgTenant" placeholder="default" value="default"></div>
+    <div class="frow"><label>用户名</label><input id="lgUser" autocomplete="username"></div>
+    <div class="frow"><label>口令</label><input id="lgPass" type="password" autocomplete="current-password"></div>
+    <div class="frow" id="lgStatus">—</div>
+    <div class="btns"><button id="lgGo" class="primary">登录</button></div>
+  </div>
 </div>
 
 <div id="llmMask" class="modal-mask" style="display:none">
@@ -1093,12 +1119,14 @@
 <div id="dropMask"><div>松开鼠标 · 导入为项目</div></div>
 <!-- 模块化前端（阶段 2）：加载顺序即依赖顺序
      core（$ / esc / 请求封装 / 会话）→ state（S）→ renderers（平台渲染器）
-     → panel（右侧结果区）→ directions（方向切换）→ app（业务逻辑） -->
+     → panel（右侧结果区）→ directions（方向切换）→ account（账户区）
+     → app（业务逻辑） -->
 <script src="/js/core.js"></script>
 <script src="/js/state.js"></script>
 <script src="/js/renderers.js"></script>
 <script src="/js/panel.js"></script>
 <script src="/js/directions.js"></script>
+<script src="/js/account.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

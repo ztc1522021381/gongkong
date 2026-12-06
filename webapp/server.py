@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import api, identity, state
+from . import api, identity, llm_scope, state
 from .common import is_project
 from .identity import Unauthenticated
 from .runner import run_selftest_blocking, run_task_blocking
@@ -65,10 +65,17 @@ class Handler(BaseHTTPRequestHandler):
     def _context(self, params: dict | None = None):
         """解析请求的身份上下文。
 
-        DSH_AUTH=required 时拿不到上下文就 401（不继续执行）；
-        off 时退化成匿名上下文（单机/CLI/CI 兼容）。
+        三种情形：
+          1. 平台默认模型（没配 config/llm.json）→ 匿名上下文，不登录、不扣额度
+          2. 配了自己的 key/反代 + DSH_AUTH=required → 拿不到 Cookie 就 401
+          3. 配了自己的 key/反代 + DSH_AUTH=off → 匿名上下文（单机/CLI 兼容）
+
+        判据是「有没有配自定义模型」，不是「地址是不是本机」——
+        用户不部署自己的模型，本机反代也是调别人的服务。
         """
         hint = (params or {}).get("session") or ""
+        if not llm_scope.needs_identity(str(ROOT)):
+            return identity.anonymous_context(hint)
         return identity.context_from_request(dict(self.headers), hint)
 
     def _error(self, exc: Exception) -> None:
@@ -228,10 +235,12 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b'data: {"kind":"fatal","message":"unknown task"}\n\n')
             return
 
-        # 额度预检：不够就不让运行开始（匿名模式豁免）
+        # 额度预检：不够就不让运行开始。
+        # 平台默认模型（没配自己的 key/反代）不预检 —— 自用不产生外部费用。
         try:
             from . import credits
-            credits.precheck(ctx or identity.anonymous_context(session or "local"))
+            if llm_scope.needs_identity(str(ROOT)):
+                credits.precheck(ctx or identity.anonymous_context(session or "local"))
         except Exception as e:  # noqa: BLE001 - 额度不足要明确告诉前端
             msg = f"额度不足，无法运行：{e}" if "额度" in str(e) else f"额度检查失败：{e}"
             self.wfile.write(("data: " + json.dumps({"kind": "fatal", "message": msg},

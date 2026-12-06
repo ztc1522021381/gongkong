@@ -121,13 +121,20 @@ def resolve_prompt(task_id: str, prompt: str | None) -> str:
 
 
 def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None = None,
-                      direction_id: str | None = None, session_id: str | None = None) -> None:
+                      direction_id: str | None = None, session_id: str | None = None,
+                      ctx=None) -> None:
     """跑一次 agent。
 
     direction_id：按方向读提示词与工具清单；不给就用默认方向（PLC）。
     session_id：状态按 (session, task) 隔离，几个人同时用不串。
+    ctx：身份上下文（阶段 5）。None 时退化成匿名上下文 —— 平台默认模型就是这样。
+        决定产物落哪个租户目录、收尾扣谁的额度。
     循环本身不随方向变化 —— 三个方向共用同一个运行时内核。
     """
+    from . import identity as _I
+
+    if ctx is None:
+        ctx = _I.anonymous_context(session_id or "local")
     tracker = FaultTracker()
     started = time.time()
     started_iso = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started))
@@ -335,16 +342,20 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             expected_rule_count=expected,
             vertical={"id": direction_id or "plc"},
         )
+        # 验收包按租户落盘（阶段 5）；老路径只用于没有上下文的情况
         try:
-            pkg_path = V.write_acceptance(ROOT, pkg)
-        except OSError as e:
+            from . import store as _store
+
+            pkg_path = _store.write_acceptance(ctx, run_id, pkg)
+        except Exception as e:  # noqa: BLE001 - 落盘失败不能吞结论，但要留痕
             pkg_path = None
-            sys.stderr.write(f"[web] 写验收包失败：{e}\n")
+            sys.stderr.write(f"[web] 写验收包失败：{type(e).__name__}: {e}\n")
 
         # 产物落盘：方向包只产出平台定义的结果类型，前端按类型渲染（阶段 2）
         artifact_metas: list[dict] = []
         try:
             import results as _R
+            from . import store as _store
 
             pkg["_path"] = str(pkg_path) if pkg_path else ""
             arts = _R.plc_artifacts(
@@ -354,11 +365,36 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             )
             for a in arts:
                 try:
-                    artifact_metas.append(_R.write_artifact(ROOT, session_id or "default", run_id, a))
-                except (_R.ResultError, OSError) as e:
+                    artifact_metas.append(_store.write_artifact(ctx, run_id, a))
+                except Exception as e:  # noqa: BLE001
                     sys.stderr.write(f"[web] 产物 {a.get('type')} 落盘失败：{e}\n")
         except Exception as e:  # noqa: BLE001 - 产物失败不影响结论
             sys.stderr.write(f"[web] 构造产物失败：{type(e).__name__}: {e}\n")
+
+        # 运行记录入库（按租户）
+        try:
+            from . import store as _store
+
+            _store.record_run(ctx, run_id, task_id, direction_id or "plc", verdict,
+                              "；".join(reasons)[:2000], started_at=started,
+                              finished_at=time.time())
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"[web] 写运行记录失败：{type(e).__name__}: {e}\n")
+
+        # 扣额度（阶段 5）：只有配了自己的 key/反代才扣；平台默认模型不产生外部费用
+        credits_used = None
+        try:
+            from . import credits as _C
+            from . import llm_scope as _scope
+
+            if _scope.needs_identity(str(ROOT)) and not ctx.is_anonymous:
+                tokens = int((getattr(ag, "usage_total", {}) or {}).get("total_tokens", 0) or 0)
+                cpu_s = round(time.time() - started, 2)
+                usage = _C.usage_of(tokens=tokens, cpu_seconds=cpu_s)
+                _C.charge(ctx, usage["total"], f"运行 {task_id}（{direction_id or 'plc'}）", run_id)
+                credits_used = usage
+        except Exception as e:  # noqa: BLE001 - 扣费失败不能改结论
+            sys.stderr.write(f"[web] 扣额度失败：{type(e).__name__}: {e}\n")
 
         ind = sim_state.get("independent") or {}
         ind = dict(ind)
@@ -380,6 +416,8 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             "acceptance_version": V.ACCEPTANCE_VERSION,
             "run_id": run_id,
             "vertical": direction_id or "plc",
+            "tenant_id": ctx.tenant_id,
+            "credits_used": credits_used,
             "independent": ind,
             "rules_summary": V.rule_counts(rule_recs),
             "scenes_ran": scenes.get("ran"),
@@ -394,6 +432,14 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             "tokens": getattr(ag, "usage_total", {}),
             "candidate": bool(cand),
         }
+        # 历史按租户分文件（阶段 5）；老接口读的是全局 history.jsonl，
+        # 这里同时写一份以兼容 —— 但租户隔离靠 store 层，跨租户读不到。
+        try:
+            from . import store as _store
+
+            _store.append_history(ctx, row)
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"[web] 写租户历史失败：{type(e).__name__}: {e}\n")
         append_history(row)
         q.put({
             "kind": "finish",
@@ -406,6 +452,8 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             "verdict_reason": reasons,
             "run_id": run_id,
             "vertical": direction_id or "plc",
+            "tenant_id": ctx.tenant_id,
+            "credits_used": credits_used,
             "acceptance_path": str(pkg_path) if pkg_path else None,
             "acceptance": pkg,
             "artifacts": artifact_metas,

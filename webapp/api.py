@@ -101,13 +101,20 @@ def project_points(params: dict) -> dict:
 
 
 def auth_status(params: dict | None = None) -> dict:
-    """登录状态与额度（前端据此决定显示登录页还是主界面）。"""
-    from . import identity as I
+    """登录状态、模型分类与额度（前端据此决定显示登录页还是主界面）。
 
+    关键：只有配了自己的 key/反代时才需要登录与余额。
+    平台默认模型自用 —— 页面不显示登录入口，也不显示余额。
+    """
+    from . import identity as I
+    from . import llm_scope
+
+    scope = llm_scope.current_scope(str(ROOT))
     return {
-        "required": I.is_required(),
+        "required": I.is_required() and scope["needs_identity"],
         "mode": I.auth_mode(),
         "cookie": I.SESSION_COOKIE,
+        "scope": scope,
     }
 
 
@@ -115,10 +122,14 @@ def auth_me(params: dict, ctx) -> dict:
     """当前身份与余额。"""
     from . import credits as C
     from . import identity as I
+    from . import llm_scope
 
+    scope = llm_scope.current_scope(str(ROOT))
     return {
         "context": ctx.as_dict(),
-        "balance": None if ctx.is_anonymous else C.balance(ctx),
+        "scope": scope,
+        # 自用模型没有余额概念（不产生外部费用）
+        "balance": None if (ctx.is_anonymous or not scope["needs_identity"]) else C.balance(ctx),
         "run_cap": C.RUN_CAP,
         "rates": {"tokens_per_credit": C.TOKENS_PER_CREDIT,
                   "cpu_seconds_per_credit": C.CPU_SECONDS_PER_CREDIT},
@@ -166,6 +177,23 @@ def auth_logout(body: dict, user_agent: str = "") -> tuple[dict, str]:
         I.destroy_session(sid)
     clear = f"{I.SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
     return {"ok": True}, clear
+
+
+def balance_vendor(params: dict | None = None) -> dict:
+    """查模型厂商的真实余额（可选）。
+
+    只有配了自己的 key/反代时才有意义 —— 平台默认模型没有厂商账户可查。
+    查不到就明确说查不了，绝不编造数字。
+    """
+    from . import llm_scope
+    from . import vendor_balance as VB
+
+    scope = llm_scope.current_scope(str(ROOT))
+    if not scope["needs_identity"]:
+        return {"ok": False, "provider": "none",
+                "reason": "平台默认模型没有厂商账户，无需查余额",
+                "scope": scope}
+    return VB.query_current(str(ROOT))
 
 
 def directions(params: dict | None = None) -> dict:
@@ -604,6 +632,7 @@ def project_delete(body: dict) -> dict:
 GET_ROUTES = {
     "/api/auth/status": auth_status,
     "/api/auth/me": auth_me,
+    "/api/balance/vendor": balance_vendor,
     "/api/directions": directions,
     "/api/projects": projects,
     "/api/runs": runs_list,

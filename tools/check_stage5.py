@@ -124,6 +124,19 @@ def main() -> int:
         p.terminate(); p.wait(timeout=10); procs.remove(p)
 
         # ---------- 2. required 模式 ----------
+        # 关键：只有配了自己的 key/反代时才真的要登录（阶段 5-G）。
+        # 没配 config/llm.json 时是自用模式 —— DSH_AUTH=required 也不拦。
+        cfg = ROOT / "config" / "llm.json"
+        cfg_backup = None
+        if cfg.exists():
+            cfg_backup = ROOT / "config" / "llm.json.stage5bak"
+            shutil.copy2(cfg, cfg_backup)
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(json.dumps({
+            "base_url": "http://127.0.0.1:18080", "api_key": "sk-through-proxy",
+            "model": "deepseek-chat", "name": "验收用反代",
+        }, ensure_ascii=False), encoding="utf-8")
+
         port = free_port()
         base = f"http://127.0.0.1:{port}"
         p, log = start_server(port, {"DSH_AUTH": "required"})
@@ -131,14 +144,14 @@ def main() -> int:
         token = wait_up(base)
 
         st, body, _ = req(base, "/api/auth/status")
-        check("required 模式 /api/auth/status 200（公开）",
-              st == 200 and body.get("required") is True, f"{st}")
+        check("配了 key 时 /api/auth/status 200 且 required=true",
+              st == 200 and body.get("required") is True, f"{st} required={body.get('required')}")
 
         st, body, _ = req(base, "/api/directions")
         check("公开接口 /api/directions 不需要身份", st == 200, f"{st}")
 
         st, body, _ = req(base, "/api/projects")
-        check("required 模式无 Cookie 访问业务接口 → 401", st == 401, f"{st} {body}")
+        check("配了 key 且无 Cookie 访问业务接口 → 401", st == 401, f"{st} {body}")
 
         st, body, _ = req(base, "/api/projects", cookie="dsh_session=forged-by-client")
         check("伪造 session id → 401", st == 401, f"{st} {body}")
@@ -266,6 +279,22 @@ def main() -> int:
                 p.wait(timeout=8)
             except subprocess.TimeoutExpired:
                 p.kill()
+        # 保险：子进程可能派生了自己的子进程（web.py 里的线程池/事件循环），
+        # terminate 只杀直接子进程。残留进程会占住端口让下一个检查卡住。
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", ",".join(str(p.pid) for p in procs)],
+                           capture_output=True, timeout=15)
+        except Exception:  # noqa: BLE001
+            pass
+        # 还原 config/llm.json（验收临时配的）
+        try:
+            if cfg_backup and cfg_backup.exists():
+                shutil.copy2(cfg_backup, cfg)
+                cfg_backup.unlink()
+            elif not cfg_backup and cfg.exists():
+                cfg.unlink()
+        except Exception as e:  # noqa: BLE001
+            print(f"还原 llm.json 失败：{e}")
         # 清理验收造的数据
         try:
             sys.path.insert(0, str(ROOT))
