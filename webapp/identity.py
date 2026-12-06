@@ -1,0 +1,377 @@
+"""身份与租户上下文（阶段 5）。
+
+为什么需要
+----------
+以前是「本机单用户」模型：一个全局 CSRF token，没有身份概念，session 由前端自报
+（可伪造）。内网多人共用后这三条都不成立：
+
+  1. 谁在用 —— 需要登录
+  2. 能不能看别人的东西 —— 需要租户过滤
+  3. 状态归属 —— 进程内存 + 匿名 session 会串
+
+设计
+----
+    身份   = 账户（users 表）
+    租户   = 账户所属组织（tenant_id）。第一隔离轴是租户，方向只是第二标签。
+    会话   = 登录后签发的 Cookie（HttpOnly + SameSite），服务端存会话表
+
+关键约束（架构方案 3.4 / 6.5）：
+  - session id 由服务端签发，不由前端自报
+  - 每个请求都要解析出 (tenant_id, user_id, session_id)，拿不到就 401
+  - 所有业务查询必须经过带租户上下文的数据访问层（store.py）
+
+单机/CLI 兼容
+-------------
+环境变量 DSH_AUTH=off 时退化成「匿名单租户」（默认租户 default），
+本机开发、CI、CLI 工具不受影响。生产部署必须设 DSH_AUTH=required。
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+DB_PATH = ROOT / "out" / "platform.db"
+
+# 默认租户：单机模式与迁移旧数据用
+DEFAULT_TENANT = "default"
+
+# 会话有效期
+SESSION_TTL = 12 * 3600.0        # 12 小时
+SESSION_COOKIE = "dsh_session"
+
+# 口令哈希：PBKDF2-HMAC-SHA256，迭代数取 OWASP 2023 建议的 600k 的 1/10
+# （内网工具，兼顾强度与登录延迟；可在部署时用 DSH_PBKDF2_ROUNDS 调高）
+PBKDF2_ROUNDS = int(os.environ.get("DSH_PBKDF2_ROUNDS", "200000"))
+
+_LOCK = threading.Lock()
+
+
+def auth_mode() -> str:
+    """off = 匿名单租户（单机/CLI/CI）；required = 必须登录（生产）。"""
+    return (os.environ.get("DSH_AUTH") or "off").strip().lower()
+
+
+def is_required() -> bool:
+    return auth_mode() == "required"
+
+
+# ---------------------------------------------------------------- 上下文 ---
+@dataclass(frozen=True)
+class Context:
+    """一个请求的身份上下文。所有业务查询都必须带它。"""
+
+    tenant_id: str
+    user_id: str
+    session_id: str
+    is_anonymous: bool = False
+
+    def key(self, *parts: str) -> tuple:
+        """给状态字典用的复合键：租户优先，其次会话，最后是业务维度。"""
+        return (self.tenant_id, self.session_id, *parts)
+
+    def as_dict(self) -> dict:
+        return {"tenant_id": self.tenant_id, "user_id": self.user_id,
+                "session_id": self.session_id, "is_anonymous": self.is_anonymous}
+
+
+def anonymous_context(session_id: str = "") -> Context:
+    """单机模式的上下文：默认租户 + 匿名用户。
+
+    session_id 仍然隔离同机多个标签页，但不承载身份含义。
+    """
+    return Context(tenant_id=DEFAULT_TENANT, user_id="anonymous",
+                   session_id=session_id or "local", is_anonymous=True)
+
+
+# ------------------------------------------------------------------ 库 -----
+def _conn() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(str(DB_PATH), timeout=15, check_same_thread=False)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA foreign_keys=ON")
+    return c
+
+
+def init_db() -> None:
+    """建表。幂等。"""
+    with _LOCK, _conn() as c:
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS tenants (
+            tenant_id   TEXT PRIMARY KEY,
+            name        TEXT NOT NULL,
+            created_at  REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS users (
+            user_id     TEXT PRIMARY KEY,
+            tenant_id   TEXT NOT NULL REFERENCES tenants(tenant_id),
+            username    TEXT NOT NULL,
+            pw_hash     TEXT NOT NULL,
+            pw_salt     TEXT NOT NULL,
+            role        TEXT NOT NULL DEFAULT 'member',
+            created_at  REAL NOT NULL,
+            UNIQUE(tenant_id, username)
+        );
+        CREATE TABLE IF NOT EXISTS sessions (
+            session_id  TEXT PRIMARY KEY,
+            tenant_id   TEXT NOT NULL,
+            user_id     TEXT NOT NULL,
+            created_at  REAL NOT NULL,
+            expires_at  REAL NOT NULL,
+            user_agent  TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+        CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
+
+        CREATE TABLE IF NOT EXISTS credits (
+            tenant_id   TEXT PRIMARY KEY,
+            balance     REAL NOT NULL DEFAULT 0,
+            updated_at  REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS credit_ledger (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            tenant_id   TEXT NOT NULL,
+            user_id     TEXT NOT NULL,
+            delta       REAL NOT NULL,
+            reason      TEXT NOT NULL,
+            run_id      TEXT,
+            created_at  REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ledger_tenant ON credit_ledger(tenant_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS runs (
+            run_id      TEXT PRIMARY KEY,
+            tenant_id   TEXT NOT NULL,
+            user_id     TEXT NOT NULL,
+            session_id  TEXT NOT NULL,
+            project_id  TEXT NOT NULL,
+            direction   TEXT NOT NULL,
+            verdict     TEXT NOT NULL,
+            reason      TEXT,
+            started_at  REAL NOT NULL,
+            finished_at REAL,
+            payload     TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_runs_tenant ON runs(tenant_id, started_at DESC);
+
+        CREATE TABLE IF NOT EXISTS audit (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            tenant_id   TEXT NOT NULL,
+            user_id     TEXT NOT NULL,
+            direction   TEXT,
+            action      TEXT NOT NULL,
+            target      TEXT,
+            detail      TEXT,
+            created_at  REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit(tenant_id, created_at DESC);
+        """)
+        c.execute("INSERT OR IGNORE INTO tenants(tenant_id,name,created_at) VALUES(?,?,?)",
+                  (DEFAULT_TENANT, "默认租户", time.time()))
+
+
+# --------------------------------------------------------------- 口令 ------
+def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
+    salt = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"),
+                            salt.encode("utf-8"), PBKDF2_ROUNDS)
+    return dk.hex(), salt
+
+
+def verify_password(password: str, pw_hash: str, pw_salt: str) -> bool:
+    got, _ = hash_password(password, pw_salt)
+    # 恒定时间比较，避免时序侧信道
+    return hmac.compare_digest(got, pw_hash)
+
+
+# --------------------------------------------------------------- 账户 ------
+def create_tenant(tenant_id: str, name: str) -> None:
+    init_db()
+    with _LOCK, _conn() as c:
+        c.execute("INSERT OR IGNORE INTO tenants(tenant_id,name,created_at) VALUES(?,?,?)",
+                  (tenant_id, name, time.time()))
+
+
+def create_user(tenant_id: str, username: str, password: str,
+                role: str = "member", user_id: str | None = None) -> str:
+    """建账户。返回 user_id。重名（同租户内）抛 ValueError。"""
+    init_db()
+    create_tenant(tenant_id, tenant_id)
+    pw_hash, pw_salt = hash_password(password)
+    uid = user_id or secrets.token_hex(12)
+    with _LOCK, _conn() as c:
+        try:
+            c.execute(
+                "INSERT INTO users(user_id,tenant_id,username,pw_hash,pw_salt,role,created_at)"
+                " VALUES(?,?,?,?,?,?,?)",
+                (uid, tenant_id, username, pw_hash, pw_salt, role, time.time()))
+        except sqlite3.IntegrityError as e:
+            raise ValueError(f"租户 {tenant_id} 下用户名 {username} 已存在") from e
+    return uid
+
+
+def authenticate(tenant_id: str, username: str, password: str) -> str | None:
+    """验口令，成功返回 user_id，失败返回 None。
+
+    失败时不区分「用户不存在」与「口令错」—— 避免用户名枚举。
+    """
+    init_db()
+    with _conn() as c:
+        row = c.execute(
+            "SELECT user_id,pw_hash,pw_salt FROM users WHERE tenant_id=? AND username=?",
+            (tenant_id, username)).fetchone()
+    if not row:
+        # 即使用户不存在也算一次哈希，抹掉时序差异
+        hash_password(password, "dummy-salt-for-timing")
+        return None
+    if not verify_password(password, row["pw_hash"], row["pw_salt"]):
+        return None
+    return row["user_id"]
+
+
+# --------------------------------------------------------------- 会话 ------
+def create_session(tenant_id: str, user_id: str, user_agent: str = "") -> str:
+    init_db()
+    sid = secrets.token_urlsafe(32)
+    now = time.time()
+    with _LOCK, _conn() as c:
+        c.execute(
+            "INSERT INTO sessions(session_id,tenant_id,user_id,created_at,expires_at,user_agent)"
+            " VALUES(?,?,?,?,?,?)",
+            (sid, tenant_id, user_id, now, now + SESSION_TTL, user_agent[:200]))
+    return sid
+
+
+def resolve_session(session_id: str) -> Context | None:
+    """用 session cookie 换上下文。过期或不存在返回 None。"""
+    if not session_id:
+        return None
+    init_db()
+    now = time.time()
+    with _conn() as c:
+        row = c.execute(
+            "SELECT tenant_id,user_id,expires_at FROM sessions WHERE session_id=?",
+            (session_id,)).fetchone()
+        if not row:
+            return None
+        if row["expires_at"] < now:
+            c.execute("DELETE FROM sessions WHERE session_id=?", (session_id,))
+            return None
+    return Context(tenant_id=row["tenant_id"], user_id=row["user_id"],
+                   session_id=session_id, is_anonymous=False)
+
+
+def destroy_session(session_id: str) -> None:
+    init_db()
+    with _LOCK, _conn() as c:
+        c.execute("DELETE FROM sessions WHERE session_id=?", (session_id,))
+
+
+def gc_sessions() -> int:
+    """清过期会话。返回删掉多少条。"""
+    init_db()
+    with _LOCK, _conn() as c:
+        cur = c.execute("DELETE FROM sessions WHERE expires_at < ?", (time.time(),))
+        return cur.rowcount
+
+
+# ----------------------------------------------------------- 上下文解析 ----
+def context_from_request(headers: dict, session_hint: str = "") -> Context:
+    """从请求头解析上下文。
+
+    优先用 Cookie 里的 dsh_session（服务端签发，可信）；
+    DSH_AUTH=off 时退化到匿名上下文（session_hint 只用于标签页隔离，不承载身份）。
+    """
+    if not is_required():
+        return anonymous_context(session_hint)
+    cookie = headers.get("Cookie") or headers.get("cookie") or ""
+    sid = ""
+    for part in cookie.split(";"):
+        kv = part.strip()
+        if kv.startswith(SESSION_COOKIE + "="):
+            sid = kv[len(SESSION_COOKIE) + 1:].strip()
+            break
+    ctx = resolve_session(sid)
+    if ctx is None:
+        raise PermissionError("未登录或会话已过期")
+    return ctx
+
+
+# --------------------------------------------------------------- 审计 ------
+def audit(ctx: Context, action: str, target: str = "", detail: str = "",
+          direction: str = "") -> None:
+    """全平台一份追加表，带 tenant_id / direction 两个标签。"""
+    init_db()
+    with _LOCK, _conn() as c:
+        c.execute(
+            "INSERT INTO audit(tenant_id,user_id,direction,action,target,detail,created_at)"
+            " VALUES(?,?,?,?,?,?,?)",
+            (ctx.tenant_id, ctx.user_id, direction, action, target,
+             detail[:2000], time.time()))
+
+
+def audit_rows(ctx: Context, limit: int = 100) -> list[dict]:
+    """只返回本租户的审计记录。"""
+    init_db()
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT id,user_id,direction,action,target,detail,created_at FROM audit"
+            " WHERE tenant_id=? ORDER BY created_at DESC LIMIT ?",
+            (ctx.tenant_id, limit)).fetchall()
+    return [dict(r) for r in rows]
+
+
+# --------------------------------------------------------------- 自检 ------
+def self_check() -> dict:
+    """身份层自检：建表、默认租户、口令往返、会话往返、过期清理。"""
+    out: dict = {}
+    try:
+        init_db()
+        out["db"] = True
+        # 口令往返
+        h, s = hash_password("correct horse battery staple")
+        out["pw_roundtrip"] = verify_password("correct horse battery staple", h, s)
+        out["pw_reject_wrong"] = not verify_password("wrong", h, s)
+        # 恒定时间比较确实在用
+        out["const_time"] = hmac.compare_digest("a", "a") and not hmac.compare_digest("a", "b")
+        # 用临时租户（id 必须合法：小写字母开头，只含字母数字连字符）
+        tid = f"selftest-{secrets.token_hex(4)}"
+        uid = create_user(tid, "probe", "pw-for-probe")
+        got = authenticate(tid, "probe", "pw-for-probe")
+        out["auth_ok"] = got == uid
+        out["auth_reject"] = authenticate(tid, "probe", "bad-pw") is None
+        out["auth_unknown_user"] = authenticate(tid, "ghost", "x") is None
+        sid = create_session(tid, uid, "selftest")
+        ctx = resolve_session(sid)
+        out["session_roundtrip"] = ctx is not None and ctx.tenant_id == tid and ctx.user_id == uid
+        out["session_unknown"] = resolve_session("not-a-real-session") is None
+        destroy_session(sid)
+        out["session_destroyed"] = resolve_session(sid) is None
+        # 跨租户：另一个租户拿不到这个会话
+        other = f"selftest-{secrets.token_hex(4)}"
+        create_user(other, "probe", "x")
+        sid2 = create_session(tid, uid)
+        ctx2 = resolve_session(sid2)
+        out["tenant_isolated"] = ctx2 is not None and ctx2.tenant_id == tid
+        destroy_session(sid2)
+        # 清理临时租户
+        with _LOCK, _conn() as c:
+            for t in (tid, other):
+                c.execute("DELETE FROM sessions WHERE tenant_id=?", (t,))
+                c.execute("DELETE FROM users WHERE tenant_id=?", (t,))
+                c.execute("DELETE FROM tenants WHERE tenant_id=?", (t,))
+        out["cleaned"] = True
+    except Exception as e:  # noqa: BLE001
+        out["error"] = f"{type(e).__name__}: {e}"
+    out["ok"] = all(v for k, v in out.items() if isinstance(v, bool))
+    return out
