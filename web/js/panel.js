@@ -71,12 +71,24 @@ function renderRuns() {
   const box = $("runList");
   if (!box) return;
   if (!S.runs.length) { box.innerHTML = '<div class="empty">还没有运行记录</div>'; return; }
+  // finished_at 可能是 epoch 秒（SQLite 存的数字）或 ISO 字符串（老数据）——
+  // 直接 .slice() 会在数字上抛 TypeError，整列历史渲染不出来。
+  const fmtTime = (v) => {
+    if (v == null || v === "") return "";
+    if (typeof v === "number") {
+      const d = new Date(v * 1000);
+      if (Number.isNaN(d.getTime())) return "";
+      const p = (n) => String(n).padStart(2, "0");
+      return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+    return String(v).slice(5, 16);
+  };
   box.innerHTML = S.runs.map(r => {
     const cls = r.verdict === "pass" ? "ok" : r.verdict === "fail" ? "bad" : "warn";
     return `<button class="runrow" data-run="${esc(r.run_id)}" title="${esc((r.verdict_reason || []).join("；"))}">
       <span class="res ${cls}">${esc(r.verdict_cn || r.verdict || "—")}</span>
       <span class="nm">${esc(r.project_id || "?")}</span>
-      <span class="ms">${esc((r.finished_at || "").slice(5, 16))} · ${esc(r.artifacts ?? 0)} 产物</span>
+      <span class="ms">${esc(fmtTime(r.finished_at))} · ${esc(r.artifacts ?? 0)} 产物</span>
     </button>`;
   }).join("");
   box.querySelectorAll(".runrow").forEach(b => { b.onclick = () => onRunFinished(b.dataset.run); });

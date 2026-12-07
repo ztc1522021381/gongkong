@@ -3,13 +3,18 @@
 //
 // 用法：node tools/check_browser.mjs
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const PY = process.env.GK_PYTHON || "python";
+// 优先用仓库的 .venv —— 系统 python 没有 llvmlite，服务起不来
+// （web.py → replay → run_plc → llvmlite.binding），导航会失败成 chrome-error://。
+const VENV_PY = path.join(ROOT, ".venv", "Scripts", "python.exe");
+const PY = process.env.GK_PYTHON
+  || (existsSync(VENV_PY) ? VENV_PY : "python");
 const fails = [];
 
 function check(name, ok, detail = "") {
@@ -84,8 +89,9 @@ async function main() {
   srv.stdout.on("data", (d) => { srvLog += d.toString(); });
   srv.stderr.on("data", (d) => { srvLog += d.toString(); });
 
-  const profile = path.join(outDir, "_cdp_profile");
-  rmSync(profile, { recursive: true, force: true });
+  // profile 放系统 temp —— 工作区 out/ 可能被上一轮没退干净的 Edge 锁住（EPERM）。
+  // 每次用独立目录，删不掉也不影响本次。
+  const profile = mkdtempSync(path.join(tmpdir(), "gk-cdp-"));
   let br = null, c = null;
   try {
     // 等服务
@@ -96,14 +102,24 @@ async function main() {
     br = spawn(browser, [
       `--remote-debugging-port=${cdpPort}`, "--headless=new",
       `--user-data-dir=${profile}`, "--no-first-run", "--disable-gpu",
-      "--window-size=1440,900", "about:blank",
+      "--window-size=1440,900",
+      // 本机地址必须绕过代理 —— 系统代理开着时 Edge 会把 127.0.0.1 也发给代理，
+      // 导航直接失败（chrome-error://chromewebdata/）。
+      // `--proxy-bypass-list` 单独用不够稳，直接指定一个不存在的代理 + 全绕过：
+      // 等于「不用任何代理」，本机回环一定直连。
+      "--no-proxy-server",
+      "about:blank",
     ], { stdio: "ignore" });
 
     let wsUrl = null;
     for (let i = 0; i < 100; i++) {
       try {
         const tabs = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json();
-        const page = tabs.find((t) => t.type === "page");
+        // 只认 about:blank（我们启动时指定的）—— Edge 可能弹
+        // edge://sync-confirmation-dialog 之类的内部页面，CDP 会把它也列成 page，
+        // 选错了就测了个空壳：所有全局符号都 undefined，但"页面加载无脚本错误"却通过。
+        const page = tabs.find((t) => t.type === "page" && t.url === "about:blank")
+          || tabs.find((t) => t.type === "page" && t.url.startsWith(`http://127.0.0.1`));
         if (page) { wsUrl = page.webSocketDebuggerUrl; break; }
       } catch {}
       await sleep(300);
@@ -115,6 +131,18 @@ async function main() {
     await c.send("Log.enable");
     await c.send("Page.navigate", { url: `${base}/` });
     await sleep(3500);
+
+    // 0. 确认导航真的到位 —— 不然后面测的都是 about:blank 或 Edge 内部页
+    const url = await c.eval("location.href");
+    if (!String(url).includes(`:${appPort}`)) {
+      console.log("=== 服务日志 ===");
+      console.log(srvLog.slice(-2000));
+      throw new Error(`导航没到位：当前 URL = ${url}（服务端口 ${appPort}）`);
+    }
+    const scripts = await c.eval(`[...document.querySelectorAll('script')].map(s => s.src).filter(Boolean).length`);
+    if (scripts < 7) {
+      throw new Error(`页面脚本数不对：${scripts}（应该 7 个：core/state/renderers/panel/directions/account/app）`);
+    }
 
     // 1. 脚本错误
     const msgs = [];
@@ -147,8 +175,14 @@ async function main() {
     check("方向下拉 3 项", nDir === 3, String(nDir));
     const nModel = await c.eval("document.querySelectorAll('#modelSel option').length");
     check("模型下拉有认证清单", nModel >= 1, String(nModel));
+    // 禁用数 = 后端给的 building 方向数。写死 2 是阶段 2 的状态
+    // （当时 embedded 与 chem 都是 building）；嵌入式已 available，只剩 chem。
+    // 从 /api/directions 读真值，不写死 —— 否则每上架一个方向就要改这里。
+    const dirs = await (await fetch(`${base}/api/directions`)).json();
+    const nBuilding = (dirs.directions || []).filter((d) => d.status !== "available").length;
     const dis = await c.eval("Array.from(document.querySelectorAll('#dirSel option')).filter(o=>o.disabled).length");
-    check("建设中方向被禁用", dis === 2, String(dis));
+    check("建设中方向被禁用（数量与后端一致）", dis === nBuilding,
+          `禁用 ${dis} 个，后端 building ${nBuilding} 个`);
 
     // 5. 面板折叠
     check("结果面板默认收起", (await c.eval("!document.getElementById('resultPanel').classList.contains('open')")) === true);
@@ -187,20 +221,33 @@ async function main() {
     check("恶意 SVG 不执行脚本", (await c.eval("window.__xss === undefined")) === true);
 
     // 9. 载入后端造的真实产物
+    // 阶段 5 之后产物按租户落盘（webapp/store.py → out/tenants/<tenant>/），
+    // 不再是 results.write_artifact 的 out/sessions/<session>/。
+    // 这里用匿名上下文（DSH_AUTH=off 默认）通过 store 造。
+    //
+    // 先清掉该 run 的旧产物 —— store.write_artifact 按目录里已有 .json 数量
+    // 递增编号（001、002…），不清的话第二次跑会造出 004-006，
+    // 而检查期望正好 3 项。
     const sid = "browser-probe", runId = "browser-run";
+    try {
+      rmSync(path.join(outDir, "tenants", "default", "runs", runId), { recursive: true, force: true });
+    } catch {}
     writeFileSync(path.join(outDir, "_probe_artifacts.json"), JSON.stringify({ sid, runId }), "utf-8");
     const mk = spawn(PY, ["-c", `
 import sys; sys.path.insert(0, r'${ROOT}')
 import results as R
 from pathlib import Path
-root = Path(r'${ROOT}')
+from webapp import identity as I
+from webapp import store as S
+S.ROOT = Path(r'${ROOT}')
+ctx = I.anonymous_context('${sid}')
 for a in [
     R.make('code', 'ST 源码', language='iecst', content='PROGRAM Main\\nEND_PROGRAM'),
     R.make('verdict', '结论', verdict='undetermined', reasons=['rule_uncovered:安全门'],
            rules=[{'name':'安全门','state':'uncovered','trigger_seen_cycles':[]}]),
     R.make('table', '点表', columns=['tag','addr'], rows=[['Start','I0.0']]),
 ]:
-    R.write_artifact(root, '${sid}', '${runId}', a)
+    S.write_artifact(ctx, '${runId}', a)
 print('ok')
 `], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
     let mkOut = "";
@@ -233,16 +280,25 @@ print('ok')
     check("面板标题显示产物数", String(tag || "").includes("3"), String(tag));
 
     // 10. 切方向：建设中方向禁用运行按钮
-    await c.eval("S.direction='embedded'; applyDirection(); 0");
-    check("切到建设中方向后 Agent 按钮禁用",
-      (await c.eval("document.getElementById('btnAgent').disabled === true")) === true);
+    // 找第一个 building 方向（写死 embedded 会失效 —— 它已经 available 了）
+    const building = (dirs.directions || []).find((d) => d.status !== "available");
+    if (building) {
+      await c.eval(`S.direction='${building.id}'; applyDirection(); 0`);
+      check(`切到建设中方向「${building.id}」后 Agent 按钮禁用`,
+        (await c.eval("document.getElementById('btnAgent').disabled === true")) === true);
+    } else {
+      check("有 building 方向可测（全部 available 时本项跳过）", true, "无 building 方向");
+    }
     await c.eval("S.direction='plc'; applyDirection(); 0");
     check("切回 PLC 后 Agent 按钮可用",
       (await c.eval("document.getElementById('btnAgent').disabled === false")) === true);
 
     // 11. 会话历史不报错
-    await c.eval("loadRuns().then(()=>{window.__runs=1}).catch(()=>{window.__runs=2})", true);
-    check("loadRuns 不抛异常", (await c.eval("window.__runs === 1")) === true);
+    // 失败时把真实异常打出来，否则只看到 __runs=2 不知道错在哪
+    await c.eval(`loadRuns().then(()=>{window.__runs=1}).catch((e)=>{window.__runs=2;window.__runsErr=String(e&&e.stack||e)})`, true);
+    const runsErr = await c.eval("window.__runsErr || ''");
+    check("loadRuns 不抛异常", (await c.eval("window.__runs === 1")) === true,
+          runsErr ? String(runsErr).slice(0, 200) : "");
 
     // 12. 收尾再查异常
     const late = c.events.filter((e) => e.method === "Runtime.exceptionThrown");
@@ -255,9 +311,10 @@ print('ok')
     if (c) c.close();
     if (br) { br.kill(); }
     srv.kill();
-    await sleep(500);
-    rmSync(profile, { recursive: true, force: true });
-    rmSync(path.join(outDir, "sessions", "browser-probe"), { recursive: true, force: true });
+    // Edge 退出要时间；profile 在系统 temp 里，删不掉也不影响下次（每次独立目录）。
+    // 不删它 —— 强删会被 Edge 残留句柄挡住抛 EPERM。
+    await sleep(800);
+    try { rmSync(path.join(outDir, "sessions", "browser-probe"), { recursive: true, force: true }); } catch {}
     try { rmSync(path.join(outDir, "_probe_artifacts.json"), { force: true }); } catch {}
   }
 
