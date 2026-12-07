@@ -19,12 +19,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PY = sys.executable
-NODE = r"C:\Users\15220\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"
+# Node 只在需要跑浏览器检查时才用；路径从环境变量取，不写死本机目录
+NODE = os.environ.get("GK_NODE") or shutil.which("node") or ""
 BROWSER = next((p for p in (
+    os.environ.get("GK_BROWSER") or "",
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-) if Path(p).exists()), None)
+    "/usr/bin/chromium", "/usr/bin/google-chrome", "/usr/bin/microsoft-edge",
+) if p and Path(p).exists()), None)
 
 fails: list[str] = []
 
