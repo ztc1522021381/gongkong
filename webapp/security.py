@@ -11,9 +11,11 @@
    别的网页读不到（没有 CORS 头，跨站 JS 拿不到响应体）。
 
 另外两件（改进方案 10.3）：
-4. Host 白名单：只接受 127.0.0.1 / localhost / ::1。DNS rebinding 可以把
+4. Host 白名单：默认只接受 127.0.0.1 / localhost / ::1。DNS rebinding 可以把
    攻击者域名解析到 127.0.0.1，此时 Host 头是攻击者域名 —— 光比 Origin 与 Host
    互等是拦不住的，必须先校验 Host 本身。
+   内网部署用环境变量 DSH_ALLOWED_HOSTS 追加本机 IP（逗号分隔）。
+   不要放行 * —— 那等于关掉这道防线。
 5. GET /api/run 会触发 agent 运行（写历史、写候选版 agent.st）。EventSource
    不能自定义请求头，所以改为「一次性 ticket」：页面先 POST 申请 ticket（走
    check_write 三道），再用 ticket 开 EventSource，ticket 短 TTL、单次使用。
@@ -21,6 +23,7 @@
 """
 from __future__ import annotations
 
+import os
 import secrets
 import threading
 import time
@@ -30,8 +33,15 @@ TOKEN_HEADER = "X-CSRF-Token"
 TOKEN = secrets.token_urlsafe(32)
 META_PLACEHOLDER = "__CSRF_TOKEN__"
 
-# Host 头只允许这三个主机名（可带端口）
-ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+# Host 头只允许这几个主机名（可带端口）—— 防 DNS rebinding：
+# 攻击者域名解析到 127.0.0.1 时，Origin 与 Host 会互等，光比相等拦不住。
+#
+# 内网部署要放行本机 IP：用环境变量 DSH_ALLOWED_HOSTS 追加，逗号分隔。
+# 例：DSH_ALLOWED_HOSTS=192.168.1.50,10.0.0.8
+# 不要放行 * —— 那等于关掉这道防线。
+ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"}) | frozenset(
+    h.strip() for h in (os.environ.get("DSH_ALLOWED_HOSTS") or "").split(",") if h.strip()
+)
 
 # /api/run 一次性 ticket：短 TTL、单次使用
 TICKET_TTL = 30.0

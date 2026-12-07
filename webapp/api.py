@@ -246,23 +246,42 @@ def runs_list(params: dict) -> dict:
 
 
 def acceptance_latest(params: dict) -> dict:
-    """最近一次验收包（接受候选版之前界面必须展示它）。"""
+    """最近一次验收包（接受候选版之前界面必须展示它）。
+
+    必须走 store（按租户读 out/tenants/<tenant>/runs/）——
+    runner 用 store.write_acceptance 写的，verdict.latest_acceptance 找的是
+    out/runs/，两条路径不一致会让这里读不到验收包。
+    """
     import verdict as V
 
+    from . import store
+
+    ctx = _ctx(params)
     pid = params.get("task") or None
-    pkg = V.latest_acceptance(ROOT, pid)
+    pkg = store.latest_acceptance(ctx, pid)
     return {"package": pkg, "verdict": (pkg or {}).get("verdict"),
             "verdict_cn": V.VERDICT_CN.get((pkg or {}).get("verdict"), "无验收记录"),
             "rules_summary": (pkg or {}).get("rules_summary")}
 
 
 def acceptance_get(params: dict) -> dict:
+    """按 run_id 取单个验收包。
+
+    必须走 store（按租户读 out/tenants/<tenant>/runs/）—— runner 用
+    store.write_acceptance 写的，verdict.load_acceptance 找 out/runs/ 读不到。
+    老数据（out/runs/ 里的历史验收包）回退到旧路径，保持兼容。
+    """
     import verdict as V
+
+    from . import store
 
     rid = params.get("run_id") or ""
     if not rid:
         raise ValueError("缺少 run_id")
-    pkg = V.load_acceptance(ROOT, rid)
+    ctx = _ctx(params)
+    pkg = store.read_acceptance(ctx, rid)
+    if pkg is None:
+        pkg = V.load_acceptance(ROOT, rid)      # 兼容老数据
     if pkg is None:
         raise FileNotFoundError(f"没有验收包 {rid}")
     return {"package": pkg}
@@ -596,10 +615,16 @@ def code_action(act: str, body: dict) -> dict:
     """
     import verdict as V
 
+    from . import store
+
     pid = _pid(body.get("id") or body.get("task"))
+    ctx = _ctx(body)
     if act == "accept":
-        # 只读服务端留档的验收包；请求体里的 acceptance 一律忽略（可伪造）
-        pkg = V.latest_acceptance(ROOT, pid)
+        # 只读服务端留档的验收包；请求体里的 acceptance 一律忽略（可伪造）。
+        # 必须走 store（按租户）—— runner 写的是 out/tenants/<tenant>/runs/，
+        # 用 verdict.latest_acceptance 找 out/runs/ 会返回 None，
+        # 结果是闸门形同虚设：code_sha256 比对被静默跳过。
+        pkg = store.latest_acceptance(ctx, pid)
         cand = registry.agent_source(pid)
         if cand is not None and pkg:
             want = (pkg.get("artifacts") or {}).get("code_sha256")

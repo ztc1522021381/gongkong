@@ -130,6 +130,81 @@ def read_acceptance(ctx: I.Context, run_id: str) -> dict | None:
         return None
 
 
+def latest_acceptance(ctx: I.Context, project_id: str | None = None) -> dict | None:
+    """本租户最近一次验收包。
+
+    排序键的坑：finished_at 可能是 float（秒）、ISO 字符串（+0800）、或缺失。
+    早期实现用 float() 硬转，ISO 字符串会失败退回到目录名时间戳，
+    结果是「时间上更早但目录名更晚」的包被误当成最新。
+    这里三种都解析成 epoch 秒，解析不了才按 0 排。
+    只看本租户 —— 别人的验收包不能当自己的验收依据。
+    """
+    base = tenant_root(ctx) / "runs"
+    if not base.is_dir():
+        return None
+    best: tuple[float, dict] | None = None
+    for d in base.iterdir():
+        if not d.is_dir():
+            continue
+        pkg = read_acceptance(ctx, d.name)
+        if not pkg:
+            continue
+        if project_id and pkg.get("project_id") != project_id:
+            continue
+        ts = _accept_ts(pkg, d.name)
+        if best is None or ts > best[0]:
+            best = (ts, pkg)
+    return best[1] if best else None
+
+
+def _accept_ts(pkg: dict, dir_name: str) -> float:
+    """把验收包的时间解析成 epoch 秒。三种来源取最靠谱的。"""
+    for key in ("finished_at", "started_at"):
+        v = pkg.get(key)
+        if v is None:
+            continue
+        if isinstance(v, (int, float)):
+            return float(v)
+        if isinstance(v, str):
+            ts = _parse_iso(v)
+            if ts:
+                return ts
+    return _ts_from_name(dir_name)
+
+
+def _parse_iso(s: str) -> float:
+    """解析 ISO 时间（带 +0800 或 Z 或不带时区）。解析不了返回 0。"""
+    from datetime import datetime
+
+    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z",
+                "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S",
+                "%Y-%m-%d %H:%M:%S"):
+        try:
+            dt = datetime.strptime(s.strip(), fmt)
+        except ValueError:
+            continue
+        # naive datetime 当 UTC 算（只用于排序，不影响语义）
+        if dt.tzinfo is None:
+            from datetime import timezone
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    return 0.0
+
+
+def _ts_from_name(name: str) -> float:
+    """从 run_id（如 20261207T010000Z-q1-abcd）里抠时间戳。"""
+    import re
+    m = re.match(r"^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})", name)
+    if not m:
+        return 0.0
+    y, mo, d, h, mi, s = (int(x) for x in m.groups())
+    try:
+        import calendar
+        return float(calendar.timegm((y, mo, d, h, mi, s, 0, 0, 0)))
+    except (ValueError, OverflowError):
+        return 0.0
+
+
 # -------------------------------------------------------------- 产物 -------
 def artifacts_dir(ctx: I.Context, run_id: str) -> Path:
     p = tenant_path(ctx, "runs", run_id, "artifacts")

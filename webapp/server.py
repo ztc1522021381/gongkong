@@ -297,11 +297,29 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> int:
     port = PORT
+    host = HOST
     for arg in sys.argv[1:]:
         if arg.startswith("--port="):
             port = int(arg.split("=", 1)[1])
-    srv = ThreadingHTTPServer((HOST, port), Handler)
-    print(f"工业智能体初级: http://{HOST}:{port}")
+        elif arg.startswith("--host="):
+            host = arg.split("=", 1)[1]
+    # 启动时清一次孤儿沙箱：上次进程被强杀（kill -9 / 断电 / OOM）留下的。
+    # 只删超过 6 小时的 —— 正在跑的不会被碰。
+    try:
+        from . import sandbox
+
+        r = sandbox.cleanup_orphans()
+        if r["removed"]:
+            print(f"清理孤儿沙箱 {r['removed']} 个（上次异常退出的残留）")
+    except Exception as e:  # noqa: BLE001 - 清理失败不能挡住启动
+        sys.stderr.write(f"[web] 清理孤儿沙箱失败：{type(e).__name__}: {e}\n")
+    # 非本机监听要显式指定 —— 默认只听 127.0.0.1（Host 白名单也只放行本机）
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        print(f"!! 监听 {host}：内网其他机器可访问。")
+        print("   Host 白名单只放行本机地址，别的机器访问会被 403。")
+        print("   内网多人共用需要同时放宽 ALLOWED_HOSTS（见 deploy/README.md）。")
+    srv = ThreadingHTTPServer((host, port), Handler)
+    print(f"工业智能体初级: http://{host}:{port}")
     print(f"写接口令牌（curl / 脚本调 POST 时带 X-CSRF-Token）: {TOKEN}")
     print("Ctrl+C 退出")
     try:

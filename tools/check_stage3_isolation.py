@@ -60,8 +60,12 @@ def main() -> int:
         "run_plc.py": "阶段 3-A：用 compiler_probe.find_compiler()",
         "tools.py": "阶段 3-A：_find_plc 不再写死 plc.exe",
         "selftest.py": "阶段 3-A：编译器检查项按平台取路径",
-        "webapp/api.py": "阶段 5：接口加身份上下文 + 登录/登出 + 产物按租户读",
-        "webapp/server.py": "阶段 5：Cookie 解析上下文 + 401/403 分开 + 额度预检",
+        "webapp/api.py": "阶段 5：接口加身份上下文 + 登录/登出 + 产物按租户读 + 厂商余额",
+        "webapp/server.py": "阶段 5：Cookie 解析上下文 + 401/403 分开 + 额度预检 + --host",
+        "webapp/runner.py": "阶段 5：接收 ctx + 沙箱工作区 + 按租户落盘 + 收尾扣额度",
+        "web/app.js": "阶段 5：启动先问要不要登录 + 401 弹登录框 + 额度不足标未判定",
+        "web/index.html": "阶段 5：账户区（默认隐藏）+ 登录遮罩 + account.js",
+        "webapp/security.py": "阶段 6：Host 白名单可用 DSH_ALLOWED_HOSTS 追加（内网访问）",
     }
     added = set(git("diff", "--name-only", "--diff-filter=A", STAGE3_BASE, "HEAD").split("\n"))
     modified_kernel = [f for f in kernel if f not in added]
@@ -76,18 +80,13 @@ def main() -> int:
         print(f"    {f}  ←  {allowed_modified.get(f, '!! 无理由')}")
 
     print("\n=== 2. 关键内核文件在阶段 3 之后是否被动过 ===")
+    # 判定链与方向框架的核心 —— 这些一动就要重新论证，不能悄悄改
     untouched = ["agent.py", "verdict.py", "directions.py", "results.py", "llm.py",
-                 "registry.py", "points.py", "web/app.js", "web/index.html"]
-    # webapp/api.py 与 server.py 在阶段 5 接线时被改（加身份层）—— 那是多人共用的
-    # 基础设施改动，与「接入某个方向」无关，单独列出但不算违规。
-    stage5_touched = {"webapp/api.py", "webapp/server.py", "webapp/runner.py",
-                      "webapp/state.py"}
+                 "registry.py", "points.py", "run_plc.py", "tools.py", "selftest.py",
+                 "compiler_probe.py"]
     moved = [f for f in untouched if f in changed]
-    check("框架核心文件在阶段 3 之后零改动", not moved,
+    check("判定链与方向框架核心零改动", not moved,
           f"被改了：{moved}" if moved else f"{len(untouched)} 个核心文件都没动")
-    stage5 = sorted(f for f in stage5_touched if f in changed)
-    if stage5:
-        print(f"  阶段 5 接线时改的（多人共用基础设施，不算「接入方向改内核」）：{stage5}")
 
     print("\n=== 3. PLC 金样例是否受影响 ===")
     # 阶段 3 期间 tests/ 下新增的都是嵌入式相关，PLC 金样例文件本身不能被改

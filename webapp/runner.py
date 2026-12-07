@@ -138,6 +138,11 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
     tracker = FaultTracker()
     started = time.time()
     started_iso = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started))
+    # 沙箱目录名用的 run 标识（真正的 run_id 在收尾时由 V.new_run_id 生成）。
+    # 必须带随机后缀：秒级时间戳在并发时会撞名，两个线程的归档目录会互相覆盖。
+    import secrets as _secrets
+
+    run_id_hint = f"{task_id}-{int(started)}-{_secrets.token_hex(4)}"
     sim_state: dict = {"validate_ok": None, "sim_ok": None, "sim_cycles": 0, "violations": [], "src": "",
                        "independent": None, "rules": [], "rules_summary": None, "rules_blocking": False,
                        "verdict": None}
@@ -194,10 +199,14 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
         q.put(payload)
 
     stats: dict = {}
+    # 运行沙箱：每次运行一个独占工作区，结束销毁（阶段 5-I/J）。
+    # 避免两个标签页跑同一项目时互相覆盖 agent.st，也避免上次残留污染本次。
+    sandbox = None
+    work_dir = registry.project_dir(task_id)
 
     async def main() -> str:
         cfg = llm.LlmConfig.load(str(ROOT))
-        box = build_toolbox(registry.project_dir(task_id), run_plc)  # 锁到当前项目目录（已过白名单）
+        box = build_toolbox(work_dir, run_plc)   # 锁到工作区（沙箱或项目目录）
         # 提示词按方向读 directions/<id>/prompt.md；循环本身不动
         ag = agent_mod.build_agent(llm.make_stream_fn(cfg), box, emit, max_turns=20,
                                    direction_id=direction_id)
@@ -213,8 +222,20 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
     try:
         meta = task_meta(task_id)
         state.discard_view_base(session_id, task_id)
+
+        # 建沙箱（失败就退回项目目录并留痕，不能因此跑不了）
+        try:
+            from . import sandbox as _sb
+
+            sandbox = _sb.Sandbox(run_id_hint, registry.project_dir(task_id)).create()
+            work_dir = sandbox.path
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"[web] 建沙箱失败，退回项目目录：{type(e).__name__}: {e}\n")
+            sandbox = None
+            work_dir = registry.project_dir(task_id)
+
         q.put({"kind": "start", "task": task_id, "label": meta["label"], "inferred": meta["inferred"],
-               "prompt": (prompt or "").strip()[:200]})
+               "prompt": (prompt or "").strip()[:200], "sandbox": bool(sandbox)})
 
         fut = asyncio.run_coroutine_threadsafe(main(), LOOP)
         timed_out = False
@@ -239,7 +260,14 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
                 sys.stderr.write(f"[web] 写审计文件失败：{e}\n")
 
         # ---------------- 结论：规则四态 + 场景用例 + 变异 + 编译器 ----------------
-        src = state.get_code(session_id, task_id) or registry.agent_source(task_id) or ""
+        # 候选版优先从沙箱读（本次运行的产物），退回内存记录与项目目录。
+        src = ""
+        if sandbox is not None:
+            src = sandbox.read("agent.st") or ""
+        if not src:
+            src = state.get_code(session_id, task_id) or ""
+        if not src:
+            src = registry.agent_source(task_id) or ""
         spec: dict | None = None
         cons_ok: bool | None = None
         cons_detail: dict = {}
@@ -265,7 +293,7 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
         rule_recs: list[dict] = list(sim_state.get("rules") or [])
         if not rule_recs and spec is not None and src and compiler.get("ok"):
             try:
-                box2 = build_toolbox(registry.project_dir(task_id), run_plc)
+                box2 = build_toolbox(work_dir, run_plc)   # 同样在沙箱里跑
                 r = box2.call("simulate_st", {"source": src, "cycles": max(20, int(sim_state.get("sim_cycles") or 200))})
                 rule_recs = (r.data or {}).get("rules") or []
             except Exception as e:  # noqa: BLE001
@@ -294,7 +322,17 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
                     "mutants": {"ran": True, "killed": cov.get("killed", 0), "tried": cov.get("mutants", 0)},
                 }
                 try:
-                    registry.save_test_results(task_id, res, cov, "agent" if registry.agent_source(task_id) else "project", spec)
+                    # 跑的代码是不是候选版，要看本次运行实际用的 src 来自哪里。
+                    # 不能用 registry.agent_source(task_id) —— 沙箱引入后候选版
+                    # 还没回写（回写在 finally 块），这里读到的永远是 None，
+                    # 会把「跑的候选版」错标成「跑的工程版」，
+                    # 连带 code_hash 算错、前端过期检测失效。
+                    ran_candidate = bool(src) and (
+                        (sandbox is not None and sandbox.exists("agent.st"))
+                        or bool(registry.agent_source(task_id)))
+                    registry.save_test_results(
+                        task_id, res, cov,
+                        "agent" if ran_candidate else "project", spec)
                 except Exception as e:  # noqa: BLE001
                     sys.stderr.write(f"[web] 留档用例结果失败：{type(e).__name__}: {e}\n")
             except Exception as e:  # noqa: BLE001
@@ -473,6 +511,61 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
     except Exception as exc:  # noqa: BLE001
         q.put({"kind": "fatal", "message": f"{type(exc).__name__}: {exc}"})
     finally:
+        # 沙箱销毁（阶段 5-I/J）：候选版先归档，再删整个工作区。
+        #
+        # 销毁必须无条件执行 —— 归档/回写任何一步抛异常都不能让沙箱留下来。
+        # 残留的沙箱会占磁盘，且下次 cleanup_orphans 要等 6 小时才清。
+        if sandbox is not None:
+            try:
+                arch_dir = ROOT / "out" / "runs" / (run_id_hint or "unknown")
+                for keep in ("agent.st", "spec.draft.json", "tests.last.json",
+                             "agent.prev.st.bak"):
+                    try:
+                        sandbox.archive(keep, arch_dir)
+                    except Exception as e:  # noqa: BLE001 - 单个文件归档失败不影响其他
+                        sys.stderr.write(f"[web] 归档 {keep} 失败：{e}\n")
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write(f"[web] 归档阶段失败：{type(e).__name__}: {e}\n")
+            # 候选版回写 projects/<id>/ —— 「接受候选版」读的就是
+            # registry.agent_source 这个路径。
+            #
+            # 并发保护：两个并发运行 A、B 都会回写，后完成的覆盖先完成的。
+            # A 的验收包 code_sha256 记的是 A 的代码，若 B 覆盖了 agent.st，
+            # 用户看 A 的验收包点「接受」就会撞上闸门。
+            # 所以回写前先比完成时间：只有「本次是该项目最新完成的运行」
+            # 才写 agent.st；否则只归档（out/runs/ 里那份仍然完整）。
+            try:
+                _writeback = True
+                from . import store as _st
+                rows = _st.list_runs(ctx, 5)
+                for r in rows:
+                    if r.get("project_id") == task_id and r.get("run_id") == run_id:
+                        continue
+                    other = r.get("finished_at") or 0
+                    # finished_at 可能是 ISO 字符串，不能直接 float()
+                    other_ts = 0.0
+                    if isinstance(other, (int, float)):
+                        other_ts = float(other)
+                    elif isinstance(other, str):
+                        other_ts = _st._parse_iso(other)
+                    if other_ts and other_ts > time.time():
+                        _writeback = False
+                        sys.stderr.write(
+                            f"[web] 已有更新的运行完成，候选版只归档不回写：{r.get('run_id')}\n")
+                        break
+                if _writeback:
+                    for name in ("agent.st", "agent.prev.st.bak"):
+                        content = sandbox.read(name)
+                        if content:
+                            (registry.project_dir(task_id) / name).write_text(
+                                content, encoding="utf-8")
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write(f"[web] 回写候选版失败：{type(e).__name__}: {e}\n")
+            # 销毁单独一个 try —— 前面任何失败都不能让它跳过
+            try:
+                sandbox.destroy()
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write(f"[web] 销毁沙箱失败：{type(e).__name__}: {e}\n")
         q.put(None)
 
 
