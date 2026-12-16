@@ -542,7 +542,13 @@ def run_tests(source: str, tests: list[dict], spec: dict | None = None) -> list[
     out = []
     for i, t in enumerate(tests or []):
         name = t.get("name") or f"用例{i + 1}"
-        row = {"key": t.get("_key") or f"add:{i}", "name": name, "states": [], "interlocks": [], "safety": []}
+        row = {
+            "key": t.get("_key") or f"add:{i}",
+            "test_id": t.get("id") or name,
+            "name": name,
+            "targets": list(t.get("targets") or []),
+            "states": [], "interlocks": [], "safety": [],
+        }
         bad = {v for d in list((t.get("injections") or {}).values()) + list((t.get("expect") or {}).values()) if isinstance(d, dict) for v in d if v not in stvars}
         if bad or not (t.get("expect") or {}):
             row.update(verdict="invalid", detail="引用了 ST 里不存在的变量：" + "、".join(sorted(bad)) if bad else "没有期望值")
@@ -560,9 +566,11 @@ def run_tests(source: str, tests: list[dict], spec: dict | None = None) -> list[
                     if s is not None and s not in seen:
                         seen.append(s)
                 row["states"] = seen
-                row["interlocks"] = [e["name"] for e in points.interlock_events(tr, spec)
+                recs = points.rule_records(tr, spec)
+                row["rule_records"] = recs
+                row["interlocks"] = [e["name"] for e in points._events_from_records(recs, "interlock")
                                      if e.get("severity") in ("violation", "action")]
-                sf = points.safety_events(tr, spec)
+                sf = points._events_from_records(recs, "safety")
                 row["safety"] = [e["name"] for e in sf if e.get("severity") == "violation"]
                 # 场景校验：针对的联锁触发条件没成立过 → 不算程序失败
                 if not ok:
@@ -632,12 +640,20 @@ def coverage(results: list[dict], spec: dict) -> dict:
     seen = {s for r in results for s in r.get("states", []) if r.get("verdict") in ("pass", "fail", "weak")}
     cnt = lambda v: sum(1 for r in results if r.get("verdict") == v)
     # 每条规则被哪些用例激励到（stimulus_test_ids 优先，退回按名字匹配）
+    tests_by_id = {(t.get("id") or t.get("name")): t for t in (spec.get("tests") or []) if isinstance(t, dict)}
     stim: dict[str, list[str]] = {}
     for t in spec.get("tests") or []:
         tid = t.get("id") or t.get("name")
         for tg in t.get("targets") or []:
             stim.setdefault(tg, []).append(tid)
-    no_stim = [n for n in valid_il if not stim.get(n)]
+    no_stim = []
+    for r in all_il:
+        if not _valid(r):
+            continue
+        rname = r.get("name")
+        r_ids = [x for x in (r.get("stimulus_test_ids") or []) if x in tests_by_id]
+        if not r_ids and not stim.get(rname):
+            no_stim.append(rname)
     return {
         "interlocks": {"total": len(valid_il), "hit": len([n for n in valid_il if n in fired]),
                        "missed": [n for n in valid_il if n not in fired], "invalid": invalid_il,

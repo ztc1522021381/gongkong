@@ -226,12 +226,80 @@ def agent_source(pid: str) -> str | None:
     return _read(p) if p.exists() else None
 
 
+def _verify_acceptance_gate(pid: str, cand: str, pkg: dict | None) -> None:
+    """校验接受候选版的验收包：必须真实落盘、结论 pass、项目一致、整包哈希与代码哈希匹配。"""
+    import verdict
+
+    if not isinstance(pkg, dict):
+        raise PermissionError(
+            "候选版未验收：最近一次验收结论是「无验收记录」，不接受。"
+            "接受只会把 agent.st 写入 main.st，不会把未判定改成通过。"
+        )
+    v = pkg.get("verdict")
+    if v != verdict.PASS:
+        raise PermissionError(
+            "候选版未验收：最近一次验收结论是「"
+            + verdict.VERDICT_CN.get(v, "无验收记录")
+            + "」，不接受。接受只会把 agent.st 写入 main.st，不会把未判定改成通过。"
+        )
+    if pkg.get("project_id") != pid:
+        raise PermissionError(f"验收包项目不匹配：期望 {pid!r}，实际 {pkg.get('project_id')!r}，拒绝接受。")
+    run_id = pkg.get("run_id")
+    if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", run_id):
+        raise PermissionError("验收包缺少合法 run_id，拒绝接受。")
+    want_sha = pkg.get("content_sha256")
+    if not isinstance(want_sha, str) or len(want_sha) != 64:
+        raise PermissionError("验收包缺少整包哈希 content_sha256（拒绝未经校验或伪造的 gate）。")
+    body = {k: val for k, val in pkg.items() if k != "content_sha256" and not str(k).startswith("_")}
+    calc_sha = verdict.sha256_text(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str))
+    if want_sha != calc_sha:
+        raise PermissionError("验收包整包哈希校验失败，可能已被篡改，拒绝接受。")
+    code_sha = (pkg.get("artifacts") or {}).get("code_sha256")
+    cand_sha = verdict.sha256_text(cand)
+    if not code_sha or code_sha != cand_sha:
+        raise PermissionError("候选版与验收包不是同一份代码（code_sha256 不匹配），拒绝接受。")
+
+    # 必须在服务端落盘目录找到同一份验收包，拒绝仅由调用方在内存构造的 gate
+    disk_roots = [HERE]
+    try:
+        from webapp import store as _store
+
+        if Path(_store.ROOT) not in disk_roots:
+            disk_roots.append(Path(_store.ROOT))
+    except Exception:  # noqa: BLE001
+        pass
+    found_disk: Path | None = None
+    for root in disk_roots:
+        p1 = Path(root) / "out" / "runs" / run_id / "acceptance.json"
+        if p1.is_file():
+            found_disk = p1
+            break
+        tenants_dir = Path(root) / "out" / "tenants"
+        if tenants_dir.is_dir():
+            for td in tenants_dir.iterdir():
+                p2 = td / "runs" / run_id / "acceptance.json"
+                if p2.is_file():
+                    found_disk = p2
+                    break
+            if found_disk is not None:
+                break
+    if found_disk is None:
+        raise PermissionError(f"验收包 {run_id} 未在服务端落盘（拒绝未经 store 校验的 gate）。")
+    try:
+        disk_pkg = json.loads(found_disk.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as e:
+        raise PermissionError(f"服务端验收包不可读：{e}") from e
+    if disk_pkg.get("content_sha256") != want_sha or disk_pkg.get("verdict") != verdict.PASS:
+        raise PermissionError("调用方传入的验收包与服务端落盘记录不一致，拒绝接受。")
+
+
 def accept_agent_code(pid: str, *, force: bool = False, gate: dict | None = None) -> dict:
     """接受候选版：main.st → main.st.bak，agent.st → main.st。
 
     闸门（改进方案 4.3）：最近一次 acceptance.verdict ≠ pass 时默认拒绝；
     force=True 需要调用方已在界面上做过二次确认，并且必须写审计。
     gate 是调用方传进来的「最近一次验收包」；不传就自己去 out/runs 找。
+    即使调用方传入 gate，也必须校验整包哈希、代码哈希与服务端落盘记录一致。
     """
     import verdict
 
@@ -240,12 +308,8 @@ def accept_agent_code(pid: str, *, force: bool = False, gate: dict | None = None
         raise FileNotFoundError("没有候选版 agent.st")
     pkg = gate if gate is not None else verdict.latest_acceptance(HERE, pid)
     v = (pkg or {}).get("verdict")
-    if v != verdict.PASS and not force:
-        raise PermissionError(
-            "候选版未验收：最近一次验收结论是「"
-            + verdict.VERDICT_CN.get(v, "无验收记录")
-            + "」，不接受。接受只会把 agent.st 写入 main.st，不会把未判定改成通过。"
-        )
+    if not force:
+        _verify_acceptance_gate(pid, cand, pkg)
     save_source(pid, cand)
     (project_dir(pid) / "agent.st").unlink(missing_ok=True)
     _append_accept_audit(pid, pkg, force)

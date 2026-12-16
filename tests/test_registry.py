@@ -91,15 +91,36 @@ def test_writes_stay_inside_project(projects):
             registry.save_task_text(bad, "x")
 
 
-def test_accept_and_rollback_candidate(projects):
-    """接受候选版有闸门：没有 pass 验收记录时默认拒绝。"""
+def test_accept_and_rollback_candidate(projects, tmp_path, monkeypatch):
+    """接受候选版有闸门：无验收记录或伪造 gate 默认拒绝；真落盘且哈希匹配才放行。"""
+    import verdict as V
+
+    monkeypatch.setattr(registry, "HERE", tmp_path)
     make_project(projects, "mine")
-    (projects / "mine" / "agent.st").write_text("PROGRAM Main\nEND_PROGRAM\n", encoding="utf-8")
+    cand_src = "PROGRAM Main\nEND_PROGRAM\n"
+    (projects / "mine" / "agent.st").write_text(cand_src, encoding="utf-8")
     assert registry.agent_source("mine")
     with pytest.raises(PermissionError):
         registry.accept_agent_code("mine")
+    # 直接传入伪造 gate（未经落盘与哈希校验）必须被拒绝
+    with pytest.raises(PermissionError):
+        registry.accept_agent_code("mine", gate={"verdict": "pass", "run_id": "forged"})
     assert (projects / "mine" / "agent.st").exists()          # 未验收不动 main.st
-    registry.accept_agent_code("mine", gate={"verdict": "pass", "run_id": "r1"})
+
+    pkg = V.build_acceptance(
+        run_id="r1", project_id="mine",
+        started_at="2026-12-07T00:00:00Z", finished_at="2026-12-07T00:00:01Z",
+        verdict=V.PASS, verdict_reason=["all_rules_executed_pass"],
+        artifacts={"code_sha256": V.sha256_text(cand_src)},
+        rules=[], scenes={"ran": True}, consistency={"ok": True},
+        validate={"ok": True}, agent={"finished": True}, expected_rule_count=0,
+    )
+    # 仅有内存包但未在服务端落盘 → 拒绝
+    with pytest.raises(PermissionError):
+        registry.accept_agent_code("mine", gate=pkg)
+
+    V.write_acceptance(tmp_path, pkg)
+    registry.accept_agent_code("mine", gate=pkg)
     assert not (projects / "mine" / "agent.st").exists()
     assert "END_PROGRAM" in registry.load_source("mine")
     assert (projects / "mine" / "main.st.bak").exists()

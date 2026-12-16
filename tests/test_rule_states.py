@@ -243,3 +243,57 @@ def test_safety_violation_detected():
     ev = points.safety_events(_trace({"A": 1, "B": 1, "state": 0}), spec)
     assert ev and ev[0]["severity"] == "violation"
     assert ev[0]["actual"] == {"A": 1, "B": 1}
+
+
+def test_stimulus_test_ids_copied_and_merged():
+    """_evaluate_one 必须拷贝 stimulus_test_ids；merge_stimulus_rules 把场景激励并入规则四态。"""
+    spec = {
+        "id": "p", "state_var": "state", "scan_ms": 10,
+        "points": [{"tag": "SafetyDoor"}, {"tag": "BeltRun"}, {"tag": "LampRed"}],
+        "interlocks": [
+            {"name": "安全门", "when": "any", "stimulus_test_ids": ["il_door"],
+             "trigger": {"all_of": [{"tag": "SafetyDoor", "op": "=", "value": 0}], "hold_ms": 0},
+             "expect": {"timing": "next_cycle", "all_of": [{"tag": "BeltRun", "op": "=", "value": 0}]}},
+        ],
+        "safety": [],
+    }
+    bare_trace = _trace({"SafetyDoor": 1, "BeltRun": 1, "state": 10})
+    base_recs = points.rule_records(bare_trace, spec)
+    assert base_recs[0]["stimulus_test_ids"] == ["il_door"]
+    assert base_recs[0]["state"] == "uncovered"
+
+    stim_trace = _trace(
+        {"SafetyDoor": 1, "BeltRun": 1, "state": 10},
+        {"SafetyDoor": 0, "BeltRun": 1, "state": 10},
+        {"SafetyDoor": 0, "BeltRun": 0, "state": 0},
+    )
+    test_res = [{"test_id": "il_door", "name": "安全门", "verdict": "pass",
+                 "rule_records": points.rule_records(stim_trace, spec)}]
+    merged = points.merge_stimulus_rules(base_recs, test_res)
+    assert merged[0]["state"] == "executed_pass"
+    assert merged[0]["stimulated_by"] == ["il_door"]
+    assert merged[0]["expect_checked"] is True
+
+
+def test_stimulus_merge_preserves_fail():
+    spec = {
+        "id": "p", "state_var": "state", "scan_ms": 10,
+        "points": [{"tag": "SafetyDoor"}, {"tag": "BeltRun"}],
+        "interlocks": [
+            {"name": "安全门", "when": "any", "stimulus_test_ids": ["il_door"],
+             "trigger": {"all_of": [{"tag": "SafetyDoor", "op": "=", "value": 0}], "hold_ms": 0},
+             "expect": {"timing": "next_cycle", "all_of": [{"tag": "BeltRun", "op": "=", "value": 0}]}},
+        ],
+        "safety": [],
+    }
+    base_recs = points.rule_records(_trace({"SafetyDoor": 1, "BeltRun": 1, "state": 10}), spec)
+    fail_trace = _trace(
+        {"SafetyDoor": 1, "BeltRun": 1, "state": 10},
+        {"SafetyDoor": 0, "BeltRun": 1, "state": 10},
+        {"SafetyDoor": 0, "BeltRun": 1, "state": 10},
+    )
+    test_res = [{"test_id": "il_door", "name": "安全门", "verdict": "fail",
+                 "rule_records": points.rule_records(fail_trace, spec)}]
+    merged = points.merge_stimulus_rules(base_recs, test_res)
+    assert merged[0]["state"] == "executed_fail"
+    assert merged[0]["fails"]

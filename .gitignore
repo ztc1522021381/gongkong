@@ -7,8 +7,10 @@ out/
 .env
 *.log
 
-# 模型配置里带 API key，绝不入库
+# 模型配置里带 API key，本机外部工具链/MCP 配置含本机绝对路径，绝不入库
 config/llm.json
+config/mcp.json
+config/stm32_bridge.json
 
 # 旧稿与临时备份
 *.bak

@@ -244,6 +244,36 @@ def test_verdict_undetermined_on_agent_not_finished():
     assert "agent_not_finished" in d["reasons"]
 
 
+def test_verdict_undetermined_on_empty_rules_without_expected():
+    """裸调 decide_verdict(rules=[]) 且不传 expected_rule_count 时必须未判定，不能放行 pass。"""
+    d = V.decide_verdict(rules=[], scenes=_OK_SCENES, validate_ok=True,
+                         consistency_ok=True, compiler=_OK_COMPILER)
+    assert d["verdict"] == V.UNDETERMINED
+    assert any("rules_empty" in r for r in d["reasons"])
+
+
+def test_committed_pass_acceptance_sample_is_valid():
+    """仓内留档的真实 verdict=pass 验收包样例必须满足整包哈希、规则全覆盖、场景与变异全过。"""
+    from pathlib import Path
+
+    sample = Path(__file__).resolve().parent.parent / "samples" / "acceptance_pass.json"
+    assert sample.is_file(), "缺少 samples/acceptance_pass.json"
+    pkg = json.loads(sample.read_text(encoding="utf-8"))
+    assert pkg["acceptance_version"] == V.ACCEPTANCE_VERSION
+    assert pkg["verdict"] == V.PASS
+    assert pkg["rules_declared"] == pkg["rules_summary"]["rules_total"] > 0
+    assert pkg["rules_summary"]["rules_passed"] == pkg["rules_declared"]
+    assert pkg["rules_summary"]["rules_failed"] == 0
+    assert pkg["rules_summary"]["rules_uncovered"] == 0
+    assert pkg["rules_summary"]["rules_unparseable"] == 0
+    assert pkg["scenes"]["ran"] is True
+    assert pkg["mutants"]["killed"] > 0
+    assert pkg["artifacts"]["compiler_sha256"] and pkg["artifacts"]["compiler_lfs_pointer"] is False
+    body = {k: v for k, v in pkg.items() if k != "content_sha256"}
+    assert pkg["content_sha256"] == V.sha256_text(
+        json.dumps(body, ensure_ascii=False, sort_keys=True, default=str))
+
+
 # ------------------------------------------------------------- 验收包 -------
 def test_build_acceptance_shape(tmp_path):
     pkg = V.build_acceptance(

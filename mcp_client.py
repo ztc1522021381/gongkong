@@ -1,0 +1,864 @@
+"""通用 MCP Client 桥接层：零第三方依赖连接外部开源 MCP Server（stdio / HTTP）。
+
+用于将 GitHub 开源的嵌入式 / STM32 / Keil / Cube 调试 MCP 服务挂载进 gongkong Agent：
+  - konbakuyomu/pyocd-debug-mcp       (pyOCD + CMSIS-DAP/ST-Link)
+  - adancurusul/embedded-debugger-mcp (probe-rs / OpenOCD + HardFault)
+  - microhenrio/openocd-mcp           (OpenOCD + DWARF/SVD)
+  - Helistana/mcp-stm32cubeide-server (CubeMX / CubeIDE / CubeProgrammer)
+  - Klievan/jlink-mcp                 (SEGGER J-Link + RTT)
+  - CursorTouch/Windows-MCP           (桌面窗口 UI 兜底)
+
+安全原则：
+  1. 只有配置显式启用（enabled=true）的服务才会被拉起。
+  2. 所有工具经 namespace 前缀 `mcp__<server>__<tool>` 暴露，支持 allowed_tools / blocked_tools 过滤。
+  3. 每个服务与每次工具调用都有严格超时，结束时无条件回收子进程。
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+PROTOCOL_VERSION = "2024-11-05"
+CLIENT_INFO = {"name": "gongkong-mcp-client", "version": "1.0.0"}
+_SAFE_IDENT_RE = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+class McpError(RuntimeError):
+    """MCP 传输、握手或调用异常。"""
+
+
+# ---------------- 开源 STM32 / Keil / Cube MCP 预设清单 ----------------
+STM32_MCP_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "pyocd-debug-mcp",
+        "name": "pyocd-debug-mcp (ST-Link / CMSIS-DAP 真机调试)",
+        "repo": "konbakuyomu/pyocd-debug-mcp",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["--from", "git+https://github.com/konbakuyomu/pyocd-debug-mcp", "pyocd-debug-mcp"],
+        "direction": "embedded",
+        "timeout_s": 60,
+        "description": "Python + pyOCD：约 58 个调试工具，支持烧录、断点、HardFault 自动解码、FreeRTOS 栈检查、SVD 外设寄存器、RTT。",
+    },
+    {
+        "id": "embedded-debugger-mcp",
+        "name": "embedded-debugger-mcp (probe-rs / OpenOCD)",
+        "repo": "adancurusul/embedded-debugger-mcp",
+        "transport": "stdio",
+        "command": "embedded-debugger-mcp",
+        "args": [],
+        "direction": "embedded",
+        "timeout_s": 60,
+        "description": "Rust 高性能调试器 MCP：原生支持 probe-rs 与 OpenOCD，兼容 ST-Link V2/V3、J-Link、DAPLink，带 diagnose_fault。",
+    },
+    {
+        "id": "openocd-mcp",
+        "name": "openocd-mcp (OpenOCD + DWARF/SVD)",
+        "repo": "microhenrio/openocd-mcp",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["--from", "git+https://github.com/microhenrio/openocd-mcp", "openocd-mcp"],
+        "direction": "embedded",
+        "timeout_s": 60,
+        "description": "轻量 Python OpenOCD MCP：支持 ELF 符号读写变量、SVD 外设寄存器检查与 halt/step/flash。",
+    },
+    {
+        "id": "stm32cubeide-mcp",
+        "name": "mcp-stm32cubeide-server (CubeMX / CubeIDE / 烧录)",
+        "repo": "Helistana/mcp-stm32cubeide-server",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["--from", "git+https://github.com/Helistana/mcp-stm32cubeide-server", "mcp-stm32cubeide-server"],
+        "direction": "embedded",
+        "timeout_s": 120,
+        "description": "打通 .ioc 生成、STM32CubeIDE 无头编译、STM32_Programmer_CLI 烧录及 GDB/OpenOCD 诊断。",
+    },
+    {
+        "id": "jlink-mcp",
+        "name": "jlink-mcp (SEGGER J-Link + RTT)",
+        "repo": "Klievan/jlink-mcp",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "jlink-mcp"],
+        "direction": "embedded",
+        "timeout_s": 60,
+        "description": "Node.js 驱动 J-Link / OpenOCD，擅长 RTT 实时日志过滤、Flash 烧录与 Cortex-M 异常分析。",
+    },
+    {
+        "id": "windows-mcp",
+        "name": "Windows-MCP (Keil5 / CubeMX 桌面 GUI 兜底)",
+        "repo": "CursorTouch/Windows-MCP",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["windows-mcp"],
+        "direction": "embedded",
+        "timeout_s": 60,
+        "description": "桌面 UI 自动化兜底：当必须点击 Keil5 逻辑分析仪或 CubeMX 图形界面时使用（建议配合工作区窗口白名单）。",
+    },
+]
+
+# ---------------- COMSOL Multiphysics 零端口 stdio MCP 预设 ----------------
+COMSOL_MCP_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "comsol-stdio-mcp",
+        "name": "[COMSOL] 本机 stdio MCP（零端口 · SolidWorks 导入/边界/网格/求解）",
+        "repo": "local/tools/comsol_mcp_server.py",
+        "transport": "stdio",
+        "command": sys.executable,
+        "args": ["tools/comsol_mcp_server.py"],
+        "direction": "*",
+        "timeout_s": 600,
+        "description": "内置零端口 stdio COMSOL MCP：支持 SolidWorks/STEP 导入、Named Selection 与边界条件调试、气隙/局部网格剖分质量检查、求解与求值。",
+    },
+    {
+        "id": "comsol-mph-mcp",
+        "name": "[COMSOL] comsol-mph-mcp (ai55798-oss / MPh 扫参与瞬态)",
+        "repo": "ai55798-oss/comsol-mph-mcp",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["--from", "git+https://github.com/ai55798-oss/comsol-mph-mcp", "comsol-mph-mcp"],
+        "direction": "*",
+        "timeout_s": 120,
+        "description": "GitHub 开源 COMSOL MPh MCP：参数扫描、瞬态研究、收敛诊断与离线 Mock 后端。",
+    },
+    {
+        "id": "comsol-multiphysics-mcp",
+        "name": "[COMSOL] COMSOL_Multiphysics_MCP (wjc9011 / 全流程建模)",
+        "repo": "wjc9011/COMSOL_Multiphysics_MCP",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["--from", "git+https://github.com/wjc9011/COMSOL_Multiphysics_MCP", "comsol-mcp"],
+        "direction": "*",
+        "timeout_s": 120,
+        "description": "GitHub 开源 COMSOL 全流程 MCP：几何建模、物理场配置、网格划分、求解与结果评估。",
+    },
+]
+
+ALL_MCP_PRESETS: list[dict[str, Any]] = [*STM32_MCP_PRESETS, *COMSOL_MCP_PRESETS]
+
+
+def _sanitize_ident(raw: str, limit: int = 32) -> str:
+    s = _SAFE_IDENT_RE.sub("_", (raw or "").strip()).strip("_-")
+    return (s or "srv")[:limit]
+
+
+def make_exposed_name(server_id: str, tool_name: str) -> str:
+    """生成合法的工具名 `mcp__<server>__<tool>`（≤64 字符，符合函数调用规范）。"""
+    srv = _sanitize_ident(server_id, 20)
+    tl = _sanitize_ident(tool_name, 36)
+    return f"mcp__{srv}__{tl}"[:64]
+
+
+@dataclass
+class McpServerConfig:
+    id: str
+    name: str = ""
+    transport: str = "stdio"
+    command: str = ""
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    cwd: str = ""
+    url: str = ""
+    headers: dict[str, str] = field(default_factory=dict)
+    enabled: bool = False
+    direction: str = "embedded"
+    timeout_s: float = 60.0
+    allowed_tools: list[str] = field(default_factory=list)
+    blocked_tools: list[str] = field(default_factory=list)
+    description: str = ""
+    repo: str = ""
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "McpServerConfig":
+        sid = _sanitize_ident(str(raw.get("id") or raw.get("name") or "mcp"), 24)
+        return cls(
+            id=sid,
+            name=str(raw.get("name") or sid),
+            transport=str(raw.get("transport") or ("http" if raw.get("url") else "stdio")).lower(),
+            command=str(raw.get("command") or "").strip(),
+            args=[str(x) for x in (raw.get("args") or [])],
+            env={str(k): str(v) for k, v in (raw.get("env") or {}).items()},
+            cwd=str(raw.get("cwd") or "").strip(),
+            url=str(raw.get("url") or "").strip(),
+            headers={str(k): str(v) for k, v in (raw.get("headers") or {}).items()},
+            enabled=bool(raw.get("enabled", False)),
+            direction=str(raw.get("direction") or "embedded").strip() or "embedded",
+            timeout_s=max(5.0, min(float(raw.get("timeout_s") or 60.0), 600.0)),
+            allowed_tools=[str(x) for x in (raw.get("allowed_tools") or []) if str(x).strip()],
+            blocked_tools=[str(x) for x in (raw.get("blocked_tools") or []) if str(x).strip()],
+            description=str(raw.get("description") or ""),
+            repo=str(raw.get("repo") or ""),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "transport": self.transport,
+            "command": self.command,
+            "args": list(self.args),
+            "env": dict(self.env),
+            "cwd": self.cwd,
+            "url": self.url,
+            "headers": dict(self.headers),
+            "enabled": self.enabled,
+            "direction": self.direction,
+            "timeout_s": self.timeout_s,
+            "allowed_tools": list(self.allowed_tools),
+            "blocked_tools": list(self.blocked_tools),
+            "description": self.description,
+            "repo": self.repo,
+        }
+
+    def tool_permitted(self, tool_name: str) -> bool:
+        if tool_name in self.blocked_tools:
+            return False
+        if self.allowed_tools and tool_name not in self.allowed_tools:
+            return False
+        return True
+
+
+# ---------------- 本机 STM32 / Keil / Cube 工具链探测 ----------------
+def _probe_exe(configured: str, names: list[str], common_paths: list[str]) -> str | None:
+    if configured and Path(configured).exists():
+        return str(Path(configured))
+    for n in names:
+        hit = shutil.which(n)
+        if hit:
+            return hit
+    for p in common_paths:
+        if Path(p).exists():
+            return p
+    return None
+
+
+def _glob_cubeide() -> list[str]:
+    out: list[str] = []
+    for base in (Path("C:/ST"), Path("D:/ST"), Path("C:/Program Files/STMicroelectronics")):
+        if base.is_dir():
+            for d in sorted(base.glob("STM32CubeIDE*"), reverse=True):
+                for rel in ("STM32CubeIDE/stm32cubeidec.exe", "STM32CubeIDE/stm32cubeide.exe",
+                            "stm32cubeidec.exe", "stm32cubeide"):
+                    cand = d / rel
+                    if cand.exists():
+                        out.append(str(cand))
+    return out
+
+
+def probe_stm32_toolchains(custom: dict[str, Any] | None = None) -> dict[str, Any]:
+    """探测桌面 Keil5 / STM32Cube / 调试器 CLI 与 MCP 运行时是否就绪。"""
+    cfg = custom or {}
+    tools = {
+        "keil_uv4": _probe_exe(
+            str(cfg.get("keil_uv4") or ""),
+            ["UV4.exe", "UV4"],
+            [
+                r"C:\Keil_v5\UV4\UV4.exe",
+                r"D:\Keil_v5\UV4\UV4.exe",
+                r"E:\Keil_v5\UV4\UV4.exe",
+                r"C:\Program Files\Keil_v5\UV4\UV4.exe",
+            ],
+        ),
+        "cubemx": _probe_exe(
+            str(cfg.get("cubemx") or ""),
+            ["STM32CubeMX.exe", "STM32CubeMX"],
+            [
+                r"C:\Program Files\STMicroelectronics\STM32Cube\STM32CubeMX\STM32CubeMX.exe",
+                r"D:\STM32CubeMX\STM32CubeMX.exe",
+            ],
+        ),
+        "cubeide": _probe_exe(
+            str(cfg.get("cubeide") or ""),
+            ["stm32cubeidec.exe", "stm32cubeidec", "stm32cubeide"],
+            _glob_cubeide(),
+        ),
+        "cubeprog": _probe_exe(
+            str(cfg.get("cubeprog") or ""),
+            ["STM32_Programmer_CLI.exe", "STM32_Programmer_CLI"],
+            [
+                r"C:\Program Files\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe",
+                r"D:\STMicroelectronics\STM32Cube\STM32CubeProgrammer\bin\STM32_Programmer_CLI.exe",
+            ],
+        ),
+        "pyocd": _probe_exe(str(cfg.get("pyocd") or ""), ["pyocd.exe", "pyocd"], []),
+        "openocd": _probe_exe(str(cfg.get("openocd") or ""), ["openocd.exe", "openocd"], [
+            r"C:\Program Files\OpenOCD\bin\openocd.exe",
+        ]),
+        "probe_rs": _probe_exe(str(cfg.get("probe_rs") or ""), ["probe-rs.exe", "probe-rs"], []),
+        "jlink": _probe_exe(str(cfg.get("jlink") or ""), ["JLink.exe", "JLinkExe"], [
+            r"C:\Program Files\SEGGER\JLink\JLink.exe",
+            r"C:\Program Files (x86)\SEGGER\JLink\JLink.exe",
+        ]),
+        "arm_gdb": _probe_exe("", ["arm-none-eabi-gdb.exe", "arm-none-eabi-gdb", "gdb-multiarch"], []),
+        "uvx": _probe_exe("", ["uvx.exe", "uvx"], []),
+        "npx": _probe_exe("", ["npx.cmd", "npx"], []),
+        "python": sys.executable,
+    }
+    return {
+        "paths": tools,
+        "available": {k: bool(v) for k, v in tools.items()},
+    }
+
+
+def _glob_comsol_bins() -> tuple[list[str], list[str]]:
+    exes: list[str] = []
+    batches: list[str] = []
+    for base in (Path("C:/Program Files/COMSOL"), Path("D:/Program Files/COMSOL"),
+                 Path("E:/Program Files/COMSOL"), Path("C:/COMSOL"), Path("D:/COMSOL")):
+        if not base.is_dir():
+            continue
+        for vd in sorted(base.glob("COMSOL*"), reverse=True):
+            for sub in ("Multiphysics/bin/win64/comsol.exe", "bin/win64/comsol.exe", "bin/comsol"):
+                c = vd / sub
+                if c.exists():
+                    exes.append(str(c))
+            for sub in ("Multiphysics/bin/win64/comsolbatch.exe", "bin/win64/comsolbatch.exe", "bin/comsolbatch"):
+                cb = vd / sub
+                if cb.exists():
+                    batches.append(str(cb))
+    return exes, batches
+
+
+def probe_comsol_toolchains(custom: dict[str, Any] | None = None) -> dict[str, Any]:
+    """探测本机 COMSOL Multiphysics、comsolbatch 与 Python MPh / JPype 状态。"""
+    cfg = custom or {}
+    c_custom = str(cfg.get("comsol_bin") or "").strip()
+    exes, batches = _glob_comsol_bins()
+    if c_custom:
+        cp = Path(c_custom).expanduser()
+        if cp.is_dir():
+            for sub in ("bin/win64/comsol.exe", "bin/comsol.exe", "bin/comsol"):
+                if (cp / sub).exists():
+                    exes.insert(0, str((cp / sub).resolve()))
+            for sub in ("bin/win64/comsolbatch.exe", "bin/comsolbatch.exe", "bin/comsolbatch"):
+                if (cp / sub).exists():
+                    batches.insert(0, str((cp / sub).resolve()))
+        elif cp.exists():
+            exes.insert(0, str(cp.resolve()))
+            sib = cp.parent / ("comsolbatch.exe" if cp.name.lower().endswith(".exe") else "comsolbatch")
+            if sib.exists():
+                batches.insert(0, str(sib.resolve()))
+    tools = {
+        "comsol": _probe_exe("", ["comsol.exe", "comsol"], exes),
+        "comsolbatch": _probe_exe("", ["comsolbatch.exe", "comsolbatch"], batches),
+        "mph": sys.executable if importlib.util.find_spec("mph") is not None else None,
+        "jpype": sys.executable if importlib.util.find_spec("jpype") is not None else None,
+        "java": _probe_exe("", ["java.exe", "java"], []),
+        "uvx": _probe_exe("", ["uvx.exe", "uvx"], []),
+        "python": sys.executable,
+    }
+    return {
+        "paths": tools,
+        "available": {k: bool(v) for k, v in tools.items()},
+    }
+
+
+def inject_comsol_env(
+    cfg: McpServerConfig,
+    bridge: dict[str, Any] | None = None,
+    *,
+    fallback_root: Path | None = None,
+) -> McpServerConfig:
+    """为 COMSOL stdio MCP 注入授权目录与本机 COMSOL 路径（不覆盖用户显式 env）。"""
+    is_comsol = cfg.id.lower().startswith("comsol") or any("comsol_mcp_server" in a for a in cfg.args)
+    if not is_comsol:
+        return cfg
+    b = bridge or {}
+    out = McpServerConfig.from_dict(cfg.to_dict())
+    if fallback_root is not None and not out.cwd:
+        out.cwd = str(fallback_root)
+    if b.get("comsol_bin") and "COMSOL_BIN" not in out.env:
+        out.env["COMSOL_BIN"] = str(b["comsol_bin"])
+    if "COMSOL_ALLOWED_ROOTS" not in out.env:
+        roots = [str(r).strip() for r in (b.get("comsol_allowed_roots") or []) if str(r).strip()]
+        if not roots and fallback_root is not None:
+            roots = [str(fallback_root)]
+        if roots:
+            out.env["COMSOL_ALLOWED_ROOTS"] = os.pathsep.join(roots)
+    return out
+
+
+# ---------------- 配置持久化：config/mcp.json & config/stm32_bridge.json ----------------
+def mcp_config_path(root: Path) -> Path:
+    return Path(root) / "config" / "mcp.json"
+
+
+def bridge_config_path(root: Path) -> Path:
+    return Path(root) / "config" / "stm32_bridge.json"
+
+
+def default_bridge_config() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "allow_flash": False,
+        "allowed_roots": [],
+        "keil_uv4": "",
+        "cubemx": "",
+        "cubeide": "",
+        "cubeprog": "",
+        "openocd": "",
+        "pyocd": "",
+        "probe_rs": "",
+        "serial_port": "",
+        "baudrate": 115200,
+        "comsol_bin": "",
+        "comsol_allowed_roots": [],
+    }
+
+
+def load_bridge_config(root: Path) -> dict[str, Any]:
+    base = default_bridge_config()
+    p = bridge_config_path(root)
+    if not p.exists():
+        return base
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            base.update({k: raw[k] for k in base if k in raw})
+    except (json.JSONDecodeError, OSError):
+        return base
+    base["allowed_roots"] = [str(x).strip() for x in (base.get("allowed_roots") or []) if str(x).strip()]
+    base["comsol_allowed_roots"] = [str(x).strip() for x in (base.get("comsol_allowed_roots") or []) if str(x).strip()]
+    base["enabled"] = bool(base.get("enabled"))
+    base["allow_flash"] = bool(base.get("allow_flash"))
+    return base
+
+
+def save_bridge_config(root: Path, data: dict[str, Any]) -> dict[str, Any]:
+    cur = load_bridge_config(root)
+    merged = dict(cur)
+    for k in default_bridge_config():
+        if k in data:
+            merged[k] = data[k]
+    merged["enabled"] = bool(merged.get("enabled"))
+    merged["allow_flash"] = bool(merged.get("allow_flash"))
+    for rkey in ("allowed_roots", "comsol_allowed_roots"):
+        roots_in = merged.get(rkey) or []
+        if isinstance(roots_in, str):
+            roots_in = [line.strip() for line in roots_in.splitlines() if line.strip()]
+        merged[rkey] = [str(Path(r).expanduser()) for r in roots_in if str(r).strip()]
+    p = bridge_config_path(root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    return merged
+
+
+def load_mcp_servers(root: Path) -> list[McpServerConfig]:
+    p = mcp_config_path(root)
+    if not p.exists():
+        return []
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return []
+    items = raw.get("servers") if isinstance(raw, dict) else raw
+    if isinstance(items, dict):
+        # 兼容 Claude/Cursor {"mcpServers": {"name": {...}}} 写法
+        out = []
+        for k, v in items.items():
+            if isinstance(v, dict):
+                out.append(McpServerConfig.from_dict({"id": k, **v}))
+        return out
+    if isinstance(raw, dict) and isinstance(raw.get("mcpServers"), dict):
+        out = []
+        for k, v in raw["mcpServers"].items():
+            if isinstance(v, dict):
+                out.append(McpServerConfig.from_dict({"id": k, "enabled": True, **v}))
+        return out
+    if not isinstance(items, list):
+        return []
+    return [McpServerConfig.from_dict(x) for x in items if isinstance(x, dict)]
+
+
+def save_mcp_servers(root: Path, servers: list[dict[str, Any]] | list[McpServerConfig]) -> list[dict[str, Any]]:
+    norm: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for s in servers or []:
+        cfg = s if isinstance(s, McpServerConfig) else McpServerConfig.from_dict(s)
+        if cfg.id in seen:
+            continue
+        seen.add(cfg.id)
+        norm.append(cfg.to_dict())
+    p = mcp_config_path(root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"servers": norm}, ensure_ascii=False, indent=2), encoding="utf-8")
+    return norm
+
+
+# ---------------- 传输客户端实现 ----------------
+def _extract_mcp_text(result: dict[str, Any]) -> str:
+    content = result.get("content")
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if not isinstance(item, dict):
+                parts.append(str(item))
+                continue
+            kind = item.get("type")
+            if kind == "text":
+                parts.append(str(item.get("text") or ""))
+            elif kind == "resource":
+                res = item.get("resource") or {}
+                parts.append(str(res.get("text") or res.get("uri") or json.dumps(res, ensure_ascii=False)))
+            elif kind == "image":
+                parts.append(f"[image {item.get('mimeType', '')}]")
+            else:
+                parts.append(json.dumps(item, ensure_ascii=False))
+        return "\n".join(p for p in parts if p)
+    if isinstance(result, dict):
+        return json.dumps(result, ensure_ascii=False)
+    return str(result)
+
+
+class McpStdioClient:
+    """标准输入/输出行分隔 JSON-RPC 2.0 MCP 客户端。"""
+
+    def __init__(self, cfg: McpServerConfig):
+        self.cfg = cfg
+        self.proc: subprocess.Popen[str] | None = None
+        self._seq = 0
+        self._lock = threading.Lock()
+        self._pending: dict[int, "queue.Queue[dict[str, Any]]"] = {}
+        self._stderr_tail: list[str] = []
+        self._reader: threading.Thread | None = None
+        self._err_reader: threading.Thread | None = None
+        self._closed = False
+        self.server_info: dict[str, Any] = {}
+
+    def start(self) -> dict[str, Any]:
+        if not self.cfg.command:
+            raise McpError(f"MCP 服务 {self.cfg.id} 未配置启动命令 command")
+        env = os.environ.copy()
+        env.update(self.cfg.env)
+        cwd = self.cfg.cwd or None
+        if cwd and not Path(cwd).exists():
+            raise McpError(f"MCP 服务 {self.cfg.id} 工作目录不存在：{cwd}")
+        try:
+            self.proc = subprocess.Popen(
+                [self.cfg.command, *self.cfg.args],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                cwd=cwd,
+                env=env,
+            )
+        except FileNotFoundError as e:
+            raise McpError(f"找不到 MCP 命令 {self.cfg.command!r}（请确认已安装或写绝对路径）") from e
+        except OSError as e:
+            raise McpError(f"启动 MCP 服务 {self.cfg.id} 失败：{e}") from e
+
+        self._reader = threading.Thread(target=self._read_stdout, daemon=True)
+        self._reader.start()
+        self._err_reader = threading.Thread(target=self._read_stderr, daemon=True)
+        self._err_reader.start()
+
+        init = self._request("initialize", {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": CLIENT_INFO,
+        }, timeout=min(self.cfg.timeout_s, 30.0))
+        self.server_info = dict(init.get("serverInfo") or {})
+        self._notify("notifications/initialized", {})
+        return init
+
+    def _read_stdout(self) -> None:
+        assert self.proc and self.proc.stdout
+        try:
+            for line in self.proc.stdout:
+                raw = (line or "").strip()
+                if not raw:
+                    continue
+                try:
+                    msg = json.loads(raw)
+                except json.JSONDecodeError:
+                    self._stderr_tail.append(f"[stdout] {raw[:200]}")
+                    continue
+                if isinstance(msg, dict) and "id" in msg and msg["id"] is not None:
+                    with self._lock:
+                        q = self._pending.get(int(msg["id"]))
+                    if q is not None:
+                        q.put(msg)
+        finally:
+            # 进程退出，唤醒仍在等待的请求
+            with self._lock:
+                items = list(self._pending.values())
+            for q in items:
+                q.put({"_eof": True})
+
+    def _read_stderr(self) -> None:
+        assert self.proc and self.proc.stderr
+        for line in self.proc.stderr:
+            if line:
+                self._stderr_tail.append(line.rstrip()[:300])
+                if len(self._stderr_tail) > 40:
+                    self._stderr_tail.pop(0)
+
+    def _notify(self, method: str, params: dict[str, Any]) -> None:
+        if not self.proc or not self.proc.stdin or self._closed:
+            return
+        line = json.dumps({"jsonrpc": "2.0", "method": method, "params": params}, ensure_ascii=False)
+        with self._lock:
+            self.proc.stdin.write(line + "\n")
+            self.proc.stdin.flush()
+
+    def _request(self, method: str, params: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
+        if self._closed or not self.proc or not self.proc.stdin:
+            raise McpError(f"MCP 服务 {self.cfg.id} 未连接")
+        if self.proc.poll() is not None:
+            tail = "\n".join(self._stderr_tail[-5:])
+            raise McpError(f"MCP 服务 {self.cfg.id} 已退出（code={self.proc.returncode}）{': ' + tail if tail else ''}")
+        resp_q: "queue.Queue[dict[str, Any]]" = queue.Queue(maxsize=1)
+        with self._lock:
+            self._seq += 1
+            msg_id = self._seq
+            self._pending[msg_id] = resp_q
+            payload = json.dumps({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params},
+                                 ensure_ascii=False)
+            try:
+                self.proc.stdin.write(payload + "\n")
+                self.proc.stdin.flush()
+            except OSError as e:
+                self._pending.pop(msg_id, None)
+                raise McpError(f"写入 MCP 服务 {self.cfg.id} 失败：{e}") from e
+
+        wait_s = timeout if timeout is not None else self.cfg.timeout_s
+        try:
+            msg = resp_q.get(timeout=wait_s)
+        except queue.Empty as e:
+            raise McpError(f"MCP 请求 {self.cfg.id}.{method} 超过 {wait_s:.0f}s 无响应") from e
+        finally:
+            with self._lock:
+                self._pending.pop(msg_id, None)
+
+        if msg.get("_eof"):
+            tail = "\n".join(self._stderr_tail[-5:])
+            raise McpError(f"MCP 服务 {self.cfg.id} 在 {method} 期间断开{': ' + tail if tail else ''}")
+        if "error" in msg and msg["error"] is not None:
+            err = msg["error"]
+            raise McpError(f"MCP {self.cfg.id}.{method} 返回错误：{err.get('message', err)}")
+        return dict(msg.get("result") or {})
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        res = self._request("tools/list", {})
+        return [t for t in (res.get("tools") or []) if isinstance(t, dict) and t.get("name")]
+
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        res = self._request("tools/call", {"name": name, "arguments": arguments or {}})
+        return {
+            "ok": not bool(res.get("isError")),
+            "text": _extract_mcp_text(res),
+            "raw": res,
+        }
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        p = self.proc
+        if p is None:
+            return
+        try:
+            if p.stdin:
+                p.stdin.close()
+        except OSError:
+            pass
+        if p.poll() is None:
+            try:
+                p.terminate()
+                p.wait(timeout=2.0)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+
+
+class McpHttpClient:
+    """Streamable HTTP / JSON-RPC MCP 客户端。"""
+
+    def __init__(self, cfg: McpServerConfig):
+        self.cfg = cfg
+        self._seq = 0
+        self._session_id: str | None = None
+        self.server_info: dict[str, Any] = {}
+
+    def start(self) -> dict[str, Any]:
+        if not self.cfg.url:
+            raise McpError(f"HTTP MCP 服务 {self.cfg.id} 缺少 url")
+        init = self._request("initialize", {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": CLIENT_INFO,
+        })
+        self.server_info = dict(init.get("serverInfo") or {})
+        try:
+            self._post({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+        except Exception:
+            pass
+        return init
+
+    def _post(self, body: dict[str, Any]) -> dict[str, Any] | None:
+        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            **self.cfg.headers,
+        }
+        if self._session_id:
+            headers["Mcp-Session-Id"] = self._session_id
+        req = urllib.request.Request(self.cfg.url, data=raw, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=self.cfg.timeout_s) as resp:
+                sid = resp.headers.get("Mcp-Session-Id")
+                if sid:
+                    self._session_id = sid
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                text = resp.read().decode("utf-8", errors="replace").strip()
+                if not text:
+                    return None
+                if "text/event-stream" in ctype or text.startswith("data:"):
+                    last_json = None
+                    for line in text.splitlines():
+                        if line.startswith("data:"):
+                            part = line[5:].strip()
+                            if part and part != "[DONE]":
+                                try:
+                                    last_json = json.loads(part)
+                                except json.JSONDecodeError:
+                                    pass
+                    return last_json
+                return json.loads(text)
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
+            raise McpError(f"请求 HTTP MCP {self.cfg.id} 失败：{e}") from e
+
+    def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        self._seq += 1
+        msg = self._post({"jsonrpc": "2.0", "id": self._seq, "method": method, "params": params}) or {}
+        if "error" in msg and msg["error"] is not None:
+            raise McpError(f"HTTP MCP {self.cfg.id}.{method} 错误：{msg['error']}")
+        return dict(msg.get("result") or {})
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        res = self._request("tools/list", {})
+        return [t for t in (res.get("tools") or []) if isinstance(t, dict) and t.get("name")]
+
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        res = self._request("tools/call", {"name": name, "arguments": arguments or {}})
+        return {"ok": not bool(res.get("isError")), "text": _extract_mcp_text(res), "raw": res}
+
+    def close(self) -> None:
+        return None
+
+
+def probe_mcp_server(cfg: McpServerConfig) -> dict[str, Any]:
+    """一次连接探测服务是否可用并返回工具清单，结束立刻断开。"""
+    t0 = time.time()
+    client = McpHttpClient(cfg) if cfg.transport == "http" else McpStdioClient(cfg)
+    try:
+        client.start()
+        tools = client.list_tools()
+        permitted = [t for t in tools if cfg.tool_permitted(t["name"])]
+        return {
+            "ok": True,
+            "id": cfg.id,
+            "ms": int((time.time() - t0) * 1000),
+            "server_info": client.server_info,
+            "tools": [
+                {
+                    "name": t["name"],
+                    "exposed_name": make_exposed_name(cfg.id, t["name"]),
+                    "description": str(t.get("description") or "")[:200],
+                }
+                for t in permitted
+            ],
+            "total_tools": len(tools),
+        }
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "id": cfg.id, "ms": int((time.time() - t0) * 1000), "error": str(e), "tools": []}
+    finally:
+        client.close()
+
+
+@dataclass
+class MountedMcpTool:
+    exposed_name: str
+    server_id: str
+    remote_name: str
+    description: str
+    parameters: dict[str, Any]
+
+
+class McpManager:
+    """运行期 MCP 会话管理器：按方向连接启用的 MCP 服务并回收子进程。"""
+
+    def __init__(self, configs: list[McpServerConfig]):
+        self.configs = [c for c in configs if c.enabled]
+        self.clients: dict[str, McpStdioClient | McpHttpClient] = {}
+        self.errors: dict[str, str] = {}
+        self.mounted: dict[str, MountedMcpTool] = {}
+
+    def connect_all(self) -> list[MountedMcpTool]:
+        out: list[MountedMcpTool] = []
+        for cfg in self.configs:
+            client = McpHttpClient(cfg) if cfg.transport == "http" else McpStdioClient(cfg)
+            try:
+                client.start()
+                self.clients[cfg.id] = client
+                for t in client.list_tools():
+                    rname = str(t["name"])
+                    if not cfg.tool_permitted(rname):
+                        continue
+                    ename = make_exposed_name(cfg.id, rname)
+                    if ename in self.mounted:
+                        ename = f"{ename}_{len(self.mounted)}"[:64]
+                    schema = t.get("inputSchema")
+                    if not isinstance(schema, dict):
+                        schema = {"type": "object", "properties": {}}
+                    mt = MountedMcpTool(
+                        exposed_name=ename,
+                        server_id=cfg.id,
+                        remote_name=rname,
+                        description=f"[MCP:{cfg.id}] {t.get('description') or rname}",
+                        parameters=schema,
+                    )
+                    self.mounted[ename] = mt
+                    out.append(mt)
+            except Exception as e:  # noqa: BLE001 - 单个 MCP 失败不能拖垮整轮运行
+                self.errors[cfg.id] = str(e)
+                client.close()
+        return out
+
+    def call(self, exposed_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        mt = self.mounted.get(exposed_name)
+        if mt is None:
+            return {"ok": False, "text": f"未知外部 MCP 工具 {exposed_name!r}", "raw": {}}
+        client = self.clients.get(mt.server_id)
+        if client is None:
+            return {"ok": False, "text": f"MCP 服务 {mt.server_id} 未连接", "raw": {}}
+        return client.call_tool(mt.remote_name, arguments)
+
+    def close_all(self) -> None:
+        for client in list(self.clients.values()):
+            try:
+                client.close()
+            except Exception:
+                pass
+        self.clients.clear()
+        self.mounted.clear()

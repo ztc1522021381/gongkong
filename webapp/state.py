@@ -26,8 +26,51 @@ _VIEW_BASE: set[tuple[str, str]] = set()
 # 题面 → 草案 的后台生成任务（每个 (session, task) 最多一个）
 _JOBS: dict[tuple[str, str], dict] = {}
 JOBS_LOCK = threading.Lock()
+# 单机/演示模式下的会话角色（admin / user），按 session_id 隔离
+_SESSION_ROLES: dict[str, str] = {}
+# 运行中的 Agent Future（按 session_id 记录，便于手动停止）
+_ACTIVE_RUNS: dict[str, object] = {}
 
 _STATE_LOCK = threading.Lock()
+
+
+def set_active_run(session_id: str | None, fut: object) -> None:
+    sid = (session_id or "").strip() or "local"
+    with _STATE_LOCK:
+        _ACTIVE_RUNS[sid] = fut
+
+
+def clear_active_run(session_id: str | None, fut: object | None = None) -> None:
+    sid = (session_id or "").strip() or "local"
+    with _STATE_LOCK:
+        if fut is None or _ACTIVE_RUNS.get(sid) is fut:
+            _ACTIVE_RUNS.pop(sid, None)
+
+
+def cancel_active_run(session_id: str | None) -> bool:
+    sid = (session_id or "").strip() or "local"
+    with _STATE_LOCK:
+        fut = _ACTIVE_RUNS.get(sid)
+    if fut is not None and hasattr(fut, "cancel"):
+        return bool(fut.cancel())
+    return False
+
+
+def get_role(session_id: str | None, default: str = "admin") -> str:
+    sid = (session_id or "").strip()
+    if not sid:
+        return default
+    with _STATE_LOCK:
+        return _SESSION_ROLES.get(sid, default)
+
+
+def set_role(session_id: str | None, role: str) -> str:
+    sid = (session_id or "").strip()
+    norm = "admin" if role == "admin" else "user"
+    if sid:
+        with _STATE_LOCK:
+            _SESSION_ROLES[sid] = norm
+    return norm
 
 
 def _key(session_id: str | None, task_id: str) -> tuple[str, str]:

@@ -538,3 +538,43 @@ def lookup_register(peripheral: str, name: str) -> ToolResult:
                       "本工具只确认寄存器名存在，不给地址（避免编造）。",
                       {"peripheral": key, "register": hit[0], "address": None,
                        "note": "地址与位域必须查芯片手册或 SVD 文件"})
+
+
+def _safe_join(base: Path, rel: str) -> Path:
+    """把相对路径解析到工作区内，拒绝越权（../ 或绝对路径逃逸）。"""
+    base = Path(base).resolve()
+    p = Path(rel)
+    target = (p if p.is_absolute() else (base / p)).resolve()
+    if target != base and base not in target.parents:
+        raise EmbeddedError(f"路径越权，拒绝访问工作区外文件：{rel}")
+    return target
+
+
+def read_file(project_dir: Path, path: str) -> ToolResult:
+    """读取当前嵌入式工作区内的源码/配置文件。"""
+    try:
+        p = _safe_join(project_dir, path)
+    except EmbeddedError as e:
+        return ToolResult(False, str(e))
+    if not p.exists() or not p.is_file():
+        return ToolResult(False, f"文件不存在：{p}")
+    try:
+        text = p.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        return ToolResult(False, f"读取失败：{e}")
+    return ToolResult(True, text, {"path": str(p), "lines": len(text.splitlines())})
+
+
+def save_file(project_dir: Path, path: str, content: str) -> ToolResult:
+    """把源码写回当前嵌入式工作区（自动建父目录）。"""
+    try:
+        p = _safe_join(project_dir, path)
+    except EmbeddedError as e:
+        return ToolResult(False, str(e))
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+    except OSError as e:
+        return ToolResult(False, f"写入失败：{e}")
+    return ToolResult(True, f"已写入 {p}（{len(content)} 字符）",
+                      {"path": str(p), "bytes": len(content)})

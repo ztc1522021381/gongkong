@@ -23,12 +23,42 @@ import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PLC_EXE = HERE / "plc.exe"
 # 仓库根目录：规则四态与三态结论在根目录的 points.py / verdict.py 里，插件不能自己另算一套
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 if str(ROOT) not in sys.path:
     sys.path.append(str(ROOT))
+
+
+def _resolve_plc() -> Path:
+    """Resolve PLC compiler: env PLC_EXE -> repo bin/ -> standalone engine/."""
+    try:
+        import compiler_probe
+
+        env = (os.environ.get("PLC_EXE") or "").strip()
+        cands: list[Path] = []
+        if env:
+            cands.append(Path(env))
+        cands.append(compiler_probe.find_compiler(ROOT))
+        for name in compiler_probe.compiler_name():
+            cands.append(HERE / name)
+        for c in cands:
+            if compiler_probe.compiler_status(c).get("ok"):
+                return c.resolve()
+        for c in cands:
+            if c.exists():
+                return c.resolve()
+        return cands[0]
+    except ImportError:
+        for name in ("plc.exe", "plc", "plc-linux-x86_64"):
+            for base in (ROOT / "bin", HERE):
+                p = base / name
+                if p.exists():
+                    return p
+        return ROOT / "bin" / ("plc.exe" if sys.platform == "win32" else "plc")
+
+
+PLC_EXE = _resolve_plc()
 
 
 # --------------------------------------------------------------------- util ---
@@ -43,22 +73,34 @@ def _tmp_st(source: str) -> Path:
     return f
 
 
-def _need_plc() -> None:
-    if not PLC_EXE.exists():
-        raise RuntimeError(
-            f"plc.exe not found at {PLC_EXE}. Download RuSTy v1.0.8 "
-            "(iec61131 window build) into the engine directory."
-        )
+def _need_plc() -> Path:
+    plc = _resolve_plc()
+    try:
+        import compiler_probe
+
+        st = compiler_probe.compiler_status(plc)
+        if not st.get("ok"):
+            raise RuntimeError(
+                f"plc compiler unavailable at {plc} ({st.get('reason')}). "
+                "Place RuSTy v1.0.8 in bin/ or dsh-plugin/engine/, or set PLC_EXE."
+            )
+    except ImportError:
+        if not plc.exists():
+            raise RuntimeError(
+                f"plc compiler not found at {plc}. Download RuSTy v1.0.8 "
+                "into bin/ or dsh-plugin/engine/."
+            )
+    return plc
 
 
 # ----------------------------------------------------------------- commands ---
 def cmd_check(payload: dict) -> dict:
     """Compile-check only. No linker, no codegen."""
-    _need_plc()
+    plc = _need_plc()
     source = _clean(payload.get("source", ""))
     f = _tmp_st(source)
     proc = subprocess.run(
-        [str(PLC_EXE), str(f), "--check", "--error-format=clang"],
+        [str(plc), str(f), "--check", "--error-format=clang"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -132,7 +174,7 @@ def cmd_simulate(payload: dict) -> dict:
     绕过了规则四态 / 场景用例 / 变异自检 —— 同一个程序在插件里「通过」、
     在控制台里「未判定」。现在保留 passed 字段兼容老客户端，但结论以 verdict 为准。
     """
-    _need_plc()
+    plc = _need_plc()
     try:
         import simulator
     except ImportError as e:  # pragma: no cover
@@ -162,7 +204,7 @@ def cmd_simulate(payload: dict) -> dict:
         }
 
     f = _tmp_st(source)
-    result = simulator.simulate(f, cycles, inputs)
+    result = simulator.simulate(f, cycles, inputs, plc_exe=plc)
     trace = result["trace"]
     violations = _evaluate(trace, expect)
 
@@ -188,7 +230,7 @@ def cmd_simulate(payload: dict) -> dict:
     try:
         import compiler_probe as _cp
 
-        comp = _cp.compiler_status(PLC_EXE)
+        comp = _cp.compiler_status(plc)
     except Exception:  # noqa: BLE001
         pass
     dec = _v.decide_verdict(
@@ -289,10 +331,10 @@ def _sim_summary(pou, cycles, violations: list[dict], trace: list[dict]) -> str:
 
 
 def cmd_explain(payload: dict) -> dict:
-    _need_plc()
+    plc = _need_plc()
     code = str(payload.get("code", "")).strip()
     proc = subprocess.run(
-        [str(PLC_EXE), "explain", code],
+        [str(plc), "explain", code],
         capture_output=True,
         text=True,
         encoding="utf-8",

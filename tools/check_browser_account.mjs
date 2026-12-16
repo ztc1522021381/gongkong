@@ -14,8 +14,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const VENV_PY = path.join(ROOT, ".venv", "Scripts", "python.exe");
-const PY = process.env.GK_PYTHON || (existsSync(VENV_PY) ? VENV_PY : "python");
+const VENV_PYS = [
+  path.join(ROOT, ".venv", "Scripts", "python.exe"),
+  path.join(ROOT, ".venv", "bin", "python3"),
+  path.join(ROOT, ".venv", "bin", "python"),
+];
+const PY = process.env.GK_PYTHON
+  || VENV_PYS.find((p) => existsSync(p))
+  || (process.platform === "win32" ? "python" : "python3");
 const fails = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -33,12 +39,26 @@ function freePort() {
 }
 
 const BROWSERS = [
+  process.env.CHROME_BIN,
+  "/usr/bin/google-chrome",
+  "/usr/bin/google-chrome-stable",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/snap/bin/chromium",
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
   "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-];
+  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+].filter(Boolean);
 const browser = BROWSERS.find((b) => existsSync(b));
-if (!browser) { console.log("没找到浏览器"); process.exit(2); }
+if (!browser) {
+  if (process.env.CI || process.env.REQUIRE_BROWSER) {
+    console.error("没找到 Chrome/Edge，CI 不允许静默跳过");
+    process.exit(1);
+  }
+  console.log("没找到浏览器，跳过账户 UI 浏览器实测");
+  process.exit(0);
+}
 
 class CDP {
   static async connect(wsUrl) {
@@ -98,6 +118,7 @@ async function withPage(url, fn) {
   const br = spawn(browser, [
     `--remote-debugging-port=${cdpPort}`, "--headless=new",
     `--user-data-dir=${profile}`, "--no-first-run", "--disable-gpu",
+    "--no-sandbox", "--disable-dev-shm-usage",
     "--window-size=1440,900",
     // 本机地址必须直连 —— 系统代理开着时 Edge 会把 127.0.0.1 发给代理
     "--no-proxy-server",

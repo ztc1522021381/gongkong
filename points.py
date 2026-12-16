@@ -514,6 +514,15 @@ def _evaluate_one(rule: dict, kind: str, trace: list[dict], spec: dict, up_to: i
 
     sv = spec.get("state_var", "state")
     name = rule.get("name") or rule.get("human") or (rule.get("rule") or "")[:24] or "(未命名规则)"
+    stim_ids = [str(x) for x in (rule.get("stimulus_test_ids") or []) if x]
+    if not stim_ids and isinstance(spec.get("tests"), list):
+        stim_ids = [
+            str(t.get("id") or t.get("name"))
+            for t in (spec.get("tests") or [])
+            if isinstance(t, dict)
+            and name in (t.get("targets") or [])
+            and (t.get("id") or t.get("name"))
+        ]
     rec = {
         "id": _rule_id(spec, kind, name),
         "kind": kind,
@@ -527,7 +536,7 @@ def _evaluate_one(rule: dict, kind: str, trace: list[dict], spec: dict, up_to: i
         "expect_checked": False,
         "fails": [],
         "checks": [],
-        "stimulus_test_ids": [],
+        "stimulus_test_ids": stim_ids,
         "points": rule.get("points") or [],
         "action": rule.get("action") or rule.get("action_hint") or "",
         "severity": rule.get("severity") or ("safety" if kind == "safety" else "interlock"),
@@ -693,6 +702,117 @@ def rule_records(trace: list[dict], spec: dict, up_to: int | None = None) -> lis
         if isinstance(r, dict):
             out.append(_evaluate_one(r, "safety", trace, spec, up_to))
     return out
+
+
+def merge_stimulus_rules(base_records: list[dict], test_results: list[dict]) -> list[dict]:
+    """把 spec.tests（按 stimulus_test_ids / targets 对应）运行得到的规则四态融合进 base_records。
+
+    规则优先级（同一份代码的多条轨迹）：
+      unparseable > executed_fail > executed_pass > uncovered
+    只有「匹配用例真实跑过且未失败（pass/weak）」且把规则打成 executed_pass 时，
+    才把 uncovered 升级为 executed_pass；缺激励用例或用例失败/未建立场景时仍保持 uncovered。
+    """
+    import verdict as _v
+
+    by_tid: dict[str, dict] = {}
+    by_target: dict[str, list[dict]] = {}
+    for t in test_results or []:
+        if not isinstance(t, dict):
+            continue
+        tid = str(t.get("test_id") or t.get("id") or t.get("name") or "")
+        if tid:
+            by_tid[tid] = t
+        for tg in t.get("targets") or []:
+            by_target.setdefault(str(tg), []).append(t)
+
+    merged: list[dict] = []
+    for orig in base_records or []:
+        rec = dict(orig)
+        stim_ids = [str(x) for x in (rec.get("stimulus_test_ids") or []) if x]
+        matched_tests = [by_tid[tid] for tid in stim_ids if tid in by_tid]
+        if not matched_tests:
+            matched_tests = list(by_target.get(rec.get("name") or "", []))
+
+        # 安全规则没有 stimulus_test_ids，但若在任一场景轨迹里违规也要并入
+        if not matched_tests and rec.get("kind") == "safety":
+            matched_tests = [t for t in (test_results or []) if isinstance(t, dict) and t.get("rule_records")]
+
+        if not matched_tests:
+            merged.append(rec)
+            continue
+
+        matched_recs: list[tuple[str, str, dict]] = []
+        for t in matched_tests:
+            tid = str(t.get("test_id") or t.get("id") or t.get("name") or "")
+            t_verdict = str(t.get("verdict") or "")
+            for tr_rec in t.get("rule_records") or []:
+                if tr_rec.get("id") == rec.get("id") or tr_rec.get("name") == rec.get("name"):
+                    matched_recs.append((tid, t_verdict, tr_rec))
+                    break
+
+        if not matched_recs:
+            merged.append(rec)
+            continue
+
+        bad_parse = [x for x in matched_recs if x[2].get("state") == _v.UNPARSEABLE]
+        if rec.get("state") == _v.UNPARSEABLE or bad_parse:
+            if rec.get("state") != _v.UNPARSEABLE and bad_parse:
+                rec["state"] = _v.UNPARSEABLE
+                rec["parse_error"] = bad_parse[0][2].get("parse_error")
+            merged.append(rec)
+            continue
+
+        bad_fail = [x for x in matched_recs if x[2].get("state") == _v.EXECUTED_FAIL]
+        if rec.get("state") == _v.EXECUTED_FAIL or bad_fail:
+            rec["state"] = _v.EXECUTED_FAIL
+            rec["expect_checked"] = True
+            fails = list(rec.get("fails") or [])
+            checks = list(rec.get("checks") or [])
+            seen = list(rec.get("trigger_seen_cycles") or [])
+            stim_by = list(rec.get("stimulated_by") or [])
+            for tid, _, tr_rec in bad_fail:
+                fails.extend(tr_rec.get("fails") or [])
+                checks.extend(tr_rec.get("checks") or [])
+                for c in tr_rec.get("trigger_seen_cycles") or []:
+                    if len(seen) < 20:
+                        seen.append(c)
+                if tid and tid not in stim_by:
+                    stim_by.append(tid)
+            rec["fails"] = fails
+            rec["checks"] = checks
+            rec["trigger_seen_cycles"] = seen
+            if stim_by:
+                rec["stimulated_by"] = stim_by
+            merged.append(rec)
+            continue
+
+        passed = [x for x in matched_recs if x[2].get("state") == _v.EXECUTED_PASS and x[1] in ("pass", "weak")]
+        has_bad_scene = any(x[1] in ("fail", "noscn", "error", "invalid") for x in matched_recs)
+        if rec.get("state") == _v.EXECUTED_PASS:
+            if passed:
+                rec["stimulated_by"] = [tid for tid, _, _ in passed if tid]
+            merged.append(rec)
+            continue
+
+        if rec.get("state") == _v.UNCOVERED and passed and not has_bad_scene:
+            rec["state"] = _v.EXECUTED_PASS
+            rec["expect_checked"] = True
+            checks = list(rec.get("checks") or [])
+            seen = list(rec.get("trigger_seen_cycles") or [])
+            stim_by: list[str] = []
+            for tid, _, tr_rec in passed:
+                checks.extend(tr_rec.get("checks") or [])
+                for c in tr_rec.get("trigger_seen_cycles") or []:
+                    if len(seen) < 20:
+                        seen.append(c)
+                if tid and tid not in stim_by:
+                    stim_by.append(tid)
+            rec["checks"] = checks
+            rec["trigger_seen_cycles"] = seen
+            rec["stimulated_by"] = stim_by
+            rec["note"] = "已由场景激励用例覆盖：" + "、".join(stim_by)
+        merged.append(rec)
+    return merged
 
 
 def _events_from_records(records: list[dict], kind: str) -> list[dict]:

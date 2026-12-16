@@ -56,9 +56,28 @@ AUDIT = ROOT / "out" / "audit.jsonl"
 def _toolbox() -> ToolBox:
     """工作区。
 
-    环境变量 PLC_LAB_PROJECT=projects/<id> 时绑定该项目的点表，simulate_st 会额外跑
-    独立联锁/安全判定；不给就用没有点表的临时项目目录，独立判定明确回「未执行」。
+    - GONGKONG_DIRECTION=embedded：挂载嵌入式工作区 + 可选 Keil/Cube/外部 MCP 桥。
+    - 默认 PLC：环境变量 PLC_LAB_PROJECT=projects/<id> 时绑定该项目的点表，simulate_st 会额外跑
+      独立联锁/安全判定；不给就用没有点表的临时项目目录，独立判定明确回「未执行」。
     """
+    direction = (os.environ.get("GONGKONG_DIRECTION") or "plc").strip().lower()
+    if direction == "embedded":
+        import importlib.util as _iu  # noqa: PLC0415
+
+        _spec = _iu.spec_from_file_location(
+            "embedded_desktop_bridge",
+            ROOT / "directions" / "embedded" / "desktop_bridge.py",
+        )
+        desktop_bridge = _iu.module_from_spec(_spec)
+        sys.modules["embedded_desktop_bridge"] = desktop_bridge
+        try:
+            _spec.loader.exec_module(desktop_bridge)
+        finally:
+            sys.modules.pop("embedded_desktop_bridge", None)
+
+        work = Path(os.environ.get("STM32_WORK_DIR") or (ROOT / "projects" / "scratch"))
+        return desktop_bridge.build_embedded_toolbox(work, root_dir=ROOT)
+
     pid = (os.environ.get("PLC_LAB_PROJECT") or "").strip()
     if pid:
         import registry  # noqa: PLC0415

@@ -157,7 +157,8 @@ FALLBACK_PROMPT = """你是一个工程助手。用工具完成任务，结论�
 def system_prompt_for(direction_id: str | None = None) -> str:
     """取某个方向的系统提示词。
 
-    优先读 directions/<id>/prompt.md；没有方向包或读失败时用兜底提示词。
+    优先读 directions/<id>/prompt.md，并自动拼装该方向的 skills/*/SKILL.md 与
+    已启用的外部 STM32/MCP 上下文；没有方向包或读失败时用兜底提示词。
     方向不存在不算错误（老部署可能没有 directions/ 目录），只是用兜底。
     """
     if direction_id:
@@ -167,6 +168,43 @@ def system_prompt_for(direction_id: str | None = None) -> str:
             d = directions.get(direction_id)
             text = d.prompt_text().strip()
             if text:
+                root = d.root.parent.parent
+                try:
+                    import skills as _skills
+
+                    loaded = _skills.discover_skills(root, direction_id)
+                    if loaded:
+                        text += _skills.format_skills_prompt(loaded)
+                except Exception:  # noqa: BLE001 - skill 加载失败不能阻断主提示词
+                    pass
+                try:
+                    import mcp_client as _mc
+
+                    bcfg = _mc.load_bridge_config(root) if direction_id == "embedded" else {}
+                    mcps = [c for c in _mc.load_mcp_servers(root)
+                            if c.enabled and c.direction in (direction_id, "*")]
+                    if (direction_id == "embedded" and bcfg.get("enabled")) or mcps:
+                        extra = ["\n\n## 当前已开启的外部工具与 MCP 接口"]
+                        if direction_id == "embedded" and bcfg.get("enabled"):
+                            extra.append(
+                                f"- 外部桌面桥：已开启（allow_flash={bool(bcfg.get('allow_flash'))}，"
+                                f"授权工程目录={bcfg.get('allowed_roots') or ['仅当前工作区']}）"
+                            )
+                        if mcps:
+                            extra.append("- 已启用 MCP Server：" + ", ".join(c.id for c in mcps))
+                        if any(c.id.lower().startswith("comsol") for c in mcps):
+                            extra.append(
+                                "- COMSOL 多物理场 MCP（零端口 stdio）：建模由 SolidWorks 导入，调试焦点为边界条件、网格剖分与电磁求解精度。"
+                                "标准流程：1) `comsol_env_check` + `comsol_scan_models` 定位 `.mph`（若从 `.sldprt/.step` 起步先用 `comsol_import_cad`）；"
+                                "2) `comsol_list_selections` + `comsol_inspect_physics` 查看命名选择（定子/转子/气隙/永磁体/绕组/外边界）与现有边界条件；"
+                                "3) `comsol_set_physics_feature` / `comsol_set_material` 调试激励、磁绝缘、周期边界与材料；"
+                                "4) `comsol_inspect_mesh` + `comsol_configure_mesh` 针对气隙/齿槽局部加密并核查 `min_quality_skewness`；"
+                                "5) `comsol_solve` 求解并用 `comsol_evaluate` 对比加密前后的转矩/磁通/磁能收敛性（<1%~2%）。"
+                                "若本机未安装 COMSOL 或 `mph`，请如实说明缺失条件，严禁编造物理场数值。"
+                            )
+                        text += "\n".join(extra)
+                except Exception:  # noqa: BLE001
+                    pass
                 return text
         except Exception:  # noqa: BLE001 - 方向包坏了不能让 agent 起不来
             pass

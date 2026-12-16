@@ -5,8 +5,8 @@
 const S = {
   task: "q1", spec: null, code: "", codeSource: "",
   trace: [], summary: null, inj: {}, cycles: 0, fromAgent: false,
-  cur: 0, playing: false, speed: 1, timer: null,
-  agentBusy: false, agentTraces: 0, busyReplay: false,
+  cur: 0, playing: false, speed: 1, timer: null, playSeq: 0,
+  agentBusy: false, agentEs: null, agentTraces: 0, busyReplay: false,
   projects: [],
   // 方向
   directions: [], direction: "plc", dirCfg: null,

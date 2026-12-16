@@ -32,12 +32,12 @@ function applyDirection() {
   $("dirLogo").textContent = cfg.icon || "PLC";
   $("dirLogo").title = cfg.name;
   const banner = $("dirBanner");
-  banner.style.display = "";
+  banner.style.display = (cfg.welcome || cfg.disclaimer) ? "" : "none";
   $("dirWelcome").textContent = cfg.welcome || "";
   const sugs = cfg.suggestions || [];
   $("dirSugs").innerHTML = sugs.map(s => `<button data-sug="${esc(s)}">${esc(s)}</button>`).join("");
   $("dirSugs").querySelectorAll("button").forEach(b => {
-    b.onclick = () => { const ta = $("heroIn"); if (ta) { ta.value = b.dataset.sug; ta.focus(); } };
+    b.onclick = () => { const ta = $("heroPrompt"); if (ta) { ta.value = b.dataset.sug; ta.focus(); } };
   });
   $("dirNote").textContent = cfg.disclaimer || "";
   $("dirNote").style.display = cfg.disclaimer ? "" : "none";
@@ -50,14 +50,18 @@ function applyDirection() {
     : '<option value="">（按全局配置）</option>';
   S.model = ms.value || "";
   ms.onchange = () => { S.model = ms.value; };
-  // 建设中方向：不能运行 Agent
-  $("btnAgent").disabled = !cfg.available;
-  $("btnAgent").title = cfg.available ? "" : (cfg.unavailable_reason || "该方向建设中");
-  // 方向专有视图：不是本方向声明的视图不显示
-  const own = new Set((cfg.views || []).map(v => v.id));
+  if (typeof syncEnhancedSelect === "function") { syncEnhancedSelect(sel); syncEnhancedSelect(ms); }
+  // 建设中方向：不能运行 Agent（若正在运行则保留停止按钮可点）
+  if (!S.agentBusy) {
+    $("btnAgent").disabled = !cfg.available;
+    $("btnAgent").title = cfg.available ? "" : (cfg.unavailable_reason || "该方向建设中");
+  }
+  // 方向专有视图：不是本方向声明的视图不显示（兼容字符串数组与对象数组）
+  const own = new Set((cfg.views || []).map(v => (typeof v === "string" ? v : v.id)));
   document.querySelectorAll(".navi").forEach(b => {
     const v = b.dataset.v;
     const plcOnly = ["points", "flow", "fault", "code", "dev"];
     b.style.display = (plcOnly.includes(v) && !own.has(v)) ? "none" : "";
   });
+  if (typeof applyRoleUI === "function") applyRoleUI();
 }

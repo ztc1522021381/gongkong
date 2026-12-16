@@ -12,9 +12,14 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 优先用仓库的 .venv —— 系统 python 没有 llvmlite，服务起不来
 // （web.py → replay → run_plc → llvmlite.binding），导航会失败成 chrome-error://。
-const VENV_PY = path.join(ROOT, ".venv", "Scripts", "python.exe");
+const VENV_PYS = [
+  path.join(ROOT, ".venv", "Scripts", "python.exe"),
+  path.join(ROOT, ".venv", "bin", "python3"),
+  path.join(ROOT, ".venv", "bin", "python"),
+];
 const PY = process.env.GK_PYTHON
-  || (existsSync(VENV_PY) ? VENV_PY : "python");
+  || VENV_PYS.find((p) => existsSync(p))
+  || (process.platform === "win32" ? "python" : "python3");
 const fails = [];
 
 function check(name, ok, detail = "") {
@@ -32,11 +37,17 @@ function freePort() {
 }
 function findBrowser() {
   const cands = [
+    process.env.CHROME_BIN,
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/snap/bin/chromium",
     "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
     "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
     "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
     "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-  ];
+  ].filter(Boolean);
   return cands.find((c) => existsSync(c)) || null;
 }
 
@@ -75,7 +86,14 @@ class CDP {
 
 async function main() {
   const browser = findBrowser();
-  if (!browser) { console.log("没找到 Edge/Chrome，跳过浏览器实测"); return 0; }
+  if (!browser) {
+    if (process.env.CI || process.env.REQUIRE_BROWSER) {
+      console.error("没找到 Chrome/Edge，CI 不允许静默跳过");
+      return 1;
+    }
+    console.log("没找到 Edge/Chrome，跳过浏览器实测");
+    return 0;
+  }
 
   const appPort = await freePort();
   const cdpPort = await freePort();
@@ -102,6 +120,7 @@ async function main() {
     br = spawn(browser, [
       `--remote-debugging-port=${cdpPort}`, "--headless=new",
       `--user-data-dir=${profile}`, "--no-first-run", "--disable-gpu",
+      "--no-sandbox", "--disable-dev-shm-usage",
       "--window-size=1440,900",
       // 本机地址必须绕过代理 —— 系统代理开着时 Edge 会把 127.0.0.1 也发给代理，
       // 导航直接失败（chrome-error://chromewebdata/）。

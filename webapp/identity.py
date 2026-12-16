@@ -72,6 +72,20 @@ class Unauthenticated(PermissionError):
     """
 
 
+ROLE_ADMIN = "admin"
+ROLE_USER = "user"
+ROLE_LABELS = {ROLE_ADMIN: "管理员", ROLE_USER: "普通用户"}
+
+
+def normalize_role(role: str | None) -> str:
+    """只分两层权限：admin（管理员）与 user（普通用户，兼容旧库 member）。"""
+    return ROLE_ADMIN if (role or "").strip().lower() == ROLE_ADMIN else ROLE_USER
+
+
+def default_local_role() -> str:
+    return normalize_role(os.environ.get("GK_DEFAULT_ROLE") or ROLE_ADMIN)
+
+
 @dataclass(frozen=True)
 class Context:
     """一个请求的身份上下文。所有业务查询都必须带它。"""
@@ -80,6 +94,7 @@ class Context:
     user_id: str
     session_id: str
     is_anonymous: bool = False
+    role: str = ROLE_ADMIN
 
     def key(self, *parts: str) -> tuple:
         """给状态字典用的复合键：租户优先，其次会话，最后是业务维度。"""
@@ -87,16 +102,21 @@ class Context:
 
     def as_dict(self) -> dict:
         return {"tenant_id": self.tenant_id, "user_id": self.user_id,
-                "session_id": self.session_id, "is_anonymous": self.is_anonymous}
+                "session_id": self.session_id, "is_anonymous": self.is_anonymous,
+                "role": normalize_role(self.role)}
 
 
-def anonymous_context(session_id: str = "") -> Context:
+def anonymous_context(session_id: str = "", role: str | None = None) -> Context:
     """单机模式的上下文：默认租户 + 匿名用户。
 
     session_id 仍然隔离同机多个标签页，但不承载身份含义。
     """
+    from . import state as _state
+
+    sid = session_id or "local"
+    eff_role = normalize_role(role) if role is not None else _state.get_role(sid, default_local_role())
     return Context(tenant_id=DEFAULT_TENANT, user_id="anonymous",
-                   session_id=session_id or "local", is_anonymous=True)
+                   session_id=sid, is_anonymous=True, role=eff_role)
 
 
 # ------------------------------------------------------------------ 库 -----
@@ -258,6 +278,14 @@ def create_session(tenant_id: str, user_id: str, user_agent: str = "") -> str:
     return sid
 
 
+def get_user_role(user_id: str) -> str:
+    """查账号所属角色，归一化为 admin / user。"""
+    init_db()
+    with _conn() as c:
+        row = c.execute("SELECT role FROM users WHERE user_id=?", (user_id,)).fetchone()
+    return normalize_role(row["role"] if row else ROLE_USER)
+
+
 def resolve_session(session_id: str) -> Context | None:
     """用 session cookie 换上下文。过期或不存在返回 None。"""
     if not session_id:
@@ -266,7 +294,9 @@ def resolve_session(session_id: str) -> Context | None:
     now = time.time()
     with _conn() as c:
         row = c.execute(
-            "SELECT tenant_id,user_id,expires_at FROM sessions WHERE session_id=?",
+            "SELECT s.tenant_id,s.user_id,s.expires_at,u.role"
+            " FROM sessions s LEFT JOIN users u ON u.user_id=s.user_id"
+            " WHERE s.session_id=?",
             (session_id,)).fetchone()
         if not row:
             return None
@@ -274,7 +304,8 @@ def resolve_session(session_id: str) -> Context | None:
             c.execute("DELETE FROM sessions WHERE session_id=?", (session_id,))
             return None
     return Context(tenant_id=row["tenant_id"], user_id=row["user_id"],
-                   session_id=session_id, is_anonymous=False)
+                   session_id=session_id, is_anonymous=False,
+                   role=normalize_role(row["role"]))
 
 
 def destroy_session(session_id: str) -> None:

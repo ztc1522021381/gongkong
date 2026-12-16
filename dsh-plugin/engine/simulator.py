@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -24,7 +25,39 @@ import llvmlite.binding as llvm
 import layout as layout_mod
 
 HERE = Path(__file__).resolve().parent
-PLC_EXE = HERE / "plc.exe"
+ROOT = HERE.parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.append(str(ROOT))
+
+
+def _resolve_plc() -> Path:
+    try:
+        import compiler_probe
+
+        env = (os.environ.get("PLC_EXE") or "").strip()
+        cands: list[Path] = []
+        if env:
+            cands.append(Path(env))
+        cands.append(compiler_probe.find_compiler(ROOT))
+        for name in compiler_probe.compiler_name():
+            cands.append(HERE / name)
+        for c in cands:
+            if compiler_probe.compiler_status(c).get("ok"):
+                return c.resolve()
+        for c in cands:
+            if c.exists():
+                return c.resolve()
+        return cands[0]
+    except ImportError:
+        for name in ("plc.exe", "plc", "plc-linux-x86_64"):
+            for base in (ROOT / "bin", HERE):
+                p = base / name
+                if p.exists():
+                    return p
+        return ROOT / "bin" / ("plc.exe" if sys.platform == "win32" else "plc")
+
+
+PLC_EXE = _resolve_plc()
 
 _INITIALISED = False
 
@@ -125,7 +158,7 @@ def _strip_private(state: dict) -> dict:
 
 
 def compile_to_ir(st_path: Path, ir_path: Path, plc_exe: Path | None = None) -> Path:
-    exe = plc_exe or PLC_EXE
+    exe = plc_exe or _resolve_plc()
     try:
         proc = subprocess.run(
             [str(exe), str(st_path), "--ir", "--single-module", "-O", "none", "--fno-ident",
@@ -143,12 +176,12 @@ def compile_to_ir(st_path: Path, ir_path: Path, plc_exe: Path | None = None) -> 
     return ir_path
 
 
-def simulate(st_path: Path, cycles: int, inputs: dict) -> dict:
+def simulate(st_path: Path, cycles: int, inputs: dict, plc_exe: Path | None = None) -> dict:
     """Run `cycles` scans of the first program and return the trace."""
     cycles = max(1, min(int(cycles), 5000))   # 与主工程同一个上限，防止一句 cycles=10**9 跑死机器
     tmp = Path(tempfile.mkdtemp(prefix="plc-sim-"))
     ir_path = tmp / "unit.ll"
-    compile_to_ir(st_path, ir_path)
+    compile_to_ir(st_path, ir_path, plc_exe=plc_exe)
 
     prog = JitProgram()
     try:

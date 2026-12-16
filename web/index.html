@@ -5,588 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="csrf-token" content="__CSRF_TOKEN__" />
 <title>工业智能体初级</title>
-<style>
-  :root{
-    --bg:#090a0d; --s1:#101116; --s2:#16181e; --s3:#1e2129;
-    --line:rgba(255,255,255,.07); --line2:rgba(255,255,255,.14);
-    --text:#eceef3; --dim:#8f96a5; --faint:#5d6473;
-    --accent:#7c6cff; --accent2:#a394ff; --accent-soft:rgba(124,108,255,.15);
-    --ok:#3ecf8e; --ok-soft:rgba(62,207,142,.14);
-    --warn:#f5a524; --warn-soft:rgba(245,165,36,.14);
-    --bad:#ff5c6c; --bad-soft:rgba(255,92,108,.14);
-    --r:10px; --r2:8px;
-    --t:150ms cubic-bezier(.2,.8,.2,1);
-    --font:"PingFang SC","HarmonyOS Sans SC","Microsoft YaHei UI","Noto Sans SC",system-ui,sans-serif;
-    --mono:"SF Mono","Cascadia Mono",Consolas,"Noto Sans Mono",monospace;
-    --shadow:0 18px 50px rgba(0,0,0,.62);
-  }
-  *{box-sizing:border-box}
-  html,body{height:100%}
-  body{margin:0;background:var(--bg);color:var(--text);font:13px/1.55 var(--font);
-       display:flex;flex-direction:column;overflow:hidden;-webkit-font-smoothing:antialiased}
-  ::-webkit-scrollbar{width:8px;height:8px}
-  ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.1);border-radius:99px}
-  ::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.2)}
-  :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
-
-  /* ---------------- 按钮：按下有反馈 ---------------- */
-  button{background:var(--s2);border:1px solid var(--line);border-radius:var(--r2);padding:6px 12px;
-         font-size:12.5px;cursor:pointer;white-space:nowrap;color:var(--text);
-         transition:background var(--t),border-color var(--t),color var(--t),transform var(--t),box-shadow var(--t),opacity var(--t),filter var(--t)}
-  button:hover{background:var(--s3);border-color:var(--line2)}
-  button:active{transform:scale(.96)}
-  button:disabled{opacity:.38;cursor:not-allowed;transform:none;filter:none}
-  button.primary,button.run{background:linear-gradient(135deg,#6d5efc,#8f7bff);border-color:transparent;color:#fff;font-weight:600;
-         box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 6px 18px rgba(109,94,252,.28)}
-  button.primary:hover,button.run:hover{filter:brightness(1.1)}
-  button.primary:active,button.run:active{transform:scale(.96);box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 2px 8px rgba(109,94,252,.3)}
-  button.ghost{background:transparent;color:var(--dim)}
-  button.ghost:hover{color:var(--text);background:var(--s2)}
-  button.pause{color:var(--warn)} button.stop{color:var(--bad)}
-  button.plc{font-family:var(--mono);font-size:11.5px;padding:4px 9px}
-  button.plc.on{background:var(--ok-soft);border-color:rgba(62,207,142,.4);color:var(--ok)}
-  button.plc.hot{background:var(--bad-soft);border-color:rgba(255,92,108,.45);color:var(--bad)}
-  button.on{background:var(--accent-soft);border-color:rgba(124,108,255,.4);color:#fff}
-  .spin{display:inline-block;width:11px;height:11px;border-radius:50%;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;
-        animation:spin .7s linear infinite;vertical-align:-1px;margin-right:6px}
-  @keyframes spin{to{transform:rotate(360deg)}}
-
-  /* ---------------- 顶栏：身份 + 主操作 ---------------- */
-  .top{flex:none;display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line);
-       background:linear-gradient(180deg,rgba(255,255,255,.025),transparent)}
-  .brand{display:flex;align-items:center;gap:9px}
-  .logo{width:24px;height:24px;border-radius:7px;background:linear-gradient(135deg,#6d5efc,#8f7bff);
-        display:grid;place-items:center;font-size:9.5px;font-weight:700;color:#fff;letter-spacing:.3px}
-  .name{font-size:14px;font-weight:600;letter-spacing:.2px}
-  .spacer{flex:1}
-  #projSel,#dirSel,#modelSel{background:var(--s2);border:1px solid var(--line);border-radius:var(--r2);padding:6px 10px;
-           max-width:250px;transition:border-color var(--t);color:var(--text);font-size:12.5px}
-  #projSel:hover,#dirSel:hover,#modelSel:hover{border-color:var(--line2)}
-  #dirSel{font-weight:600}
-  #modelSel{max-width:190px}
-  /* 方向欢迎区：主题色由 direction.yaml 的 theme 注入 CSS 变量 */
-  .dirbanner{flex:none;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--s1);
-             border-left:3px solid var(--dir-primary,var(--accent))}
-  .db-welcome{font-size:13px;color:var(--text);line-height:1.6}
-  .db-sugs{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
-  .db-sugs button{background:var(--s2);border:1px solid var(--line);border-radius:999px;padding:4px 12px;
-                  font-size:12px;color:var(--text);cursor:pointer;transition:border-color var(--t)}
-  .db-sugs button:hover{border-color:var(--dir-primary,var(--accent))}
-  .db-note{margin-top:8px;font-size:11.5px;color:var(--warn);line-height:1.5}
-
-  /* 左栏会话历史（通用项） */
-  .runrow{display:block;width:100%;text-align:left;background:transparent;border:1px solid transparent;
-          border-radius:var(--r2);padding:5px 8px;margin-bottom:2px;cursor:pointer;color:var(--text)}
-  .runrow:hover{border-color:var(--line);background:var(--s2)}
-  .runrow .res{font-size:10px}
-  .runrow .nm{display:block;font-size:12px;margin:2px 0}
-  .runrow .ms{font-size:10.5px;color:var(--dim)}
-
-  /* 顶栏账户区：只在配了自己的 key/反代时显示 */
-  .acct{display:flex;align-items:center;gap:6px}
-  .acct-bal{font-size:12px;color:var(--text);background:var(--s2);border:1px solid var(--line);
-            border-radius:var(--r2);padding:4px 8px;font-family:Consolas,monospace}
-  .acct-user{font-size:11.5px;color:var(--dim)}
-
-  /* ---------------- 右侧结果预览区（阶段 2）---------------- */
-  #resultPanel{flex:none;width:0;overflow:hidden;background:var(--s1);border-left:1px solid var(--line);
-               transition:width var(--t);display:flex;flex-direction:column}
-  #resultPanel.open{width:420px}
-  .rp-head{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}
-  .rp-head .tag{margin-left:auto}
-  #panelTabs{flex:none;display:flex;gap:4px;flex-wrap:wrap;padding:8px 12px 0}
-  .rd-tab{background:var(--s2);border:1px solid var(--line);border-radius:var(--r2);padding:4px 10px;
-          font-size:11.5px;color:var(--dim);cursor:pointer}
-  .rd-tab.on{color:var(--text);border-color:var(--dir-primary,var(--accent))}
-  #panelBody{flex:1;min-height:0;overflow:auto;padding:10px 12px;font-size:12px;line-height:1.6}
-  .rd-title{font-size:13px;font-weight:600;margin-bottom:8px}
-  .rd-meta{color:var(--dim);font-size:11px;margin:6px 0}
-  .rd-note{color:var(--warn);font-size:11px;margin-top:6px;line-height:1.5}
-  .rd-h{margin:10px 0 6px;font-size:13px}
-  .rd-p{margin:4px 0}
-  .rd-li{margin:2px 0 2px 8px;color:#aab0bd}
-  .rd-pre{background:#12141a;border:1px solid var(--line);border-radius:var(--r2);padding:8px 10px;
-          overflow:auto;font-family:Consolas,monospace;font-size:11.5px;line-height:1.55;margin:6px 0}
-  .rd-code{background:#1b1e26;border-radius:3px;padding:1px 4px;font-family:Consolas,monospace;font-size:11px}
-  .rd-table{margin:6px 0}
-  .rd-kv{display:flex;gap:10px;margin:3px 0}
-  .rd-kv>span{color:var(--dim);min-width:88px}
-  .rd-diff{background:#12141a;border:1px solid var(--line);border-radius:var(--r2);overflow:auto}
-  .rd-dl{font-family:Consolas,monospace;font-size:11px;padding:1px 8px;white-space:pre}
-  .rd-dl.add{background:#0f2a1b;color:#7ee2b0}
-  .rd-dl.del{background:#2a1216;color:#ff8a96}
-  .rd-verdict{padding:8px 10px;border-radius:var(--r2);margin-bottom:8px}
-  .rd-verdict.ok{background:#0f211a;border:1px solid #1f6b45;color:#7ee2b0}
-  .rd-verdict.bad{background:#2a1216;border:1px solid #a3202c;color:#ff8a96}
-  .rd-verdict.warn{background:#231c0d;border:1px solid #7a5a12;color:#f5c56a}
-  .rd-reasons{margin-top:4px;color:var(--dim);font-size:11px}
-  .rd-svg svg{max-width:100%;height:auto}
-  .rd-log{max-height:320px}
-  #panelToggle{position:absolute;right:0;top:52px;z-index:5;background:var(--s2);border:1px solid var(--line);
-               border-right:none;border-radius:var(--r2) 0 0 var(--r2);padding:4px 8px;font-size:11px;
-               color:var(--dim);cursor:pointer}
-
-  /* ---------------- 侧栏 ---------------- */
-  .shell{flex:1;min-height:0;display:flex}
-  .rail{width:206px;flex:none;background:var(--s1);border-right:1px solid var(--line);
-        display:flex;flex-direction:column;padding:10px 8px;gap:2px;overflow:auto}
-  .rail>*{flex:none}   /* 不许被挤扁：内容超高时整条侧栏滚动 */
-  #projList{display:flex;flex-direction:column;gap:1px;max-height:30vh;overflow:auto}
-  .proj{display:flex;align-items:center;gap:7px;padding:7px 9px;border-radius:var(--r2);border:1px solid transparent;
-        background:transparent;color:var(--dim);font-size:12px;text-align:left;width:100%;cursor:pointer;
-        transition:background var(--t),color var(--t),border-color var(--t)}
-  .proj:hover{background:var(--s2);color:var(--text)}
-  .proj.on{background:var(--accent-soft);color:#fff;border-color:rgba(124,108,255,.28)}
-  .proj .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .proj .mk{font-size:9px;padding:1px 6px;border-radius:999px;border:1px solid var(--line2);color:var(--faint);flex:none}
-  .proj .mk.ex{color:var(--ok);border-color:rgba(62,207,142,.35)}
-  .proj .mk.inf{color:var(--warn);border-color:rgba(245,165,36,.35)}
-  .proj .del{opacity:0;border:0;background:transparent;color:var(--faint);font-size:13px;line-height:1;cursor:pointer;
-             padding:2px 4px;border-radius:5px;flex:none;transition:opacity var(--t),color var(--t),background var(--t)}
-  .proj:hover .del,.proj .del:focus-visible{opacity:1}
-  .proj .del:hover{color:var(--bad);background:var(--bad-soft)}
-  .railimp{margin:4px 0 2px;padding:6px 9px;font-size:11px;border-style:dashed;color:var(--dim);width:100%}
-  .navi{display:flex;align-items:center;gap:9px;padding:8px 9px;border-radius:var(--r2);border:1px solid transparent;
-        background:transparent;color:var(--dim);font-size:12.5px;text-align:left;width:100%;cursor:pointer;position:relative;
-        transition:background var(--t),color var(--t),border-color var(--t)}
-  .navi:hover{background:var(--s2);color:var(--text)}
-  .navi.on{background:var(--accent-soft);color:#fff;font-weight:600;border-color:rgba(124,108,255,.28)}
-  .navi svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.6;flex:none}
-  .navi .nv{margin-left:auto;font-size:10px;color:var(--faint);font-weight:400}
-  .railfoot{margin-top:auto;padding:9px 8px;font-size:10.5px;color:var(--faint);line-height:1.6;border-top:1px solid var(--line)}
-
-  /* ---------------- 视图 ---------------- */
-  .views{flex:1;min-width:0;min-height:0;padding:14px 16px;display:flex;overflow:hidden}
-  .view{flex:1;min-height:0;display:none;flex-direction:column;gap:12px}
-  .view.active{display:flex;animation:viewIn 190ms cubic-bezier(.2,.8,.2,1)}
-  @keyframes viewIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
-
-  .panel{background:var(--s1);border:1px solid var(--line);border-radius:var(--r);
-         display:flex;flex-direction:column;min-height:0;overflow:hidden;transition:border-color var(--t)}
-  .panel:hover{border-color:var(--line2)}
-  .panel h2{font-size:12px;font-weight:600;margin:0;padding:9px 12px;border-bottom:1px solid var(--line);
-            flex:none;display:flex;align-items:center;gap:8px}
-  .panel h2 .tag{margin-left:auto;font-size:11px;font-weight:400;color:var(--dim)}
-  .panel h2 button{padding:3px 9px;font-size:11px}
-  .panel .body{flex:1;min-height:0;overflow:auto;padding:10px 12px}
-  pre.body{margin:0}
-
-  /* ---------------- 总览 ---------------- */
-  .qrow{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;flex:none}
-  .qcard{display:flex;gap:10px;align-items:center;padding:12px 13px;background:var(--s1);
-         border:1px solid var(--line);border-radius:var(--r);transition:border-color var(--t),transform var(--t)}
-  .qcard:hover{border-color:var(--line2);transform:translateY(-1px)}
-  .qcard .ic{width:32px;height:32px;flex:none;border-radius:9px;display:grid;place-items:center;
-             background:var(--accent-soft);color:var(--accent2);transition:background var(--t),color var(--t)}
-  .qcard .ic svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.7}
-  .qcard .t{font-size:12.5px;font-weight:600}
-  .qcard .s{font-size:11px;color:var(--dim);margin-top:2px}
-  .qcard.ok .ic{background:var(--ok-soft);color:var(--ok)}
-  .qcard.warn .ic{background:var(--warn-soft);color:var(--warn)}
-  .qcard.bad .ic{background:var(--bad-soft);color:var(--bad)}
-  .krow{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;flex:none}
-  .kpi{background:var(--s1);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;transition:border-color var(--t)}
-  .kpi:hover{border-color:var(--line2)}
-  .kpi .k{font-size:11px;color:var(--dim)}
-  .kpi .v{font-size:26px;font-weight:650;line-height:1.25;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
-  .kpi .v small{font-size:12px;font-weight:400;color:var(--dim);margin-left:2px}
-  .kpi .h{font-size:10.5px;color:var(--faint)}
-  .kpi.danger .v{color:var(--warn)}
-  .split2{flex:1;min-height:0;display:grid;grid-template-columns:1.95fr 1fr;gap:12px}
-  .split3{flex:1;min-height:0;display:grid;gap:12px}
-
-  /* ---------------- 表格 ---------------- */
-  table.dt{width:100%;border-collapse:collapse;font-size:11.5px}
-  table.dt th{color:var(--dim);font-weight:500;text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
-  table.dt th:not(:first-child){text-align:right}
-  table.dt td{padding:7px 8px;border-bottom:1px solid rgba(255,255,255,.045)}
-  table.dt td:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}
-  table.dt td.mono{font-family:var(--mono);color:var(--dim);white-space:nowrap;text-align:left}
-  table.dt td:nth-child(2){text-align:left}
-  table.dt td.act{text-align:left;color:var(--dim);white-space:normal}
-  table.dt td.l{text-align:left!important}
-  table.dt tr:last-child td{border-bottom:none}
-  table.dt tbody tr{transition:background var(--t)}
-  table.dt tbody tr:hover{background:rgba(255,255,255,.028)}
-  .res{display:inline-block;font-size:10.5px;padding:1px 8px;border-radius:999px;white-space:nowrap}
-  .res.ok{background:var(--ok-soft);color:var(--ok)}
-  .res.bad{background:var(--bad-soft);color:var(--bad)}
-  .res.warn{background:var(--warn-soft);color:var(--warn)}
-
-  /* ---------------- 点表 ---------------- */
-  .pt{display:grid;grid-template-columns:10px 44px 1fr 62px;align-items:center;gap:8px;padding:3px 6px;
-      border-radius:6px;font-size:12px;line-height:1.7;transition:background var(--t)}
-  .pt:hover{background:var(--s2)}
-  .pt .led{width:8px;height:8px;border-radius:50%;background:#2a2e38;transition:background var(--t),box-shadow var(--t)}
-  .pt .led.on{background:var(--ok);box-shadow:0 0 8px rgba(62,207,142,.6)}
-  .pt .led.hot{background:var(--bad);box-shadow:0 0 9px rgba(255,92,108,.6)}
-  .pt .addr{color:var(--accent2);font-family:var(--mono);font-size:11.5px}
-  .pt .nm small{color:var(--faint);font-size:10.5px;margin-left:5px}
-  .pt .val{text-align:right;font-variant-numeric:tabular-nums;color:var(--dim)}
-  .pt .val b{color:var(--text);font-weight:600}
-  .pt .val b.hot{color:var(--bad)}
-  .pt.unused .nm small:first-of-type{color:var(--faint);text-decoration:line-through}
-  .consist{display:flex;align-items:center;gap:8px;margin-top:10px;padding:8px 10px;border-radius:var(--r2);
-           background:var(--ok-soft);border:1px solid rgba(62,207,142,.28);font-size:11.5px;color:var(--ok)}
-  .consist.bad{background:var(--bad-soft);border-color:rgba(255,92,108,.35);color:var(--bad)}
-  .note{font-size:11.5px;color:var(--dim);line-height:1.7}
-  .note code,.schema{font-family:var(--mono);color:var(--accent2)}
-  .sec{margin:12px 0 6px;font-size:10.5px;color:var(--faint);letter-spacing:.8px;display:flex;align-items:center;gap:6px}
-  .sec::after{content:"";flex:1;height:1px;background:var(--line)}
-  .inf{display:inline-block;font-size:10px;padding:1px 7px;border-radius:999px;color:var(--warn);
-       border:1px solid rgba(245,165,36,.4);background:var(--warn-soft);font-weight:400}
-  tr.inf td{background:rgba(245,165,36,.05)}
-  tr.inf td:first-child::before{content:"◆ ";color:var(--warn);font-size:9px}
-  .unusedTag{font-size:9px;color:var(--bad);border:1px solid rgba(255,92,108,.4);border-radius:999px;padding:0 5px;margin-left:5px}
-  .ptedit input,.ptedit select,.ilrow input{background:var(--bg);color:var(--text);border:1px solid var(--line);
-        border-radius:5px;padding:2px 6px;font-size:12px;font-family:var(--mono);width:100%;transition:border-color var(--t)}
-  .ptedit input:focus,.ilrow input:focus{border-color:var(--accent);outline:none}
-  .pt.ptedit{display:grid;grid-template-columns:12px 64px 52px minmax(0,1fr) 50px;gap:6px;align-items:center;min-height:34px}
-  .pt.ptedit .addr{width:auto}
-  .pt.ptedit .nm{display:flex;flex-wrap:wrap;gap:2px 6px;align-items:center;min-width:0}
-  .pt.ptedit .nm small{margin:0}
-  .ilrow{display:flex;gap:6px;align-items:center;margin:4px 0}
-  .ilrow .nm{flex:1} .ilrow .ru{flex:2.2}
-
-  /* ---------------- 步序 ---------------- */
-  .flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-  .node{display:flex;align-items:center;gap:7px;padding:7px 12px;border-radius:var(--r2);
-        background:var(--s2);border:1px solid var(--line);min-width:86px;transition:background var(--t),border-color var(--t),box-shadow var(--t)}
-  .node .sn{font-family:var(--mono);font-size:10.5px;color:var(--dim)}
-  .node .nn{font-size:12.5px;white-space:nowrap}
-  .node.done{background:var(--ok-soft);border-color:rgba(62,207,142,.3)}
-  .node.done .nn{color:var(--ok)}
-  .node.cur{background:var(--accent-soft);border-color:var(--accent);box-shadow:0 0 0 3px rgba(124,108,255,.18);animation:pulse 1.6s ease-in-out infinite}
-  .node.cur .nn{color:#fff;font-weight:600}
-  .node.bad{background:var(--bad-soft);border-color:var(--bad);box-shadow:0 0 0 3px rgba(255,92,108,.18);animation:pulseBad 1.2s ease-in-out infinite}
-  .node.bad .nn{color:var(--bad)}
-  .node.alarm{background:var(--warn-soft);border-color:var(--warn)}
-  .node.alarm .nn{color:var(--warn)}
-  .arw{color:var(--faint);font-size:13px}
-  @keyframes pulse{0%,100%{box-shadow:0 0 0 3px rgba(124,108,255,.16)}50%{box-shadow:0 0 0 6px rgba(124,108,255,.3)}}
-  @keyframes pulseBad{0%,100%{box-shadow:0 0 0 3px rgba(255,92,108,.16)}50%{box-shadow:0 0 0 6px rgba(255,92,108,.3)}}
-  .flowmeta{display:flex;gap:18px;margin-top:12px;font-size:12px;color:var(--dim);flex-wrap:wrap}
-  .flowmeta b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
-
-  /* ---------------- 故障卡 ---------------- */
-  .fcard{border-radius:var(--r2);padding:10px 12px;border:1px solid;margin-bottom:9px;transition:transform var(--t)}
-  .fcard:hover{transform:translateX(2px)}
-  .fcard.bad{background:var(--bad-soft);border-color:rgba(255,92,108,.4)}
-  .fcard.warn{background:var(--warn-soft);border-color:rgba(245,165,36,.35)}
-  .fcard.ok{background:var(--ok-soft);border-color:rgba(62,207,142,.3)}
-  .fcard.old{opacity:.7}
-  .fcard .fh{display:flex;align-items:center;gap:8px;margin-bottom:5px}
-  .fcard .chip{font-size:10.5px;padding:2px 8px;border-radius:999px;font-weight:600}
-  .fcard.bad .chip{background:rgba(255,92,108,.18);color:var(--bad)}
-  .fcard.warn .chip{background:rgba(245,165,36,.18);color:var(--warn)}
-  .fcard.ok .chip{background:rgba(62,207,142,.18);color:var(--ok)}
-  .fcard .cyc{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--dim)}
-  .fcard .ft{font-size:12.5px;margin-bottom:4px}
-  .fcard .ft b{font-family:var(--mono)}
-  .fcard .addr{font-family:var(--mono);color:var(--accent2);font-size:11px}
-  .fcard .fr{font-size:11.5px;color:var(--dim)}
-  .fcard .fa{font-size:11.5px;margin-top:6px;padding-top:6px;border-top:1px dashed rgba(255,255,255,.1);color:var(--text)}
-  .fcard .fa i{font-style:normal;color:var(--accent2)}
-
-  /* ---------------- 代码 / 波形 ---------------- */
-  pre#code{margin:0;padding:12px 14px;flex:1;min-height:0;overflow:auto;
-           font:12.5px/1.6 var(--mono);color:#d6d9e0;white-space:pre}
-  .kw{color:#ff8fa3}.num{color:var(--accent2)}.num2{color:var(--accent2)}.cm{color:var(--faint);font-style:italic}
-  #wave{padding:8px 12px;flex:1;min-height:0;overflow:auto;display:flex;align-items:center;justify-content:center}
-  #wave svg{width:100%;max-width:1080px;height:auto;display:block}
-
-  /* ---------------- 设备块图 ---------------- */
-  .devflow{display:flex;align-items:center;gap:10px;flex-wrap:nowrap}
-  .blk{background:var(--s2);border:1px solid var(--line);border-radius:var(--r2);padding:12px 14px;
-       font-size:12px;text-align:center;flex:1;min-width:0;transition:border-color var(--t),transform var(--t)}
-  .blk:hover{border-color:var(--line2);transform:translateY(-1px)}
-  .blk em{display:block;font-style:normal;color:var(--dim);font-size:10.5px;margin-top:3px}
-  .blk.plc{border-color:rgba(124,108,255,.45);background:var(--accent-soft)}
-  .wire{color:var(--dim);font-size:10.5px;white-space:nowrap;text-align:center}
-  .blk.ghost{border-style:dashed;color:var(--dim);background:transparent}
-  .blk.ghost em{color:var(--faint)}
-  .devnote{color:var(--dim);font-size:11.5px;margin-top:10px;line-height:1.6}
-  .schema{margin:10px 0 0;padding:10px 12px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r2);
-          font:11.5px/1.6 var(--mono);color:var(--dim);white-space:pre;overflow:auto}
-
-  /* ---------------- 耗时条 / chips ---------------- */
-  #trend{padding:2px}
-  #trend svg{width:100%;height:auto;display:block}
-  .latbox{display:flex;flex-direction:column;gap:6px;font-size:11px}
-  .lat{display:flex;align-items:center;gap:8px;color:var(--dim)}
-  .lat .nm{width:88px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .lat .bx{flex:1;height:5px;background:var(--s3);border-radius:999px;overflow:hidden}
-  .lat .bx>i{display:block;height:100%;background:linear-gradient(90deg,#6d5efc,#a394ff);border-radius:999px;transition:width 300ms var(--t)}
-  .lat .ms{width:52px;text-align:right;font-variant-numeric:tabular-nums}
-  .chipset{display:flex;flex-wrap:wrap;gap:7px}
-  .ochip{font-family:var(--mono);font-size:11.5px;padding:4px 9px;border-radius:6px;
-         background:var(--ok-soft);color:var(--ok);border:1px solid rgba(62,207,142,.28);transition:background var(--t)}
-  .ochip.off{border-style:dashed;color:var(--faint);background:transparent}
-
-  /* ---------------- Agent ---------------- */
-  .agentgrid{flex:1;min-height:0;display:grid;grid-template-columns:1.7fr 1fr;gap:12px}
-  #timeline{padding:8px 12px}
-  .step{display:flex;gap:8px;padding:6px 0;font-size:12.5px;align-items:baseline;animation:viewIn 160ms ease}
-  .step .ico{width:16px;text-align:center;flex:none}
-  .step .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
-  .step .meta{color:var(--dim);font-size:11px;white-space:nowrap;flex:none}
-  .step .lnk{color:var(--accent2);cursor:pointer;font-size:11px;margin-left:8px;flex:none}
-  .step .lnk:hover{text-decoration:underline}
-  .step.tool .name{color:var(--accent2)}
-  .step.ok .ico{color:var(--ok)} .step.bad .ico{color:var(--bad)}
-  .step.think .name{color:var(--dim);font-style:italic}
-  .fcells{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-  .fcell{background:var(--s2);border:1px solid var(--line);border-radius:var(--r2);padding:9px 11px;transition:border-color var(--t)}
-  .fcell:hover{border-color:var(--line2)}
-  .fcell .n{font-size:22px;font-weight:650;line-height:1.2;font-variant-numeric:tabular-nums}
-  .fcell .l{font-size:11px;color:var(--dim);margin-top:1px}
-  .fcell.cool .n{color:var(--ok)} .fcell.warm .n{color:var(--warn)} .fcell.hot .n{color:var(--bad)}
-  .empty{color:var(--faint);font-size:12px}
-
-  /* ---------------- 底部仪器带 ---------------- */
-  .dock{flex:none;display:flex;align-items:center;gap:14px;padding:9px 16px;border-top:1px solid var(--line);
-        background:var(--s1);flex-wrap:wrap}
-  .dock .grp{display:flex;align-items:center;gap:6px}
-  #manualBox{flex:1 1 300px;min-width:0;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
-  #manualBox::-webkit-scrollbar{display:none}
-  #manualBox button{flex:none}
-  .dock .sep{width:1px;height:20px;background:var(--line)}
-  .prog{display:flex;align-items:center;gap:10px;flex:1;min-width:min(320px,40vw)}
-  .prog .ptxt{font-size:11.5px;color:var(--dim);white-space:nowrap}
-  .prog .ptxt b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
-  .prog .pbar{flex:1;height:5px;border-radius:999px;background:var(--s3);overflow:hidden;min-width:90px}
-  .prog .pbar>i{display:block;height:100%;width:0;border-radius:999px;
-        background:linear-gradient(90deg,#6d5efc,#3ecf8e);transition:width 220ms cubic-bezier(.2,.8,.2,1)}
-  .prog .pbar>i.bad{background:linear-gradient(90deg,#f5a524,#ff5c6c)}
-  .badge{display:inline-flex;align-items:center;font-size:11px;padding:3px 10px;border-radius:999px;
-         background:var(--s2);color:var(--dim);border:1px solid var(--line);white-space:nowrap;transition:color var(--t),border-color var(--t)}
-  .badge .dot{width:6px;height:6px;border-radius:50%;background:var(--faint);margin-right:6px;transition:background var(--t),box-shadow var(--t)}
-  .badge.live{color:var(--ok);border-color:rgba(62,207,142,.35)} .badge.live .dot{background:var(--ok);box-shadow:0 0 8px var(--ok)}
-  .badge.alarm{color:var(--bad);border-color:rgba(255,92,108,.4)} .badge.alarm .dot{background:var(--bad);box-shadow:0 0 8px var(--bad)}
-  .badge.hold{color:var(--warn);border-color:rgba(245,165,36,.4)} .badge.hold .dot{background:var(--warn)}
-  #verdict{font-size:13px;font-weight:600;white-space:nowrap}
-  .stat{font-size:11px;color:var(--dim);white-space:nowrap}
-  .stat b{color:var(--text);font-size:12.5px;font-weight:600;margin-left:4px;font-variant-numeric:tabular-nums}
-  #speak{font-size:11.5px;color:var(--dim);flex:1;min-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  #speak.err{color:var(--bad)}
-  #speak.flash{animation:flash 500ms ease}
-  @keyframes flash{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
-  .wm{font-size:10px;color:var(--faint);border:1px solid var(--line);border-radius:999px;padding:2px 8px;white-space:nowrap}
-
-  /* ---------------- 弹窗 ---------------- */
-  .modal-mask{position:fixed;inset:0;background:rgba(5,6,9,.72);backdrop-filter:blur(6px);
-              display:flex;align-items:center;justify-content:center;z-index:60;animation:fadeIn 150ms ease}
-  .modal{background:var(--s1);border:1px solid var(--line2);border-radius:14px;width:560px;max-width:92vw;
-         max-height:88vh;overflow:auto;padding:18px 20px;box-shadow:var(--shadow);animation:popIn 190ms cubic-bezier(.2,.8,.2,1)}
-  .modal h3{margin:0 0 14px;font-size:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-  .modal h3 .tag{font-size:10.5px;color:var(--dim);font-weight:400}
-  @keyframes fadeIn{from{opacity:0}to{opacity:1}}
-  @keyframes popIn{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
-  .frow{display:flex;align-items:center;gap:10px;margin:8px 0}
-  .frow>label{width:118px;flex:none;color:var(--dim);font-size:12px;text-align:right}
-  .frow input,.frow select,.frow textarea{flex:1;background:var(--bg);color:var(--text);border:1px solid var(--line);
-        border-radius:6px;padding:6px 9px;font-family:var(--mono);font-size:12.5px;min-width:0;transition:border-color var(--t)}
-  .frow input:focus,.frow select:focus,.frow textarea:focus{border-color:var(--accent);outline:none}
-  .frow input[type=number]{width:80px;flex:none}
-  .modal .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
-  #llmStatus{font-size:12px;color:var(--dim);white-space:pre-wrap;line-height:1.5}
-  #llmStatus.ok{color:var(--ok)} #llmStatus.bad{color:var(--bad)}
-  #dropMask{position:fixed;inset:0;display:none;align-items:center;justify-content:center;z-index:50;
-            background:rgba(9,10,13,.82);backdrop-filter:blur(4px);pointer-events:none}
-  #dropMask.on{display:flex}
-  #dropMask div{border:2px dashed var(--accent);border-radius:16px;padding:28px 48px;color:#fff;font-size:16px;letter-spacing:1px}
-
-  /* ---------------- 草案 diff ---------------- */
-  .dsec{margin-top:10px;border:1px solid var(--line);border-radius:var(--r2);overflow:hidden}
-  .dsec>.dh{display:flex;align-items:center;gap:8px;padding:7px 10px;background:var(--s2);font-size:12px;font-weight:600}
-  .dsec>.dh small{color:var(--dim);font-weight:400}
-  .dtb{width:100%;border-collapse:collapse;font-size:12px;table-layout:fixed}
-  .dtb th{text-align:left;color:var(--dim);font-weight:500;padding:5px 8px;border-bottom:1px solid var(--line);font-size:11px}
-  .dtb td{padding:5px 8px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:top;overflow-wrap:break-word}
-  .dtb td .nw{white-space:nowrap}
-  .dtb tr.invalid td{background:var(--bad-soft)}
-  .dtb tr.del td{color:var(--faint);text-decoration:line-through}
-  .dtb tr.del td.unsel{text-decoration:line-through;color:var(--faint)}
-  .dtb tr.same td{color:var(--dim)}
-  .dtb tr input[type=checkbox]{margin:0 5px 0 0;vertical-align:-2px;accent-color:var(--accent)}
-  .dtb tr.add td:first-child{box-shadow:inset 2px 0 0 var(--ok)}
-  .dtb tr.mod td:first-child{box-shadow:inset 2px 0 0 var(--warn)}
-  .dtb tr.del td:first-child{box-shadow:inset 2px 0 0 var(--bad)}
-  .chg{font-size:10px;padding:0 6px;border-radius:999px;border:1px solid var(--line)}
-  .chg.add{color:var(--ok);border-color:rgba(62,207,142,.4)}
-  .chg.mod{color:var(--warn);border-color:rgba(245,165,36,.4)}
-  .chg.del{color:var(--bad);border-color:rgba(255,92,108,.4)}
-  .chg.same{color:var(--faint)}
-  .chg.err{color:var(--bad);border-color:rgba(255,92,108,.6);background:var(--bad-soft)}
-  .chg.hold{color:var(--warn);border-color:rgba(245,165,36,.5)}
-  .iss{font-size:12px;line-height:1.6;border-radius:6px;padding:6px 10px;margin-top:4px}
-  .iss.err{color:var(--bad);background:var(--bad-soft);border:1px solid rgba(255,92,108,.4)}
-  .iss.warn{color:var(--warn);background:var(--warn-soft);border:1px solid rgba(245,165,36,.3)}
-  .iss.note{color:var(--dim);border:1px solid var(--line)}
-  .tres{font-size:11px;padding:1px 7px;border-radius:999px;white-space:nowrap}
-  .tres.pass{color:var(--ok);background:var(--ok-soft)}
-  .tres.fail{color:var(--bad);background:var(--bad-soft)}
-  .tres.weak{color:var(--warn);background:var(--warn-soft)}
-  .tres.invalid,.tres.error{color:var(--dim);background:var(--s3)}
-
-  /* ---------------- 趋势预警 ---------------- */
-  .sigtag{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:999px;font-size:10px;letter-spacing:.4px;
-          background:var(--warn-soft);color:var(--warn);border:1px solid rgba(245,165,36,.35);font-weight:500}
-  .sigctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px 4px;font-size:12px}
-  .sigctl select{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px}
-  .sigctl .btn{background:var(--s2);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:4px 11px;font-size:12px;cursor:pointer}
-  .sigctl .btn:hover{border-color:var(--line2)}
-  .sigctl .btn.run{background:linear-gradient(135deg,#6d5efc,#8f7bff);border-color:transparent;color:#fff}
-  .sigctl .btn.on{background:var(--accent-soft);border-color:var(--accent);color:#fff}
-  .sigctl .sp{color:var(--dim)}
-  .sigctl .cur{font-variant-numeric:tabular-nums;color:var(--text);min-width:118px}
-  .sigrows{flex:1;min-height:0;display:grid;grid-template-rows:repeat(3,1fr);gap:8px}
-  .sigrow{display:grid;grid-template-columns:190px 1fr 120px 150px 118px;align-items:center;gap:12px;
-          background:var(--s1);border:1px solid var(--line);border-left-width:3px;border-radius:var(--r2);padding:4px 12px 4px 10px;
-          transition:border-color var(--t),background var(--t)}
-  .sigrow.early{border-left-color:var(--bad);background:linear-gradient(90deg,rgba(255,92,108,.14),var(--s1) 45%)}
-  .sigrow.green{border-left-color:var(--ok)}
-  .sigrow.grey{border-left-color:var(--dim)}
-  .sigrow .nm{font-size:12.5px}
-  .sigrow .nm small{display:block;color:var(--dim);font-size:10.5px;font-family:var(--mono)}
-  .sigrow .val{font-size:22px;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.1}
-  .sigrow .val small{font-size:11px;color:var(--dim);font-weight:400;margin-left:3px}
-  .sigrow .m{font-size:11px;color:var(--dim);line-height:1.55;font-variant-numeric:tabular-nums}
-  .sigrow .m b{color:var(--text);font-weight:500}
-  .sigrow .chip{display:inline-block;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;text-align:center;white-space:nowrap}
-  .chip.early{background:var(--bad-soft);color:var(--bad);border:1px solid var(--bad)}
-  .chip.green{background:var(--ok-soft);color:var(--ok);border:1px solid rgba(62,207,142,.5)}
-  .chip.grey{background:var(--s3);color:var(--dim);border:1px solid var(--line2)}
-  .chip.yellow{background:var(--warn-soft);color:var(--warn);border:1px solid rgba(245,165,36,.5)}
-  .sigbars{flex:0 0 auto;display:grid;grid-template-columns:1fr 1fr;gap:8px}
-  .sigbar{background:var(--s2);border:1px solid var(--line);border-radius:var(--r2);padding:7px 12px 9px;font-size:11.5px}
-  .sigbar .h{display:flex;align-items:center;gap:8px;color:var(--dim);margin-bottom:14px;padding-top:6px}
-  .sigbar .h b{color:var(--text);font-weight:600;font-size:12px}
-  .sigbar .track{position:relative;height:14px;border-radius:7px;overflow:visible;
-                 background:linear-gradient(90deg,#12352a,#1c2b22 70%,#4a1f24)}
-  .sigbar .track.g{background:linear-gradient(90deg,#12352a,#1c2b22 55%,#4a1f24)}
-  .sigbar .tri{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--bad)}
-  .sigbar .tri span{position:absolute;top:-14px;right:0;font-size:10px;color:var(--bad);white-space:nowrap}
-  .sigbar .dot{position:absolute;top:50%;width:12px;height:12px;border-radius:50%;background:#fff;border:2px solid var(--bg);
-               transform:translate(-50%,-50%);transition:left 260ms cubic-bezier(.2,.8,.2,1)}
-  .sigbar .dot.red{background:var(--bad)}
-  .sigbar .cmp{display:flex;justify-content:space-between;margin-top:5px;font-size:11.5px}
-  .sigbar .cmp .v{font-weight:600}
-  .sigsum{flex:0 0 auto;background:var(--s1);border:1px solid var(--line);border-radius:var(--r2);padding:8px 12px;font-size:12px;line-height:1.7}
-  .sigsum .red{background:var(--bad-soft);border-color:var(--bad)}
-  .sigsum .steps{display:grid;grid-template-columns:1.35fr 1.6fr 1.2fr;gap:12px}
-  .sigsum .steps b{color:var(--dim);font-weight:500;font-size:10.5px;letter-spacing:.6px;display:block;margin-bottom:2px}
-  table.sig{width:100%;border-collapse:collapse;font-size:11px}
-  table.sig th{color:var(--dim);font-weight:500;padding:3px 8px;border-bottom:1px solid var(--line);text-align:center}
-  table.sig td{padding:3px 8px;text-align:center;font-variant-numeric:tabular-nums;border-bottom:1px dashed rgba(255,255,255,.07)}
-  table.sig tr.ok td{color:var(--ok)}
-
-  /* ---------------- 阈值自搜索 ---------------- */
-  .rsigrid{flex:1;min-height:0;display:grid;grid-template-columns:1.5fr 1fr;grid-template-rows:1fr auto;gap:8px}
-  .rsichart{background:var(--s1);border:1px solid var(--line);border-radius:var(--r);padding:6px 12px 8px;min-height:0;display:flex;flex-direction:column}
-  .rsichart .h{font-size:11px;color:var(--dim);display:flex;gap:14px;align-items:center}
-  .rsichart .h i{display:inline-block;width:18px;height:3px;border-radius:2px;margin-right:4px;vertical-align:middle}
-  .rsichart svg{flex:1;min-height:0;width:100%}
-  .rsiparams{background:var(--s1);border:1px solid var(--line);border-radius:var(--r);padding:6px 12px 8px;font-size:11.5px;overflow:auto;min-height:0}
-  .rsiparams table{width:100%;border-collapse:collapse}
-  .rsiparams td{padding:4px 6px;border-bottom:1px dashed rgba(255,255,255,.07);font-variant-numeric:tabular-nums}
-  .rsiparams td:first-child{font-family:var(--mono);font-size:11px}
-  .rsiparams tr.chg td{background:var(--accent-soft)}
-  .rsiparams tr.chg td:last-child{color:var(--accent2);font-weight:600}
-  .rsimem{grid-column:1 / span 2;background:var(--s1);border:1px solid var(--line);border-radius:var(--r);padding:6px 12px 8px;overflow:auto;max-height:34vh}
-  .rsimem table{width:100%;border-collapse:collapse;font-size:11.5px}
-  .rsimem th{color:var(--dim);font-weight:500;text-align:left;padding:4px 8px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--s1)}
-  .rsimem td{padding:5px 8px;border-bottom:1px dashed rgba(255,255,255,.07);vertical-align:top;line-height:1.5}
-  .rsimem td.l{text-align:left}
-  .rsimem td .k{display:inline-block;padding:1px 8px;border-radius:999px;font-size:10.5px;font-weight:600}
-  .rsimem td .k.y{background:var(--ok-soft);color:var(--ok);border:1px solid rgba(62,207,142,.4)}
-  .rsimem td .k.n{background:var(--s3);color:var(--dim);border:1px solid var(--line2)}
-
-  /* ---------------- 首页：一句标题 + 一个输入卡片 + 最近运行 ---------------- */
-  .hero{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;gap:16px;padding:26px 8px 8px;overflow:auto}
-  .hero h1{margin:0;font-size:30px;font-weight:650;letter-spacing:-.5px;text-align:center}
-  .seg{display:inline-flex;gap:2px;padding:3px;border-radius:999px;background:var(--s2);border:1px solid var(--line)}
-  .seg button{background:transparent;border:0;border-radius:999px;padding:6px 14px;font-size:12.5px;color:var(--dim)}
-  .seg button:hover{color:var(--text);background:transparent}
-  .seg button.on{background:var(--accent-soft);color:#fff;font-weight:600}
-  .hero .sub{color:var(--dim);font-size:12.5px;text-align:center;margin-top:-4px}
-  .composer{width:min(880px,100%);background:var(--s1);border:1px solid var(--line2);border-radius:16px;padding:12px;
-            display:flex;gap:12px;box-shadow:0 10px 40px rgba(0,0,0,.35);transition:border-color var(--t),box-shadow var(--t)}
-  .composer:focus-within{border-color:rgba(124,108,255,.55);box-shadow:0 12px 48px rgba(109,94,252,.18)}
-  .composer .up{flex:none;width:96px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
-                border:1px dashed var(--line2);border-radius:12px;background:transparent;color:var(--dim);font-size:11.5px;padding:10px 6px}
-  .composer .up:hover{color:var(--text);border-color:var(--accent);background:transparent}
-  .composer .up b{font-size:20px;font-weight:400;line-height:1}
-  .composer .main{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
-  .composer textarea{width:100%;min-height:88px;resize:vertical;background:transparent;border:0;outline:none;color:var(--text);
-                     font:13.5px/1.6 var(--font);padding:4px 2px}
-  .composer textarea::placeholder{color:var(--faint)}
-  .composer .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-  .composer .chip{font-size:11.5px;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:3px 10px;background:var(--s2)}
-  .composer .send{margin-left:auto;display:inline-flex;align-items:center;gap:8px}
-  .composer .send .hint{font-size:11px;color:var(--faint)}
-  .composer .send button{width:34px;height:34px;padding:0;border-radius:50%;font-size:15px;line-height:1}
-  .quick{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;align-items:center;font-size:12px;color:var(--faint)}
-  .quick button{border-radius:999px;padding:4px 12px;font-size:12px;color:var(--dim);background:var(--s2)}
-  .recent{width:100%;margin-top:4px}
-  .recent .rh{display:flex;align-items:center;gap:10px;margin-bottom:10px}
-  .recent .rh b{font-size:13px}
-  .recent .rh span{font-size:11.5px;color:var(--faint)}
-  .recent .rh button{margin-left:auto;background:transparent;border:0;color:var(--dim);font-size:12px;padding:2px 6px}
-  .recent .rh button:hover{color:var(--text);background:transparent}
-  .rgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:10px}
-  .rcard{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:12px;background:var(--s1);border:1px solid var(--line);
-         text-align:left;white-space:normal;transition:border-color var(--t),transform var(--t),background var(--t)}
-  .rcard:hover{border-color:var(--line2);transform:translateY(-2px);background:var(--s2)}
-  .rcard .top{display:flex;align-items:center;gap:6px}
-  .rcard .badge2{font-size:10.5px;padding:1px 8px;border-radius:999px;font-weight:600}
-  .rcard .badge2.ok{background:var(--ok-soft);color:var(--ok)}
-  .rcard .badge2.bad{background:var(--bad-soft);color:var(--bad)}
-  .rcard .badge2.warn{background:var(--warn-soft);color:var(--warn)}
-  .rcard .ms{margin-left:auto;font-size:10.5px;color:var(--faint);font-variant-numeric:tabular-nums}
-  .spark{display:flex;align-items:flex-end;gap:3px;height:46px}
-  .spark i{flex:1;min-width:3px;border-radius:2px;background:linear-gradient(180deg,#8f7bff,#6d5efc);opacity:.85;transition:height 300ms var(--t)}
-  .rcard .rname{font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .rcard .rmeta{font-size:11px;color:var(--dim)}
-
-  /* ---------------- 左栏状态区（从首页收进来的） ---------------- */
-  .rail .railgrp.tight{padding-top:14px;display:flex;align-items:center;gap:6px}
-  .railgrp{font-size:10px;color:var(--faint);letter-spacing:1.2px;padding:10px 8px 4px}
-  .rail .qcard{padding:6px 8px;gap:8px;border:0;background:transparent;border-radius:6px}
-  .rail .qcard:hover{transform:none;background:var(--s2);border-color:transparent}
-  .rail .qcard .ic{width:20px;height:20px;border-radius:6px}
-  .rail .qcard .ic svg{width:12px;height:12px}
-  .rail .qcard>div:last-child{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0;flex:1}
-  .rail .qcard .t{font-size:11px;font-weight:500;color:var(--dim);flex:none}
-  .rail .qcard .s{font-size:11px;color:var(--text);margin:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .rail .kgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:0 8px}
-  .rail .kpi{padding:7px 9px;border-radius:8px;background:var(--s2);border-color:transparent}
-  .rail .kpi:hover{border-color:var(--line2)}
-  .rail .kpi .k{font-size:10px}
-  .rail .kpi .v{font-size:17px;font-weight:650;letter-spacing:-.3px}
-  .rail .kpi .h{font-size:9.5px;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .rail .kpi.wide{grid-column:1 / span 2}
-  .rail .latbox{padding:0 8px;gap:4px;font-size:10.5px}
-  .rail .lat .nm{width:62px}
-  .rail .lat .ms{width:44px}
-
-  /* ---------------- 窄屏 ---------------- */
-  @media (max-width:1180px){
-    .rail{width:176px}
-    .split2,.split3,.agentgrid,.rsigrid,.sigrows,.sigbars{grid-template-columns:1fr !important}
-    #pointsGrid{grid-template-columns:1fr !important}
-    .krow{grid-template-columns:repeat(3,1fr)}
-    .qrow{grid-template-columns:repeat(2,1fr)}
-    .dock .stat,.dock .wm{display:none}
-  }
-  @media (max-width:780px){
-    .top,.dock,.views{padding-left:10px;padding-right:10px}
-    .rail{width:150px}
-    .name{display:none}
-    .krow,.qrow{grid-template-columns:1fr 1fr}
-  }
-  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-</style>
+<link rel="stylesheet" href="/style.css" />
 </head>
 <body>
 
@@ -596,26 +15,17 @@
   <select id="projSel" title="项目"></select>
   <select id="modelSel" title="模型（认证清单内）"></select>
   <span class="spacer"></span>
+  <button type="button" class="theme-btn" id="btnStyleToggle" title="切换黑白工程台 / Clear 液态玻璃界面">❖ Clear 液态玻璃</button>
+  <button type="button" class="theme-btn" id="btnThemeToggle" title="切换深色 / 浅色">☀ 白底黑字</button>
+  <button type="button" class="role-btn is-admin" id="roleBtn" title="两层权限：管理员 / 普通用户">管理员</button>
   <!-- 只有配了自己的 key/反代时才显示（默认隐藏）：自用模型没有余额与登录概念 -->
   <span id="acctBox" class="acct" style="display:none">
     <span class="acct-bal" id="acctBal" title="平台内部额度">—</span>
-    <button class="ghost" id="btnVendorBal" title="查模型厂商的真实余额">查厂商余额</button>
     <span class="acct-user" id="acctUser"></span>
     <button class="ghost" id="btnLogout">登出</button>
   </span>
-  <button class="ghost" id="btnImport">导入 .st</button>
-  <input type="file" id="fileIn" accept=".st,.txt,.iec" hidden>
-  <button class="ghost" id="btnLlm">模型配置</button>
-  <button class="ghost" id="btnSelf">自检</button>
   <button class="primary" id="btnAgent">运行 Agent</button>
 </header>
-
-<!-- 方向欢迎区：主题色 / 欢迎语 / 推荐指令 / 免责声明全部来自 direction.yaml -->
-<div id="dirBanner" class="dirbanner" style="display:none">
-  <div class="db-welcome" id="dirWelcome"></div>
-  <div class="db-sugs" id="dirSugs"></div>
-  <div class="db-note" id="dirNote"></div>
-</div>
 
 <!-- 登录遮罩：只在「配了自己的 key/反代」且未登录时出现。平台默认模型不需要登录。 -->
 <div id="loginMask" class="modal-mask" style="display:none">
@@ -632,28 +42,64 @@
 
 <div id="llmMask" class="modal-mask" style="display:none">
   <div class="modal">
-    <h3>模型接口</h3>
-    <div class="frow"><label>预设</label><select id="llmPreset"></select></div>
-    <div class="frow"><label>名称</label><input id="llmName" placeholder="DeepSeek 官方"></div>
-    <div class="frow"><label>Base URL</label><input id="llmUrl" placeholder="https://api.deepseek.com"></div>
-    <div class="frow"><label>模型</label><input id="llmModel" placeholder="deepseek-chat"></div>
-    <div class="frow"><label>API Key</label><input id="llmKey" type="password" placeholder="留空 = 沿用已保存的"></div>
-    <div class="frow"><label>温度 / max_tokens</label><input id="llmTemp" style="width:70px"> <input id="llmMax" style="width:110px"></div>
-    <div class="frow" id="llmStatus">—</div>
-    <div class="btns"><button id="llmTest">测试</button><button id="llmSave" class="primary">保存</button><button id="llmReset" class="ghost">恢复默认</button><button id="llmClose" class="ghost">关闭</button></div>
+    <div class="modal-hd"><h3>模型接口</h3><button type="button" class="modal-x" data-close="llmMask" title="关闭 (Esc)" aria-label="关闭">×</button></div>
+    <div class="modal-body">
+      <div class="frow"><label>预设</label><select id="llmPreset"></select></div>
+      <div class="frow"><label>名称</label><input id="llmName" placeholder="DeepSeek 官方"></div>
+      <div class="frow"><label>Base URL</label><input id="llmUrl" placeholder="https://api.deepseek.com"></div>
+      <div class="frow"><label>模型</label><input id="llmModel" placeholder="deepseek-chat"></div>
+      <div class="frow"><label>API Key</label><input id="llmKey" type="password" placeholder="留空 = 沿用已保存的"></div>
+      <div class="frow"><label>温度 / max_tokens</label><input id="llmTemp" style="width:70px"> <input id="llmMax" style="width:110px"></div>
+      <div class="frow" id="llmStatus">—</div>
+    </div>
+    <div class="btns modal-ft"><button id="llmTest">测试</button><button id="llmSave" class="primary">保存</button><button id="llmReset" class="ghost">恢复默认</button><button id="llmClose" class="ghost">关闭</button></div>
+  </div>
+</div>
+
+<div id="mcpMask" class="modal-mask" style="display:none">
+  <div class="modal mcp-modal">
+    <div class="modal-hd"><h3>外部工具链 / COMSOL / MCP 接口</h3><button type="button" class="modal-x" data-close="mcpMask" title="关闭 (Esc)" aria-label="关闭">×</button></div>
+    <div class="modal-body">
+      <div class="mcp-sec">
+        <div class="mcp-hd"><b>1. 桌面 STM32 工具链与授权目录</b><span class="mcp-hint">安全隔离：仅授权目录内的工程允许读写与编译</span></div>
+        <div id="mcpTcBadges" class="tc-badges"></div>
+        <div class="frow"><label style="width:auto;display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="mcpBridgeEn"> 启用 Keil5 / STM32Cube 桌面 CLI 桥</label>
+          <label style="width:auto;display:flex;align-items:center;gap:6px;cursor:pointer;margin-left:14px"><input type="checkbox" id="mcpAllowFlash"> 允许真机烧录 Flash</label></div>
+        <div class="frow"><label>授权目录</label><textarea id="mcpRoots" rows="2" placeholder="每行一个外部 STM32 工程绝对路径，如 E:\STM32\MotorCtrl"></textarea></div>
+        <div class="frow"><label>Keil5 UV4</label><input id="mcpUv4" placeholder="自动探测或填 C:\Keil_v5\UV4\UV4.exe"></div>
+        <div class="frow"><label>CubeProg</label><input id="mcpCubeprog" placeholder="自动探测或填 STM32_Programmer_CLI.exe"></div>
+        <div class="frow"><label>CubeMX / IDE</label><input id="mcpCubemx" placeholder="STM32CubeMX.exe" style="flex:1"> <input id="mcpCubeide" placeholder="stm32cubeidec.exe" style="flex:1"></div>
+      </div>
+      <div class="mcp-sec">
+        <div class="mcp-hd"><b>2. COMSOL Multiphysics 本机接口（stdio 零端口）</b><span class="mcp-hint">通过 stdio 子进程挂载，无需新开 TCP 端口</span></div>
+        <div id="mcpComsolBadges" class="tc-badges"></div>
+        <div class="frow"><label>COMSOL 路径</label><input id="mcpComsolBin" placeholder="自动探测或填 C:\Program Files\COMSOL\COMSOL62\Multiphysics\bin\win64\comsol.exe"></div>
+        <div class="frow"><label>COMSOL 目录</label><textarea id="mcpComsolRoots" rows="2" placeholder="每行一个授权 .mph 模型目录，如 E:\Simulations\COMSOL（留空则限定当前工作区）"></textarea></div>
+      </div>
+      <div class="mcp-sec">
+        <div class="mcp-hd"><b>3. 开源 MCP 挂载（config/mcp.json）</b></div>
+        <div class="frow"><label>开源预设</label><select id="mcpPreset"></select><button class="ghost" id="mcpAddPreset">＋ 添加预设</button><button class="ghost" id="mcpAddCustom">＋ 自定义</button></div>
+        <div id="mcpSrvList" class="mcp-srv-list"></div>
+      </div>
+      <div class="mcp-sec">
+        <div class="mcp-hd"><b>4. 已装载 Skills</b></div>
+        <div id="mcpSkillsList" class="mcp-skills"></div>
+      </div>
+      <div class="frow" id="mcpStatus">—</div>
+    </div>
+    <div class="btns modal-ft"><button id="mcpSave" class="primary">保存配置</button><button id="mcpClose" class="ghost">关闭</button></div>
   </div>
 </div>
 
 <div class="shell">
   <aside class="rail">
-    <!-- 通用项（三个方向共用）：会话历史 + 产物。工具面板已去掉：
-         客户不需要选工具，Agent 自己决定；工具调用以步骤卡片显示在对话里。 -->
-    <div class="railgrp">通用</div>
-    <div id="runList"><div class="empty" style="padding:4px 10px">还没有运行记录</div></div>
     <div class="railgrp">项目</div>
     <div id="projList"></div>
-    <button class="railimp" id="railImport">导入 .st 或拖入窗口</button>
-    <div class="railgrp">方向视图</div>
+    <button class="railimp" id="btnImport">＋ 导入 .st 或拖入窗口</button>
+    <input type="file" id="fileIn" accept=".st,.txt,.iec" hidden>
+    <span id="railImport" hidden></span>
+
+    <div class="railgrp">工作区</div>
     <button class="navi on" data-v="summary">
       <svg viewBox="0 0 16 16"><path d="M2 7.5 8 2.5l6 5V14H2z"/></svg>
       <span>首页</span>
@@ -682,11 +128,13 @@
       <svg viewBox="0 0 16 16"><rect x="2" y="3.5" width="12" height="9" rx="1.5"/><path d="M5.5 3.5v9M10.5 3.5v9"/></svg>
       <span>设备</span><span class="nv" id="nvDev">扩展位</span>
     </button>
+
+    <div class="railgrp">分析与记录</div>
     <button class="navi" data-v="signal">
       <svg viewBox="0 0 16 16"><path d="M2 13 6 8l3 2 5-7"/><path d="M2 2v12h12"/></svg>
       <span>趋势</span><span class="nv" id="nvSignal">演示</span>
     </button>
-    <button class="navi" data-v="rsi" title="模型只改判定阈值与结论句；保留条件看盲测分">
+    <button class="navi" data-v="rsi" id="navRsi" data-admin="1" title="模型只改判定阈值与结论句；保留条件看盲测分">
       <svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.5"/><path d="M13 2v3h-3"/></svg>
       <span>调参</span><span class="nv" id="nvRsi">未运行</span>
     </button>
@@ -694,48 +142,81 @@
       <svg viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h6"/></svg>
       <span>记录</span>
     </button>
-    <div class="railgrp tight">状态</div>
-    <div class="qcard" id="qcConsist"><div class="ic"><svg viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/></svg></div>
-      <div><div class="t">点表</div><div class="s" id="qcConsistS">—</div></div></div>
-    <div class="qcard" id="qcStep"><div class="ic"><svg viewBox="0 0 16 16"><circle cx="3" cy="8" r="2"/><circle cx="13" cy="8" r="2"/><path d="M5 8h6"/></svg></div>
-      <div><div class="t">仿真</div><div class="s" id="qcStepS">—</div></div></div>
-    <div class="qcard" id="qcFault"><div class="ic"><svg viewBox="0 0 16 16"><path d="M8 2 15 14H1z"/><path d="M8 6v4"/></svg></div>
-      <div><div class="t">台账</div><div class="s" id="qcFaultS">—</div></div></div>
-    <div class="qcard" id="qcAgent"><div class="ic"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="2"/><path d="M8 3V1"/></svg></div>
-      <div><div class="t">Agent</div><div class="s" id="qcAgentS">—</div></div></div>
-    <div class="kgrid">
-      <div class="kpi wide"><div class="k">通过率</div><div class="v" id="kPass">—</div><div class="h" id="kPassH">—</div></div>
-      <div class="kpi"><div class="k">运行</div><div class="v" id="kRuns">—</div></div>
-      <div class="kpi"><div class="k">轮次</div><div class="v" id="kTurns">—</div></div>
-      <div class="kpi"><div class="k">耗时</div><div class="v" id="kSecs">—</div></div>
-      <div class="kpi"><div class="k">故障</div><div class="v" id="kFaults">—</div><div class="h" id="kFaultsH"></div></div>
-    </div>
-    <div class="railgrp tight">工具耗时<span id="latTag" style="margin-left:auto;letter-spacing:0"></span></div>
-    <div class="latbox" id="latBox"><div class="empty">—</div></div>
+
+    <div class="railgrp">系统与工具</div>
+    <button class="rail-tool" id="btnMcp" data-admin="1" title="配置外部 STM32 / COMSOL 工具链与开源 MCP 服务">
+      <svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2"/><path d="M6 1v2M10 1v2M6 13v2M10 13v2M1 6h2M1 10h2M13 6h2M13 10h2"/></svg>
+      <span>外部工具 / MCP</span>
+    </button>
+    <button class="rail-tool" id="btnLlm" data-admin="1">
+      <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>
+      <span>模型配置</span>
+    </button>
+    <button class="rail-tool" id="btnSelf">
+      <svg viewBox="0 0 16 16"><path d="M2.5 8.5 6 12l7.5-8"/></svg>
+      <span>离线自检</span>
+    </button>
+
+    <details class="rail-fold rail-recent">
+      <summary><span>最近运行（<span id="recentCount">0</span>）</span></summary>
+      <div class="rail-recent-hd">
+        <button type="button" class="ghost" id="recentAll">全部记录 →</button>
+      </div>
+      <div class="rgrid rail-rgrid" id="recentGrid"></div>
+    </details>
+
+    <details class="rail-fold">
+      <summary>运行历史与指标</summary>
+      <div class="railgrp tight">会话历史</div>
+      <div id="runList"><div class="empty" style="padding:4px 10px">还没有运行记录</div></div>
+      <div class="railgrp tight">状态</div>
+      <div class="qcard" id="qcConsist"><div class="ic"><svg viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/></svg></div>
+        <div><div class="t">点表</div><div class="s" id="qcConsistS">—</div></div></div>
+      <div class="qcard" id="qcStep"><div class="ic"><svg viewBox="0 0 16 16"><circle cx="3" cy="8" r="2"/><circle cx="13" cy="8" r="2"/><path d="M5 8h6"/></svg></div>
+        <div><div class="t">仿真</div><div class="s" id="qcStepS">—</div></div></div>
+      <div class="qcard" id="qcFault"><div class="ic"><svg viewBox="0 0 16 16"><path d="M8 2 15 14H1z"/><path d="M8 6v4"/></svg></div>
+        <div><div class="t">台账</div><div class="s" id="qcFaultS">—</div></div></div>
+      <div class="qcard" id="qcAgent"><div class="ic"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="2"/><path d="M8 3V1"/></svg></div>
+        <div><div class="t">Agent</div><div class="s" id="qcAgentS">—</div></div></div>
+      <div class="kgrid">
+        <div class="kpi wide"><div class="k">通过率</div><div class="v" id="kPass">—</div><div class="h" id="kPassH">—</div></div>
+        <div class="kpi"><div class="k">运行</div><div class="v" id="kRuns">—</div></div>
+        <div class="kpi"><div class="k">轮次</div><div class="v" id="kTurns">—</div></div>
+        <div class="kpi"><div class="k">耗时</div><div class="v" id="kSecs">—</div></div>
+        <div class="kpi"><div class="k">故障</div><div class="v" id="kFaults">—</div><div class="h" id="kFaultsH"></div></div>
+      </div>
+      <div class="railgrp tight">工具耗时<span id="latTag" style="margin-left:auto;letter-spacing:0"></span></div>
+      <div class="latbox" id="latBox"><div class="empty">—</div></div>
+    </details>
+
     <div class="railfoot" id="railFoot">—</div>
   </aside>
 
   <main class="views">
 
-    <!-- ========== 首页 ========== -->
+    <!-- ========== 首页（参考图 4 简洁工作台）========== -->
     <section class="view active" id="v-summary">
       <div class="hero">
         <h1>今天想让 Agent 做什么？</h1>
-        <div class="seg" id="heroModes">
-          <button class="on" data-mode="agent">写 ST 并验证</button>
-          <button data-mode="spec">题面 → 点表</button>
-          <button data-mode="tests">跑用例</button>
-          <button data-mode="trend">趋势调参</button>
+
+        <div class="hero-bar">
+          <div class="seg" id="heroModes">
+            <button class="on" data-mode="agent">写 ST 并验证</button>
+            <button data-mode="spec">题面 → 点表</button>
+            <button data-mode="tests">跑用例</button>
+            <button data-mode="trend">趋势调参</button>
+          </div>
+          <span class="sub" id="heroSub">一句话描述控制需求，Agent 写 ST、校验、逐周期仿真</span>
         </div>
-        <div class="sub" id="heroSub">一句话描述控制需求，Agent 写 ST、校验、逐周期仿真，改到通过为止</div>
 
         <div class="composer">
-          <button class="up" id="heroUp" title="导入 .st 文件"><b>＋</b>导入 .st</button>
           <div class="main">
-            <textarea id="heroPrompt" placeholder="例如：按下启动后 1 号皮带立即启动，2 秒后 2 号启动；任何时刻按停止，三条皮带全部停下。"></textarea>
+            <textarea id="heroPrompt" placeholder="描述控制需求，按下启动后 1 号皮带立即启动，2 秒后 2 号启动；按停止全部停下…"></textarea>
             <div class="row">
+              <button type="button" class="up-btn" id="heroUp" title="导入 .st 文件">＋ 导入 .st</button>
               <span class="chip" id="heroProj">项目：—</span>
               <span class="chip" id="heroModel">模型：—</span>
+              <button type="button" class="chip vendor-res" id="btnVendorBal" style="display:none" title="模型厂商真实余额（点击刷新）">厂商余额：查询中…</button>
               <span class="send">
                 <span class="hint">Ctrl+Enter</span>
                 <button class="primary" id="heroRun" title="运行">↑</button>
@@ -745,15 +226,55 @@
         </div>
 
         <div class="quick" id="heroQuick">
-          <span>快捷</span>
+          <span>示例</span>
           <button data-q="用 ST 写一个启停保电路：Start 按下 Motor 自锁，Stop 断开且优先。写完用仿真验证。">启停保电路</button>
           <button data-q="用 ST 写三层皮带顺序启动：Start 后 1 号立即启动，约 2 秒后 2 号，再 2 秒后 3 号；按 Stop 立即全部停止。">三层皮带顺控</button>
           <button data-q="用 ST 自己实现延时启动：Start=1 后延时约 300ms 电机才为 1，用仿真验证时序。">延时启动</button>
         </div>
 
-        <div class="recent">
-          <div class="rh"><b>最近运行</b><span id="recentCount">0</span><button id="recentAll">全部记录</button></div>
-          <div class="rgrid" id="recentGrid"></div>
+        <!-- 方向免责提示（单行紧凑放在首页底部） -->
+        <div id="dirBanner" class="dirbanner compact" style="display:none">
+          <span class="db-welcome" id="dirWelcome"></span>
+          <span class="db-sugs" id="dirSugs" style="display:none"></span>
+          <span class="db-note" id="dirNote"></span>
+        </div>
+
+        <div id="heroDockSlot" class="hero-dock-slot">
+          <section class="dock sim-dock" id="simDock">
+            <div class="sim-dock-head">
+              <button class="run" id="bStart" title="启动仿真">▶ 启动</button>
+              <button type="button" class="ghost sim-expand-btn" id="bDockToggle" title="展开/收起控制面板" aria-expanded="false" aria-label="展开或收起控制面板">▾</button>
+              <div class="sim-dock-ext">
+                <button class="pause" id="bPause">⏸ 暂停</button>
+                <button class="stop" id="bStop">⏹ 停止</button>
+                <button id="bReset">↺ 复位</button>
+                <span class="sep"></span>
+                <button id="bPrev" title="上一周期">◀</button>
+                <button id="bNext" title="下一周期">▶</button>
+                <button id="bSpeed" title="回放速度">1×</button>
+                <span class="badge" id="stBadge"><span class="dot"></span><span id="stText">待命</span></span>
+              </div>
+            </div>
+            <div class="sim-dock-body" id="simDockBody">
+              <div class="sim-dock-row">
+                <span class="sim-lbl">手动输入</span>
+                <div class="grp" id="manualBox"></div>
+                <div class="prog">
+                  <span class="ptxt">第 <b id="pCyc">0</b> / <b id="pTot">0</b> 周期 · <b id="pStepTxt">—</b></span>
+                  <div class="pbar"><i id="pBar"></i></div>
+                </div>
+              </div>
+              <div class="sim-dock-row sim-dock-meta">
+                <div id="verdict" style="color:var(--dim)">待命</div>
+                <div class="stat">轮次<b id="mTurns">—</b></div>
+                <div class="stat">工具<b id="mTools">—</b></div>
+                <div class="stat">耗时<b id="mSecs">—</b></div>
+                <div class="stat" title="本次运行消耗的 token">tokens<b id="mTok">—</b></div>
+                <div id="speak"></div>
+                <span class="wm" id="ver">—</span>
+              </div>
+            </div>
+          </section>
         </div>
       </div>
     </section>
@@ -794,11 +315,11 @@
             <div id="aiList"></div>
             <div class="consist" id="consistBox">—</div>
             <div class="sec">点表来源</div>
-            <button class="ghost" id="btnTask">题面 → AI 草案</button>
+            <button class="ghost" id="btnTask" data-admin="1">题面 → AI 草案</button>
             <div id="infBar" style="display:none;margin-top:8px;gap:8px;align-items:center;flex-wrap:wrap">
               <span class="inf" id="infTag">待确认</span>
-              <button class="ghost" id="bSaveSpec">确认并保存</button>
-              <button class="ghost" id="bSpecRestore" style="display:none">恢复上一版</button>
+              <button class="ghost" id="bSaveSpec" data-admin="1">确认并保存</button>
+              <button class="ghost" id="bSpecRestore" data-admin="1" style="display:none">恢复上一版</button>
               <div id="ilEdit" style="flex-basis:100%"></div>
             </div>
           </div>
@@ -871,14 +392,14 @@
           <div id="covBox" style="font-size:12px;line-height:1.7"></div>
         </div>
         <div class="sec" style="padding:0 12px;display:flex;align-items:center;gap:8px">安全规则
-          <button class="ghost" id="bSafetySave" style="margin-left:auto">保存安全规则</button></div>
+          <button class="ghost" id="bSafetySave" data-admin="1" style="margin-left:auto">保存安全规则</button></div>
         <div class="body" id="safetyBox" style="padding-top:6px"></div>
       </section>
       <div class="split3" style="grid-template-columns:1.7fr 1fr">
         <section class="panel">
           <h2>故障台账
             <button class="ghost" id="bExport" style="margin-left:auto">导出 CSV</button>
-            <button class="ghost" id="bClear">清空</button></h2>
+            <button class="ghost" id="bClear" data-admin="1">清空</button></h2>
           <div class="body" style="padding:0 10px">
             <table class="dt" id="logTable">
               <thead><tr><th>时间</th><th>类型</th><th style="text-align:left">点位 / 联锁</th><th>周期</th><th style="text-align:left">发生了什么</th><th style="text-align:left">要做什么</th></tr></thead>
@@ -898,10 +419,10 @@
       <div style="flex:1;min-height:0;display:grid;grid-template-rows:1.15fr 1fr;gap:12px">
         <section class="panel">
           <h2>ST 代码<span class="tag" id="codeTag">—</span>
-            <button class="ghost" id="bAccept" style="display:none">接受修改</button>
-            <button class="ghost" id="bRollback" style="display:none">回滚候选版</button>
+            <button class="ghost" id="bAccept" data-admin="1" style="display:none">接受修改</button>
+            <button class="ghost" id="bRollback" data-admin="1" style="display:none">回滚候选版</button>
             <button class="ghost" id="bUseProject" style="display:none">只看工程版</button>
-            <button class="ghost" id="bRestore" style="display:none">恢复上一版</button></h2>
+            <button class="ghost" id="bRestore" data-admin="1" style="display:none">恢复上一版</button></h2>
           <pre id="code"></pre>
         </section>
         <section class="panel">
@@ -986,7 +507,7 @@
           <button class="btn" id="sigReset">重置</button>
           <span class="cur" id="sigCur">第 0 / 40 帧</span>
           <button class="btn" id="sigScanBtn">阈值扫描</button>
-          <button class="btn" id="sigInject">特征喂给 Agent：关</button>
+          <button class="btn" id="sigInject" data-admin="1">特征喂给 Agent：关</button>
           <span class="sp" id="sigDesc"></span>
         </div>
       </section>
@@ -1036,7 +557,7 @@
       </section>
       <div class="rsigrid">
         <div class="rsichart">
-          <div class="h"><span><i style="background:#7c6cff"></i>训练分</span><span><i style="background:#f5a524"></i>盲测分（不反馈给模型）</span><span id="rsiChartTag" style="margin-left:auto"></span></div>
+          <div class="h"><span><i style="background:var(--text)"></i>训练分</span><span><i style="background:var(--warn)"></i>盲测分（不反馈给模型）</span><span id="rsiChartTag" style="margin-left:auto"></span></div>
           <svg id="rsiChart" viewBox="0 0 600 220" preserveAspectRatio="none"></svg>
         </div>
         <div class="rsiparams">
@@ -1054,65 +575,41 @@
       </div>
     </section>
 
+    <div id="viewsDockSlot" class="views-dock-slot" style="display:none"></div>
   </main>
 
   <!-- 右侧结果预览区：按产物类型渲染，默认收起，Agent 产出结果时自动展开 -->
   <aside id="resultPanel">
     <div class="rp-head">
       <b>结果</b><span class="tag" id="panelTag">无产物</span>
+      <button type="button" class="modal-x" id="panelClose" title="收起结果面板" aria-label="关闭">×</button>
     </div>
     <div id="panelTabs"></div>
     <div id="panelBody"><div class="empty">跑一次 Agent 后，这里会出现产物：代码、点表、轨迹、结论、验收包。</div></div>
   </aside>
 </div>
 <button id="panelToggle" title="展开/收起结果面板">◂ 展开结果</button>
-
-<footer class="dock">
-  <div class="grp">
-    <button class="run" id="bStart">▶ 启动</button>
-    <button class="pause" id="bPause">⏸ 暂停</button>
-    <button class="stop" id="bStop">⏹ 停止</button>
-    <button id="bReset">↺ 复位</button>
-  </div>
-  <div class="sep"></div>
-  <div class="grp">
-    <button id="bPrev" title="上一周期">◀</button>
-    <button id="bNext" title="下一周期">▶</button>
-    <button id="bSpeed" title="回放速度">1×</button>
-  </div>
-  <div class="sep"></div>
-  <div class="grp" id="manualBox"></div>
-  <div class="prog">
-    <span class="ptxt">第 <b id="pCyc">0</b> / <b id="pTot">0</b> 周期 · <b id="pStepTxt">—</b></span>
-    <div class="pbar"><i id="pBar"></i></div>
-  </div>
-  <span class="badge" id="stBadge"><span class="dot"></span><span id="stText">待命</span></span>
-  <div id="verdict" style="color:var(--dim)">待命</div>
-  <div class="stat">轮次<b id="mTurns">—</b></div>
-  <div class="stat">工具<b id="mTools">—</b></div>
-  <div class="stat">耗时<b id="mSecs">—</b></div>
-  <div class="stat" title="本次运行消耗的 token">tokens<b id="mTok">—</b></div>
-  <div id="speak"></div>
-  <span class="wm" id="ver">—</span>
-</footer>
+<div id="speakToast" class="speak-toast" role="status" aria-live="polite"></div>
 
 <div id="taskMask" class="modal-mask" style="display:none">
   <div class="modal" style="width:min(960px,92vw)">
-    <h3>题面 → AI 草案<span id="taskProj" style="font-size:11px;color:var(--dim);font-weight:400;margin-left:auto"></span></h3>
-    <div class="frow" style="align-items:flex-start"><label>题面</label>
-      <textarea id="taskText" rows="7" placeholder="粘贴题面：工艺描述、I/O 清单、步序、联锁要求、要验证的点。有 task.md 会自动带入。"></textarea></div>
-    <div class="btns" style="justify-content:flex-start">
-      <button id="taskSave" class="ghost">保存为 task.md</button>
-      <button id="taskGen" class="primary">生成草案</button>
-      <button id="taskCancel" class="ghost" style="display:none">取消</button>
-      <button id="taskDraftGet" class="ghost">载入上次草案</button>
-      <span id="taskStatus" style="font-size:12px;color:var(--dim);align-self:center"></span>
-      <button id="taskClose" class="ghost" style="margin-left:auto">关闭</button>
+    <div class="modal-hd"><h3>题面 → AI 草案<span id="taskProj" style="font-size:11px;color:var(--dim);font-weight:400;margin-left:8px"></span></h3><button type="button" class="modal-x" data-close="taskMask" title="关闭 (Esc)" aria-label="关闭">×</button></div>
+    <div class="modal-body">
+      <div class="frow" style="align-items:flex-start"><label>题面</label>
+        <textarea id="taskText" rows="7" placeholder="粘贴题面：工艺描述、I/O 清单、步序、联锁要求、要验证的点。有 task.md 会自动带入。"></textarea></div>
+      <div class="btns" style="justify-content:flex-start;margin-top:8px">
+        <button id="taskSave" class="ghost">保存为 task.md</button>
+        <button id="taskGen" class="primary">生成草案</button>
+        <button id="taskCancel" class="ghost" style="display:none">取消</button>
+        <button id="taskDraftGet" class="ghost">载入上次草案</button>
+        <span id="taskStatus" style="font-size:12px;color:var(--dim);align-self:center"></span>
+      </div>
+      <div id="taskIssues" style="display:none;margin-top:8px"></div>
+      <div id="taskDiff" style="margin-top:8px"></div>
     </div>
-    <div id="taskIssues" style="display:none;margin-top:8px"></div>
-    <div id="taskDiff" style="margin-top:8px"></div>
-    <div class="btns" id="taskApplyBar" style="display:none">
-      <button id="taskApply" class="primary">应用勾选项</button>
+    <div class="btns modal-ft">
+      <span id="taskApplyBar" style="display:none"><button id="taskApply" class="primary">应用勾选项</button></span>
+      <button id="taskClose" class="ghost">关闭</button>
     </div>
   </div>
 </div>

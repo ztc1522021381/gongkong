@@ -1,0 +1,544 @@
+{
+  "acceptance_version": 2,
+  "run_id": "20261212T163607Z-q2-2f32",
+  "project_id": "q2",
+  "started_at": "2026-12-13T00:36:07+0800",
+  "finished_at": "2026-12-13T00:36:21+0800",
+  "verdict": "pass",
+  "verdict_cn": "通过",
+  "verdict_reason": [
+    "all_rules_executed_pass",
+    "scenes_all_pass",
+    "mutants_killed"
+  ],
+  "artifacts": {
+    "spec_path": "projects/q2/spec.json",
+    "spec_sha256": "69598fe802168611019008822dc8289041054f64171302f7f32cfbc6cf6aae78",
+    "code_role": "project",
+    "code_path": "projects/q2/main.st",
+    "code_sha256": "34a1825845774cd119cd0728d7136783c1ef3c1bd76d829798d3df7657f2d4fe",
+    "main_st_sha256": "34a1825845774cd119cd0728d7136783c1ef3c1bd76d829798d3df7657f2d4fe",
+    "compiler_path": "bin/plc.exe",
+    "compiler_sha256": "26b8a0f8e4f6eb4c145692e84fca478bc6357997d9a5a56e64b1309a505d32f3",
+    "compiler_lfs_pointer": false,
+    "compiler_pointer_oid": null,
+    "compiler_declared_size": 122273280,
+    "compiler_reason": null,
+    "scan_ms": 10,
+    "time_base": "scan_cycle",
+    "wall_clock_note": "持续时间按 scan_ms×周期数换算，不是操作系统墙钟"
+  },
+  "rules": [
+    {
+      "id": "q2/interlock/安全门",
+      "kind": "interlock",
+      "name": "安全门",
+      "when": "any",
+      "source_rule": "SafetyDoor=0 → 下一周期 BeltRun=0、LampRed=1",
+      "structured": {
+        "name": "安全门",
+        "when": "any",
+        "rule": "SafetyDoor=0 → 下一周期 BeltRun=0、LampRed=1",
+        "points": [
+          "SafetyDoor",
+          "BeltRun",
+          "LampRed"
+        ],
+        "action": "关好安全门 → 按停止复位 → 重新启动",
+        "kind": "interlock",
+        "human": "安全门打开时皮带必须停、红灯亮",
+        "scope": {
+          "type": "any"
+        },
+        "trigger": {
+          "all_of": [
+            {
+              "tag": "SafetyDoor",
+              "op": "=",
+              "value": 0
+            }
+          ],
+          "hold_ms": 0
+        },
+        "expect": {
+          "timing": "next_cycle",
+          "all_of": [
+            {
+              "tag": "BeltRun",
+              "op": "=",
+              "value": 0
+            },
+            {
+              "tag": "LampRed",
+              "op": "=",
+              "value": 1
+            }
+          ]
+        },
+        "action_hint": "关好安全门 → 按停止复位 → 重新启动",
+        "severity": "safety",
+        "legacy_derived": false,
+        "stimulus_test_ids": [
+          "il_safety_door"
+        ]
+      },
+      "state": "executed_pass",
+      "parse_error": null,
+      "trigger_seen_cycles": [
+        1
+      ],
+      "expect_checked": true,
+      "fails": [],
+      "checks": [
+        {
+          "cycle": 1,
+          "trigger": {
+            "tag": "SafetyDoor",
+            "value": 0,
+            "op": "=",
+            "ref": 0,
+            "mode": "all_of",
+            "conds": [
+              {
+                "tag": "SafetyDoor",
+                "op": "=",
+                "value": 0
+              }
+            ]
+          },
+          "fails": []
+        }
+      ],
+      "stimulus_test_ids": [
+        "il_safety_door"
+      ],
+      "points": [
+        "SafetyDoor",
+        "BeltRun",
+        "LampRed"
+      ],
+      "action": "关好安全门 → 按停止复位 → 重新启动",
+      "severity": "safety",
+      "legacy_derived": false,
+      "stimulated_by": [
+        "il_safety_door"
+      ]
+    },
+    {
+      "id": "q2/interlock/急停",
+      "kind": "interlock",
+      "name": "急停",
+      "when": "any",
+      "source_rule": "EStop=0 → 下一周期 BeltRun=0、LampRed=1",
+      "structured": {
+        "name": "急停",
+        "when": "any",
+        "rule": "EStop=0 → 下一周期 BeltRun=0、LampRed=1",
+        "points": [
+          "EStop",
+          "BeltRun",
+          "LampRed"
+        ],
+        "action": "复位急停按钮 → 按停止复位 → 重新启动",
+        "kind": "interlock",
+        "human": "急停按下时皮带必须停、红灯亮",
+        "scope": {
+          "type": "any"
+        },
+        "trigger": {
+          "all_of": [
+            {
+              "tag": "EStop",
+              "op": "=",
+              "value": 0
+            }
+          ],
+          "hold_ms": 0
+        },
+        "expect": {
+          "timing": "next_cycle",
+          "all_of": [
+            {
+              "tag": "BeltRun",
+              "op": "=",
+              "value": 0
+            },
+            {
+              "tag": "LampRed",
+              "op": "=",
+              "value": 1
+            }
+          ]
+        },
+        "action_hint": "复位急停按钮 → 按停止复位 → 重新启动",
+        "severity": "safety",
+        "legacy_derived": false,
+        "stimulus_test_ids": [
+          "il_estop"
+        ]
+      },
+      "state": "executed_pass",
+      "parse_error": null,
+      "trigger_seen_cycles": [
+        1
+      ],
+      "expect_checked": true,
+      "fails": [],
+      "checks": [
+        {
+          "cycle": 1,
+          "trigger": {
+            "tag": "EStop",
+            "value": 0,
+            "op": "=",
+            "ref": 0,
+            "mode": "all_of",
+            "conds": [
+              {
+                "tag": "EStop",
+                "op": "=",
+                "value": 0
+              }
+            ]
+          },
+          "fails": []
+        }
+      ],
+      "stimulus_test_ids": [
+        "il_estop"
+      ],
+      "points": [
+        "EStop",
+        "BeltRun",
+        "LampRed"
+      ],
+      "action": "复位急停按钮 → 按停止复位 → 重新启动",
+      "severity": "safety",
+      "legacy_derived": false,
+      "stimulated_by": [
+        "il_estop"
+      ]
+    },
+    {
+      "id": "q2/interlock/气缸未复位",
+      "kind": "interlock",
+      "name": "气缸未复位",
+      "when": "state=0",
+      "source_rule": "CylDown=0 且 StartBtn=1（state=0） → 下一周期 BeltRun=0",
+      "structured": {
+        "name": "气缸未复位",
+        "when": "state=0",
+        "rule": "CylDown=0 且 StartBtn=1（state=0） → 下一周期 BeltRun=0",
+        "points": [
+          "CylDown",
+          "BeltRun"
+        ],
+        "action": "检查气缸复位行程/气压 → 再按启动",
+        "kind": "interlock",
+        "human": "待机时气缸未复位禁止启动（皮带不得转）",
+        "scope": {
+          "type": "state_eq",
+          "state": 0
+        },
+        "trigger": {
+          "all_of": [
+            {
+              "tag": "CylDown",
+              "op": "=",
+              "value": 0
+            },
+            {
+              "tag": "StartBtn",
+              "op": "=",
+              "value": 1
+            }
+          ],
+          "hold_ms": 0
+        },
+        "expect": {
+          "timing": "next_cycle",
+          "all_of": [
+            {
+              "tag": "BeltRun",
+              "op": "=",
+              "value": 0
+            }
+          ]
+        },
+        "action_hint": "检查气缸复位行程/气压 → 再按启动",
+        "severity": "safety",
+        "legacy_derived": false,
+        "stimulus_test_ids": [
+          "il_cyl_not_home"
+        ]
+      },
+      "state": "executed_pass",
+      "parse_error": null,
+      "trigger_seen_cycles": [
+        10
+      ],
+      "expect_checked": true,
+      "fails": [],
+      "checks": [
+        {
+          "cycle": 10,
+          "trigger": {
+            "tag": "CylDown",
+            "value": 0,
+            "op": "=",
+            "ref": 0,
+            "mode": "all_of",
+            "conds": [
+              {
+                "tag": "CylDown",
+                "op": "=",
+                "value": 0
+              },
+              {
+                "tag": "StartBtn",
+                "op": "=",
+                "value": 1
+              }
+            ]
+          },
+          "fails": []
+        }
+      ],
+      "stimulus_test_ids": [
+        "il_cyl_not_home"
+      ],
+      "points": [
+        "CylDown",
+        "BeltRun"
+      ],
+      "action": "检查气缸复位行程/气压 → 再按启动",
+      "severity": "safety",
+      "legacy_derived": false,
+      "note": "已由场景激励用例覆盖：il_cyl_not_home",
+      "stimulated_by": [
+        "il_cyl_not_home"
+      ]
+    },
+    {
+      "id": "q2/interlock/堵料 E02",
+      "kind": "interlock",
+      "name": "堵料 E02",
+      "when": "state 10–35",
+      "source_rule": "PartAtEntry=1 持续 5s（state 10–35） → 下一周期 BeltRun=0、LampRed=1",
+      "structured": {
+        "name": "堵料 E02",
+        "when": "state 10–35",
+        "rule": "PartAtEntry=1 持续 5s（state 10–35） → 下一周期 BeltRun=0、LampRed=1",
+        "points": [
+          "PartAtEntry",
+          "LampRed"
+        ],
+        "action": "清理入口堵料 → 按停止复位 → 重新启动",
+        "kind": "interlock",
+        "human": "运行中入口有料持续 5s 未离开判堵料，停带亮红灯",
+        "scope": {
+          "type": "state_range",
+          "lo": 10,
+          "hi": 35
+        },
+        "trigger": {
+          "all_of": [
+            {
+              "tag": "PartAtEntry",
+              "op": "=",
+              "value": 1
+            }
+          ],
+          "hold_ms": 5000
+        },
+        "expect": {
+          "timing": "next_cycle",
+          "all_of": [
+            {
+              "tag": "BeltRun",
+              "op": "=",
+              "value": 0
+            },
+            {
+              "tag": "LampRed",
+              "op": "=",
+              "value": 1
+            }
+          ]
+        },
+        "action_hint": "清理入口堵料 → 按停止复位 → 重新启动",
+        "severity": "safety",
+        "legacy_derived": false,
+        "stimulus_test_ids": [
+          "il_jam_e02"
+        ]
+      },
+      "state": "executed_pass",
+      "parse_error": null,
+      "trigger_seen_cycles": [
+        509
+      ],
+      "expect_checked": true,
+      "fails": [],
+      "checks": [
+        {
+          "cycle": 509,
+          "trigger": {
+            "tag": "PartAtEntry",
+            "value": 1,
+            "op": "=",
+            "ref": 1,
+            "mode": "all_of",
+            "conds": [
+              {
+                "tag": "PartAtEntry",
+                "op": "=",
+                "value": 1
+              }
+            ]
+          },
+          "fails": []
+        }
+      ],
+      "stimulus_test_ids": [
+        "il_jam_e02"
+      ],
+      "points": [
+        "PartAtEntry",
+        "LampRed"
+      ],
+      "action": "清理入口堵料 → 按停止复位 → 重新启动",
+      "severity": "safety",
+      "legacy_derived": false,
+      "note": "已由场景激励用例覆盖：il_jam_e02",
+      "stimulated_by": [
+        "il_jam_e02"
+      ]
+    }
+  ],
+  "rules_summary": {
+    "rules_total": 4,
+    "rules_executed": 4,
+    "rules_passed": 4,
+    "rules_failed": 0,
+    "rules_unparseable": 0,
+    "rules_uncovered": 0,
+    "rules_legacy": 0
+  },
+  "rules_declared": 4,
+  "scenes": {
+    "ran": true,
+    "reason": "",
+    "results": [
+      {
+        "name": "安全门",
+        "verdict": "pass",
+        "killed": 2,
+        "mutants": 10,
+        "detail": "全部期望满足 · 变异自检：抓住 2/10"
+      },
+      {
+        "name": "急停",
+        "verdict": "pass",
+        "killed": 2,
+        "mutants": 10,
+        "detail": "全部期望满足 · 变异自检：抓住 2/10"
+      },
+      {
+        "name": "气缸未复位",
+        "verdict": "pass",
+        "killed": 1,
+        "mutants": 10,
+        "detail": "全部期望满足 · 变异自检：抓住 1/10"
+      },
+      {
+        "name": "堵料 E02",
+        "verdict": "pass",
+        "killed": 2,
+        "mutants": 10,
+        "detail": "全部期望满足 · 变异自检：抓住 2/10"
+      }
+    ],
+    "coverage": {
+      "interlocks": {
+        "total": 4,
+        "hit": 4,
+        "missed": [],
+        "invalid": [],
+        "no_stimulus": []
+      },
+      "steps": {
+        "total": 6,
+        "hit": 4,
+        "missed": [
+          35,
+          40
+        ]
+      },
+      "safety": {
+        "total": 0,
+        "violated": 0
+      },
+      "pass": 4,
+      "fail": 0,
+      "weak": 0,
+      "invalid": 0,
+      "noscn": 0,
+      "killed": 7,
+      "mutants": 40,
+      "total": 4
+    },
+    "mutants": {
+      "ran": true,
+      "killed": 7,
+      "tried": 40
+    }
+  },
+  "mutants": {
+    "ran": true,
+    "killed": 7,
+    "tried": 40
+  },
+  "consistency": {
+    "ok": true,
+    "error": null,
+    "detail": {
+      "ok": true,
+      "matched": 15,
+      "total": 15,
+      "missing": [],
+      "type_mismatch": [],
+      "extra_in_st": [
+        "count",
+        "errCode",
+        "safetyOK",
+        "startLock",
+        "state",
+        "tCyl",
+        "tJam",
+        "tPos"
+      ],
+      "case_states": [
+        0,
+        10,
+        20,
+        30,
+        35,
+        40
+      ]
+    }
+  },
+  "validate": {
+    "ok": true
+  },
+  "agent": {
+    "turns": 4,
+    "tool_calls": 3,
+    "timed_out": false,
+    "finished": true
+  },
+  "vertical": {
+    "id": "plc"
+  },
+  "content_sha256": "dd1af442bfc118496326e2684bc6917d44075e5680bfe2356034a678431baef2"
+}

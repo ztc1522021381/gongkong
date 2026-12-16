@@ -29,9 +29,9 @@ MAX_BODY = 4 * 1024 * 1024   # 写请求体上限 4MB（题面/点表草案足�
 # 内联 favicon：不给的话浏览器自动请求会 404，控制台显示成红色错误
 _FAVICON = (
     b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-    b'<rect width="32" height="32" rx="8" fill="#6d5efc"/>'
+    b'<rect width="32" height="32" rx="8" fill="#0d0d0d" stroke="#404040" stroke-width="1.5"/>'
     b'<text x="16" y="21" font-size="13" font-family="sans-serif" font-weight="700" '
-    b'fill="#fff" text-anchor="middle">PLC</text></svg>'
+    b'fill="#ffffff" text-anchor="middle">PLC</text></svg>'
 )
 
 
@@ -116,6 +116,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/app.js":
             self._send(200, (WEB_DIR / "app.js").read_bytes(), "application/javascript; charset=utf-8")
             return
+        if path == "/style.css":
+            self._send(200, (WEB_DIR / "style.css").read_bytes(), "text/css; charset=utf-8")
+            return
         # 模块化后的前端脚本：web/js/*.js。只允许 js 目录内的 .js，路径越界一律 404。
         if path.startswith("/js/"):
             rel = path[len("/js/"):]
@@ -151,8 +154,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         params = _qs(qs)
         try:
-            # 公开接口（登录、方向列表）不需要身份
-            if path in api.PUBLIC_GET:
+            # 公开接口（登录前也可访问）；/api/auth/status 可选带入身份以读取当前角色
+            if path == "/api/auth/status":
+                try:
+                    cur_ctx = self._context(params)
+                except Unauthenticated:
+                    cur_ctx = None
+                payload = fn(params, cur_ctx)
+            elif path in api.PUBLIC_GET:
                 payload = fn(params)
             else:
                 payload = fn(params, self._context(params))
@@ -206,7 +215,10 @@ class Handler(BaseHTTPRequestHandler):
                 req["_cookie"] = self.headers.get("Cookie") or ""
                 payload, cookie = fn(req, self.headers.get("User-Agent") or "")
             else:
-                payload, cookie = fn(req, self._context(req)), None
+                ctx = self._context(req)
+                if path in api.ADMIN_POST and getattr(ctx, "role", "user") != "admin":
+                    raise PermissionError("当前为普通用户，无权执行管理员操作")
+                payload, cookie = fn(req, ctx), None
         except Exception as exc:  # noqa: BLE001 - 统一映射
             self._error(exc)
             return
@@ -292,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(("data: " + json.dumps(item, ensure_ascii=False) + "\n\n").encode("utf-8"))
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            state.cancel_active_run(session)
 
 
 def main() -> int:

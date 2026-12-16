@@ -89,7 +89,7 @@ RENDERERS.timeseries = (a) => {
     let s = `<div class="rd-meta">${esc(title)}</div><svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
     list.forEach((ser, i) => {
       const y0 = padT + i * rh;
-      s += `<text x="4" y="${y0 + rh / 2 + 3}" fill="#8f96a5" font-size="9.5">${esc(ser.name)}</text>`;
+      s += `<text x="4" y="${y0 + rh / 2 + 3}" fill="var(--dim)" font-size="9.5">${esc(ser.name)}</text>`;
       const vals = ser.values.map(v => (typeof v === "number" ? v : (v ? 1 : 0)));
       const mn = Math.min(...vals), mx = Math.max(...vals);
       const span = (mx - mn) || 1;
@@ -100,7 +100,7 @@ RENDERERS.timeseries = (a) => {
       });
       s += `<polyline fill="none" stroke="${COLS[i % COLS.length]}" stroke-width="1.4" points="${pts.join(" ")}"/>`;
     });
-    s += `<text x="${padL}" y="${H - 6}" fill="#5d6473" font-size="9">周期 ${esc(x[0])} – ${esc(x[x.length - 1])}</text>`;
+    s += `<text x="${padL}" y="${H - 6}" fill="var(--faint)" font-size="9">周期 ${esc(x[0])} – ${esc(x[x.length - 1])}</text>`;
     s += `</svg>`;
     return s;
   };

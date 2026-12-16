@@ -336,6 +336,9 @@ def decide_verdict(
     # 规格声明了规则但判定器一条都没交回来 → 未判定（空列表不能算「全部通过」）
     if not rules and (expected_rule_count or 0) > 0:
         return {"verdict": UNDETERMINED, "reasons": ["rules_empty:规格有规则但判定器没有交回任何规则记录"]}
+    # 裸调 decide_verdict(rules=[]) 且未传 expected_rule_count → 默认未判定，禁止空规则集放行
+    if not rules and expected_rule_count is None:
+        return {"verdict": UNDETERMINED, "reasons": ["rules_empty:未提供规则记录且未声明期望规则条数"]}
 
     for r in rules or []:
         if r.get("state") == EXECUTED_FAIL:

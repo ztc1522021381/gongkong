@@ -197,6 +197,14 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
     """
     box = ToolBox(project_dir, plc_exe=plc_exe)
 
+    def _ensure_compiler() -> str | None:
+        import compiler_probe
+
+        st = compiler_probe.compiler_status(box.plc_exe)
+        if not st.get("ok"):
+            return f"编译器不可用（{st.get('reason')}）：{st.get('path')}"
+        return None
+
     # ------------------------------------------------------- validate_st ---
     def _clean(source: str) -> str:
         """剥掉 BOM 和常见不可见前缀，避免 RuSTy 把第一个 POU 吞掉。"""
@@ -204,6 +212,9 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
 
     def validate_st(source: str) -> ToolResult:
         """语法 + 类型校验。不需要 linker，秒级返回。"""
+        err = _ensure_compiler()
+        if err:
+            return ToolResult(False, err, {"errors": [{"code": "COMPILER", "message": err}]})
         source = _clean(source)
         box.current_source = source
         tmp = Path(tempfile.mkdtemp(prefix="plc-val-"))
@@ -270,6 +281,9 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
     # ------------------------------------------------------ explain_error ---
     def explain_error(code: str) -> ToolResult:
         """RuSTy 自带的错误码解释，白捡的知识库。"""
+        err = _ensure_compiler()
+        if err:
+            return ToolResult(False, err)
         try:
             proc = subprocess.run(
                 [str(box.plc_exe), "explain", code],
@@ -314,6 +328,9 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
             return ToolResult(False, f"cycles 必须是整数，收到 {cycles!r}", {"violations": []})
         if not 1 <= cycles <= MAX_SIM_CYCLES:
             return ToolResult(False, f"cycles 必须在 1–{MAX_SIM_CYCLES} 之间，收到 {cycles}", {"violations": []})
+        err = _ensure_compiler()
+        if err:
+            return ToolResult(False, err, {"violations": [], "independent": {"ran": False, "error": err}})
         tmp = Path(tempfile.mkdtemp(prefix="plc-sim-"))
         try:
             st = tmp / "sim.st"

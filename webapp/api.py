@@ -13,10 +13,12 @@ import time
 from pathlib import Path
 
 import llm
+import mcp_client
 import points
 import registry
 import replay
 import results as R
+import skills
 import specgen
 import threshold_search as tune_mod
 import trend as signal_mod
@@ -100,8 +102,8 @@ def project_points(params: dict) -> dict:
     }
 
 
-def auth_status(params: dict | None = None) -> dict:
-    """登录状态、模型分类与额度（前端据此决定显示登录页还是主界面）。
+def auth_status(params: dict | None = None, ctx=None) -> dict:
+    """登录状态、模型分类、两层角色（admin/user）与额度。
 
     关键：只有配了自己的 key/反代时才需要登录与余额。
     平台默认模型自用 —— 页面不显示登录入口，也不显示余额。
@@ -110,12 +112,32 @@ def auth_status(params: dict | None = None) -> dict:
     from . import llm_scope
 
     scope = llm_scope.current_scope(str(ROOT))
+    req_login = I.is_required() and scope["needs_identity"]
+    eff_ctx = ctx or I.anonymous_context(_sid(params))
     return {
-        "required": I.is_required() and scope["needs_identity"],
+        "required": req_login,
         "mode": I.auth_mode(),
         "cookie": I.SESSION_COOKIE,
         "scope": scope,
+        "role": I.normalize_role(getattr(eff_ctx, "role", I.ROLE_ADMIN)),
+        "can_switch_role": not req_login,
     }
+
+
+def auth_role(body: dict, ctx=None) -> dict:
+    """单机/自用模式下在「管理员 / 普通用户」两层间切换；强制登录模式禁止前端自改角色。"""
+    from . import identity as I
+    from . import llm_scope
+
+    if I.is_required() and llm_scope.needs_identity(str(ROOT)):
+        raise PermissionError("账号登录模式下角色由服务端账号决定，禁止切换")
+    role = I.normalize_role(body.get("role"))
+    eff_ctx_in = ctx or body.get("_ctx")
+    sid = _sid(body) or (eff_ctx_in.session_id if eff_ctx_in else "") or "local"
+    eff = state.set_role(sid, role)
+    eff_ctx = I.anonymous_context(sid, eff)
+    I.audit(eff_ctx, "role_switch", eff, f"切换为{I.ROLE_LABELS[eff]}")
+    return {"ok": True, "role": eff, "label": I.ROLE_LABELS[eff]}
 
 
 def auth_me(params: dict, ctx) -> dict:
@@ -151,11 +173,12 @@ def auth_login(body: dict, user_agent: str = "") -> tuple[dict, str]:
     uid = I.authenticate(tenant, username, password)
     if uid is None:
         raise PermissionError("租户、用户名或口令不对")
+    role = I.get_user_role(uid)
     sid = I.create_session(tenant, uid, user_agent)
     cookie = (f"{I.SESSION_COOKIE}={sid}; Path=/; HttpOnly; SameSite=Lax; "
               f"Max-Age={int(I.SESSION_TTL)}")
-    ctx = I.Context(tenant, uid, sid)
-    I.audit(ctx, "login", username, "登录成功")
+    ctx = I.Context(tenant, uid, sid, role=role)
+    I.audit(ctx, "login", username, f"登录成功（{I.ROLE_LABELS[role]}）")
     return {"ok": True, "context": ctx.as_dict()}, cookie
 
 
@@ -366,6 +389,50 @@ def run_ticket(body: dict | None = None) -> dict:
     return {"ok": True, "ticket": security.issue_ticket(), "ttl": security.TICKET_TTL}
 
 
+def run_cancel(body: dict | None = None) -> dict:
+    """手动停止当前会话正在运行的 Agent。"""
+    cancelled = state.cancel_active_run(_sid(body))
+    return {"ok": True, "cancelled": cancelled}
+
+
+def mcp_config(params: dict | None = None) -> dict:
+    """获取外部 STM32 / COMSOL 工具链状态、GitHub 开源 MCP 挂载清单与已装载 Skills。"""
+    direction = str((params or {}).get("direction") or "embedded").strip() or "embedded"
+    bridge = mcp_client.load_bridge_config(ROOT)
+    return {
+        "servers": [s.to_dict() for s in mcp_client.load_mcp_servers(ROOT)],
+        "presets": mcp_client.ALL_MCP_PRESETS,
+        "bridge": bridge,
+        "toolchains": mcp_client.probe_stm32_toolchains(bridge),
+        "comsol": mcp_client.probe_comsol_toolchains(bridge),
+        "skills": [s.public() for s in skills.discover_skills(ROOT, direction)],
+    }
+
+
+def mcp_config_save(body: dict) -> dict:
+    """保存 MCP Client 挂载配置与桌面 STM32 桥接授权（allowed_roots / allow_flash / 路径）。"""
+    if "servers" in body:
+        mcp_client.save_mcp_servers(ROOT, body.get("servers") or [])
+    if "bridge" in body and isinstance(body["bridge"], dict):
+        mcp_client.save_bridge_config(ROOT, body["bridge"])
+    return mcp_config({"direction": body.get("direction") or "embedded"})
+
+
+def mcp_test(body: dict) -> dict:
+    """探测单个 MCP Server 能否成功握手并拉取工具清单。"""
+    raw = body.get("server")
+    if not raw and body.get("id"):
+        for s in mcp_client.load_mcp_servers(ROOT):
+            if s.id == str(body["id"]):
+                raw = s.to_dict()
+                break
+    if not isinstance(raw, dict):
+        raise ValueError("缺少 server 配置对象或已保存的 id")
+    cfg = mcp_client.McpServerConfig.from_dict({**raw, "enabled": True})
+    cfg = mcp_client.inject_comsol_env(cfg, mcp_client.load_bridge_config(ROOT), fallback_root=ROOT)
+    return mcp_client.probe_mcp_server(cfg)
+
+
 # ----------------------------------------------------------------- POST ----
 def replay_run(body: dict) -> dict:
     """手操台 / 回放：{task, cycles, injections, code?} → trace + 汇总，并落故障台账。"""
@@ -518,8 +585,9 @@ def tests_run(body: dict) -> dict:
     tests = body.get("tests") or spec.get("tests") or []
     res = specgen.run_tests(src, tests, spec)
     cov = specgen.coverage(res, spec)
-    rec = registry.save_test_results(pid, res, cov, "agent" if cand else "project", spec)
-    return {"ok": True, "results": res, "coverage": cov, "at": rec["at"]}
+    clean_res = [{k: v for k, v in r.items() if k != "rule_records"} for r in res]
+    rec = registry.save_test_results(pid, clean_res, cov, "agent" if cand else "project", spec)
+    return {"ok": True, "results": clean_res, "coverage": cov, "at": rec["at"]}
 
 
 def tests_clear(body: dict) -> dict:
@@ -676,12 +744,17 @@ GET_ROUTES = {
     "/api/signal/datasets": signal_datasets,
     "/api/signal/scan": signal_scan,
     "/api/tune/state": rsi_state,
+    "/api/mcp/config": mcp_config,
 }
 
 POST_ROUTES = {
     "/api/auth/login": auth_login,
     "/api/auth/logout": auth_logout,
+    "/api/auth/role": auth_role,
     "/api/run/ticket": run_ticket,
+    "/api/run/cancel": run_cancel,
+    "/api/mcp/config": mcp_config_save,
+    "/api/mcp/test": mcp_test,
     "/api/replay": replay_run,
     "/api/signal/analyze": signal_analyze,
     "/api/signal/inject": signal_inject,
@@ -711,6 +784,27 @@ for _act in ("accept", "rollback", "restore"):
 # 不需要身份的接口（登录前也要能访问）
 PUBLIC_GET = frozenset({"/api/auth/status", "/api/directions"})
 PUBLIC_POST = frozenset({"/api/auth/login", "/api/auth/logout"})
+
+# 仅管理员可调用的写接口（普通用户一律 403 拦截）
+ADMIN_POST = frozenset({
+    "/api/mcp/config",
+    "/api/mcp/test",
+    "/api/llm/config",
+    "/api/llm/config/reset",
+    "/api/llm/test",
+    "/api/project/delete",
+    "/api/spec/save",
+    "/api/spec/apply",
+    "/api/spec/restore",
+    "/api/code/save",
+    "/api/code/accept",
+    "/api/code/rollback",
+    "/api/code/restore",
+    "/api/faults/clear",
+    "/api/tune/start",
+    "/api/tune/reset",
+    "/api/signal/inject",
+})
 
 
 def _with_ctx(fn):
