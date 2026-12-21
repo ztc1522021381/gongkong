@@ -38,7 +38,7 @@ async def main() -> int:
     print("工业智能体初级 现场演练 — 2 题 / 10 分钟")
     print("=" * 64, flush=True)
 
-    for i, task in enumerate(DRILL, start=1):
+    for _i, task in enumerate(DRILL, start=1):
         left = 600 - (time.perf_counter() - started)
         print(f"\n{task['title']}")
         print(f"预算 {task['limit']}s ｜ 全程剩余 {int(left)}s", flush=True)

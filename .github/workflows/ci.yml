@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   # 纯 Python：不需要 plc.exe。LFS 指针时相关用例必须真的 skip，并在 summary 写明原因。
   pure-python:
@@ -24,7 +27,10 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest llvmlite
+          pip install -r requirements.txt pytest ruff
+
+      - name: Lint (syntax & critical security/bug rules)
+        run: ruff check .
 
       - name: Report compiler status
         id: compiler
@@ -60,6 +66,9 @@ jobs:
       - name: Two-tab concurrent SSE & sandbox check
         run: python tools/check_two_tabs.py
 
+      - name: E2E security & acceptance gate check
+        run: python tools/e2e_check.py
+
       - name: Headless browser UI smoke
         run: node tools/check_browser.mjs
 
@@ -86,9 +95,11 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest llvmlite
+          pip install -r requirements.txt pytest
 
-      - name: Verify plc.exe is a real file, not an LFS pointer
+      - name: Verify plc.exe is a real file with pinned SHA-256
+        env:
+          GK_COMPILER_SHA256: "26b8a0f8e4f6eb4c145692e84fca478bc6357997d9a5a56e64b1309a505d32f3"
         run: python -c "import sys, compiler_probe; st=compiler_probe.compiler_status('bin/plc.exe'); print(st); sys.exit(0 if st['ok'] else 1)"
 
       - name: Run full test suite with real compiler
@@ -117,9 +128,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          # llvmlite 必须 >= 0.44（LLVM 15+ 默认 opaque pointers）；
-          # 0.42 与 RuSTy 1.0.8 的 IR 不兼容，仿真会失败
-          pip install "llvmlite>=0.44" pytest
+          pip install -r requirements.txt pytest
 
       - name: Download RuSTy linux build (v1.0.8, same version as Windows)
         run: |
@@ -128,7 +137,12 @@ jobs:
             https://github.com/PLC-lang/rusty/releases/download/v1.0.8/plc-linux-x86_64
           chmod +x bin/plc
           ./bin/plc --version
-          sha256sum bin/plc
+          actual=$(sha256sum bin/plc | cut -d' ' -f1)
+          echo "sha256=${actual}"
+          if [ -n "${GK_LINUX_PLC_SHA256:-}" ] && [ "${actual}" != "${GK_LINUX_PLC_SHA256}" ]; then
+            echo "ERROR: bin/plc SHA-256 mismatch (expected ${GK_LINUX_PLC_SHA256}, got ${actual})"
+            exit 1
+          fi
 
       - name: Verify compiler is a real file
         run: python -c "import sys, compiler_probe; st=compiler_probe.compiler_status(compiler_probe.find_compiler()); print(st); sys.exit(0 if st['ok'] else 1)"
@@ -150,6 +164,9 @@ jobs:
 
       - name: Two-tab concurrent SSE & sandbox check
         run: python tools/check_two_tabs.py
+
+      - name: E2E security & acceptance gate check
+        run: python tools/e2e_check.py
 
       - name: Headless browser UI smoke
         run: node tools/check_browser.mjs

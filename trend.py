@@ -9,9 +9,7 @@
 from __future__ import annotations
 
 import json
-import math
 import random
-import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -126,7 +124,7 @@ def rsi_cutler(vals: list[float], n: int = RSI_N) -> float | None:
     if len(w) < 2:
         return None
     gains, losses = [], []
-    for a, b in zip(w, w[1:]):
+    for a, b in zip(w, w[1:], strict=False):
         d = b - a
         gains.append(max(d, 0.0)); losses.append(max(-d, 0.0))
     ag = sum(gains) / len(gains); al = sum(losses) / len(losses)
@@ -143,7 +141,7 @@ def linfit(vals: list[float], n: int = SLOPE_N) -> tuple[float | None, float | N
     xs = [(i + 1) * SAMPLE_S / 60 for i in range(len(w))]
     mx, my = sum(xs) / len(xs), sum(w) / len(w)
     sxx = sum((x - mx) ** 2 for x in xs)
-    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, w))
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, w, strict=False))
     syy = sum((y - my) ** 2 for y in w)
     if sxx == 0:
         return None, None
@@ -202,7 +200,7 @@ def rise_profile(vals: list[float]) -> tuple[bool, int]:
         if s is not None and abs(s) < SLOPE_FLAT:
             plateau_seen = True
     rise = 0
-    for a, b in zip(vals, vals[1:]):
+    for a, b in zip(vals, vals[1:], strict=False):
         rise = rise + 1 if b > a else 0
     return plateau_seen, rise
 

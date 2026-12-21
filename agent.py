@@ -105,7 +105,7 @@ class Agent:
             results = await asyncio.gather(
                 *(self._run_tool(c) for c in done.tool_calls), return_exceptions=True
             )
-            for call, res in zip(done.tool_calls, results):
+            for call, res in zip(done.tool_calls, results, strict=False):
                 if isinstance(res, Exception):
                     res = ToolResult(False, f"工具执行异常: {type(res).__name__}: {res}")
                 assert isinstance(res, ToolResult)

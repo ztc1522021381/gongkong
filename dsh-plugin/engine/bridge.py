@@ -84,12 +84,12 @@ def _need_plc() -> Path:
                 f"plc compiler unavailable at {plc} ({st.get('reason')}). "
                 "Place RuSTy v1.0.8 in bin/ or dsh-plugin/engine/, or set PLC_EXE."
             )
-    except ImportError:
+    except ImportError as e:
         if not plc.exists():
             raise RuntimeError(
                 f"plc compiler not found at {plc}. Download RuSTy v1.0.8 "
                 "into bin/ or dsh-plugin/engine/."
-            )
+            ) from e
     return plc
 
 
@@ -183,8 +183,8 @@ def cmd_simulate(payload: dict) -> dict:
     source = _clean(payload.get("source", ""))
     try:
         cycles = int(payload.get("cycles") or 20)
-    except (TypeError, ValueError):
-        raise RuntimeError(f"cycles must be an integer, got {payload.get('cycles')!r}")
+    except (TypeError, ValueError) as e:
+        raise RuntimeError(f"cycles must be an integer, got {payload.get('cycles')!r}") from e
     if not 1 <= cycles <= 5000:
         raise RuntimeError(f"cycles must be between 1 and 5000, got {cycles}")
     inputs = payload.get("inputs") or {}
@@ -326,7 +326,7 @@ def _sim_summary(pou, cycles, violations: list[dict], trace: list[dict]) -> str:
             for v in violations[:10]
         )
         return f"{head}\n{body}"
-    changes = sum(1 for a, b in zip(trace, trace[1:]) if a["state"] != b["state"])
+    changes = sum(1 for a, b in zip(trace, trace[1:], strict=False) if a["state"] != b["state"])
     return f"simulation passed: {cycles} cycles of {pou}, {changes} state change(s), no violations."
 
 

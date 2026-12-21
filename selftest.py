@@ -101,7 +101,6 @@ def run_checks() -> list[dict]:
 
     # 验收闸门：没有 pass 验收包时，接受候选版必须被拒
     import registry as _reg
-    import verdict as _v
 
     d = _reg.project_dir(pid)
     cand = d / "agent.st"

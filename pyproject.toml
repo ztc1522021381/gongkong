@@ -1,0 +1,31 @@
+[project]
+name = "gongkong"
+version = "0.17.1"
+description = "离线 IEC 61131-3 ST 编写与三态逻辑仿真验收工作台（含可选嵌入式与 COMSOL MCP 适配器）"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "llvmlite>=0.50.0",
+    "openai>=1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E9", "F", "B", "S101", "S102", "S301", "S307", "S324", "S602"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]

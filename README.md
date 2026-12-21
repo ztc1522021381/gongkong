@@ -97,20 +97,32 @@ PLC 的规则是**联锁**（触发条件 + 期望），嵌入式的规则是**�
 
 ---
 
-## 0.2 外部工具链 / STM32 / COMSOL / MCP 与权限说明（安全边界）
+## 0.2 外部工具链 / STM32 / COMSOL / MCP 与威胁边界说明
 
-- **默认最小权限**：本地服务默认以 `user`（普通用户）角色运行，且默认禁止前端自助升权为 `admin`。如需本机管理外部工具链、MCP、模型配置或删改项目，请显式传入启动参数 `--admin`（或环境变量 `GK_DEFAULT_ROLE=admin`）；如需演示切换角色，请显式加 `--allow-role-switch`（或 `GK_ALLOW_ROLE_SWITCH=1`）。
-- **MCP 配置与测试白名单**：
-  - `GET /api/mcp/config` 纳入管理员白名单（`ADMIN_GET`），普通用户返回 `403`；直接调用接口层时也会对 `env` / `headers` 密钥脱敏（仅保留键名与 `***`）。
-  - `POST /api/mcp/test` 仅接受当前租户**已保存**的服务 `id`，拒绝请求体直接传入 `server` / `command` / `args`。
-  - stdio MCP 启动命令必须通过 `mcp_client.validate_mcp_command` 白名单校验（仅允许内置开源预设、内置 `tools/comsol_mcp_server.py`，或部署方通过 `GK_MCP_ALLOWED_COMMANDS` 指定的绝对路径可执行文件）；禁止 Shell 与内联执行参数（如 `sh -c`、`cmd /c`、`python -c`）。
+> **重要声明（与实际代码能力保持一致）**：核心 PLC 工作台不接真机、不写 PLC、不接现场总线；但仓库内含**可选且默认关闭**的嵌入式桌面工具链桥（Keil5 / CubeProgrammer / 外部 MCP）与 COMSOL stdio MCP 适配器。启用这些可选适配器后，请按以下安全边界与风险模型使用：
+
+- **认证与最小权限**：
+  - 鉴权开关仅由 `DSH_AUTH` 决定（不再因删掉或未配置 `config/llm.json` 而关闭登录）。监听非本机地址（如 `0.0.0.0`）且 `DSH_AUTH=off` 时，服务拒绝启动。
+  - 本地服务默认角色为 `user`（普通用户），且默认禁止前端自助升权为 `admin`。如需本机管理，请显式加 `--admin`（或 `GK_DEFAULT_ROLE=admin`）；如需演示切换角色，请加 `--allow-role-switch`。
+- **真机烧录服务端人工审批（非模型参数）**：
+  - 烧录（`keil_flash` / `cubeprog_flash`）默认关闭（`allow_flash=false`）。工具 schema 中**不存在**任何供模型自填的确认参数。
+  - 开启 `allow_flash=true` 后，模型调用烧录只会创建绑定 `(租户, 路径, 固件 SHA-256, 探针序列号, 烧录地址)` 的**一次性限时待审批单**（默认 5 分钟过期）；只有管理员在 `/api/flash/approve` 明确批准后才会持有探针互斥锁并复核 SHA-256 后执行。真机烧录路径未在本仓库实机验证。
+- **MCP 配置、白名单与风险分级**：
+  - `GET /api/mcp/config` 与 `GET /api/flash/approvals` 纳入 `ADMIN_GET`，普通用户返回 `403`；直接调用接口层时非管理员对 `env` / `headers` 一律脱敏。
+  - `POST /api/mcp/test` 只允许测试当前租户**已保存**的服务 `id`，拒绝请求体里的 `server` / `command` / `args`。
+  - stdio MCP 严格命令白名单**默认开启**（禁止 Shell、内联代码参数、任意 `cwd` 及冒充路径的包运行器）；子进程使用最小环境变量并屏蔽 `LD_PRELOAD`、`PYTHONPATH`、`NODE_OPTIONS`、`UV_INDEX_URL` 与 LLM API Key。
+  - MCP 工具按风险分级（`read` / `write_host` / `write_target` / `desktop_control` / `shell`）；未显式写入 `allowed_tools` 时，默认拒绝高危目标板/桌面/Shell 类工具。
+  - 注意：部分开源 MCP 预设使用 `git+https://`、`uvx` 或 `npx -y` 且未锁定 commit/版本，生产环境启用前请自行固定版本并审计。
+- **嵌入式工作区与 ST/JIT 安全边界**：
+  - 嵌入式 `save_file` 仅允许写入 `src/`、`lib/`、`include/` 下的源码/头文件扩展名，禁止修改 `platformio.ini`、`*.py`、`test/*`、`requirements.json` 等配置与考卷文件；`cppcheck` 已禁用 `--inline-suppr`。
+  - PLC 仿真在编译/JIT 前拒绝 `VAR_EXTERNAL`、`EXTERNAL`、`REF_TO`、`POINTER TO`、`ADR(`、`__SYSTEM` 等危险语法，子进程使用最小环境并在 POSIX 上施加 CPU 与地址空间上限。
+  - `bin/plc.exe`（Windows，约 122 MB，Git LFS）在 CI 中校验固定 SHA-256（`26b8a0f8…`）；`bin/iec61131std.dll` 为仓库历史预编译二进制（当前 Python 代码未引用，若不使用可自行核验或移除）。
 - **租户隔离与审计**：
   - 非默认租户的 MCP 与桌面桥配置按租户存放在 `out/tenants/<tenant_id>/config/`（默认单机模式仍沿用 `config/`）。
-  - `allow_flash`、`allowed_roots`、`comsol_allowed_roots` 与 MCP 服务变更均写入审计表（仅记录密钥键名，不记录明文）。
-- **STM32 真机烧录风险提示**：
-  - 烧录（`keil_flash` / `cubeprog_flash`）默认关闭（`allow_flash=false`），仅在管理员明确授权并经过**界面弹窗确认 + 工具调用 `confirm_flash=true` 二次确认**后才允许执行；当前仓库未在真机/Keil/CubeProgrammer 上实跑烧录验证。
+  - `allow_flash`、`allowed_roots`、`comsol_allowed_roots`、MCP 配置变更、登录失败、代码接受/回滚、烧录审批均写入审计表（仅记密钥键名，不记明文）。
+  - SQLite 中的会话令牌存为 SHA-256 哈希，登录响应不再回传原始会话令牌。
 - **COMSOL 零端口 stdio MCP**：
-  - 通过 `tools/comsol_mcp_server.py` 以 stdio 子进程方式运行，无需新开监听端口；文件读写受 `COMSOL_ALLOWED_ROOTS` 目录白名单隔离。真机 COMSOL Multiphysics 求解路径尚未在实机环境验证。
+  - 通过 `tools/comsol_mcp_server.py` 以 stdio 子进程方式运行，无需新开监听端口；文件读写受 `COMSOL_ALLOWED_ROOTS` 目录白名单隔离，导出接口限制文件扩展名。真机 COMSOL Multiphysics 求解路径尚未在实机环境验证。
 
 ---
 
