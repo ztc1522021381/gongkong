@@ -194,7 +194,7 @@ class McpServerConfig:
             cwd=str(raw.get("cwd") or "").strip(),
             url=str(raw.get("url") or "").strip(),
             headers={str(k): str(v) for k, v in (raw.get("headers") or {}).items()},
-            enabled=bool(raw.get("enabled", False)),
+            enabled=_safe_bool(raw.get("enabled", False)),
             direction=str(raw.get("direction") or "embedded").strip() or "embedded",
             timeout_s=max(5.0, min(float(raw.get("timeout_s") or 60.0), 600.0)),
             allowed_tools=[str(x) for x in (raw.get("allowed_tools") or []) if str(x).strip()],
@@ -223,12 +223,13 @@ class McpServerConfig:
             "repo": self.repo,
         }
 
-    def tool_permitted(self, tool_name: str) -> bool:
+    def tool_permitted(self, tool_name: str, description: str = "") -> bool:
         if tool_name in self.blocked_tools:
             return False
-        if self.allowed_tools and tool_name not in self.allowed_tools:
-            return False
-        return True
+        if self.allowed_tools:
+            return tool_name in self.allowed_tools
+        # 未显式配置 allowed_tools 时：默认拒绝高危目标板/桌面/Shell 类工具
+        return classify_tool_risk(tool_name, description) not in ("write_target", "desktop_control", "shell")
 
 
 # ---------------- 本机 STM32 / Keil / Cube 工具链探测 ----------------
@@ -394,16 +395,74 @@ def inject_comsol_env(
 # ---------------- 配置持久化（按租户隔离）：config/mcp.json 或 out/tenants/<tid>/config/ ----------------
 _TENANT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _SHELL_BASENAMES = frozenset({
-    "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh",
+    "sh", "sh.exe", "bash", "bash.exe", "zsh", "dash", "fish", "ksh", "csh", "tcsh",
     "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
     "wscript", "wscript.exe", "cscript", "cscript.exe", "mshta", "mshta.exe",
-    "rundll32", "rundll32.exe",
+    "rundll32", "rundll32.exe", "env", "env.exe", "perl", "perl.exe",
+    "ruby", "ruby.exe", "awk", "gawk", "sed", "xargs", "node", "node.exe",
 })
 _DANGEROUS_FLAGS = frozenset({
     "-c", "-e", "/c", "/k", "-command", "-encodedcommand", "-enc", "--eval",
-    "-exec", "--exec", "-m",
+    "-exec", "--exec", "-m", "--command", "--execute",
 })
 _PKG_RUNNERS = frozenset({"uvx", "uvx.exe", "npx", "npx.cmd", "npx.exe"})
+_SAFE_CHILD_ENV_KEYS = (
+    "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE",
+    "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "PYTHONUTF8", "PYTHONIOENCODING",
+)
+_BLOCKED_CHILD_ENV_KEYS = frozenset({
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+    "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONUSERBASE",
+    "NODE_OPTIONS", "NODE_PATH", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL",
+    "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PATH", "COMSPEC", "SHELL",
+    "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "API_KEY",
+})
+_HIGH_RISK_TOOL_RE = re.compile(
+    r"(flash|erase|wipe|program|write_mem|write_reg|mem_write|unlock|option_byte|"
+    r"mass_erase|chip_erase|debug_exec|shell|exec_cmd|run_command|powershell|bash)",
+    re.I,
+)
+_DESKTOP_TOOL_RE = re.compile(
+    r"(click|mouse|type_text|keyboard|hotkey|key_press|drag|screenshot_click|launch_app|window_control)",
+    re.I,
+)
+_MAX_HTTP_RESPONSE_BYTES = 10 * 1024 * 1024
+_MAX_STDERR_LINES = 40
+
+
+def _safe_bool(v: Any, default: bool = False) -> bool:
+    from io_util import as_bool
+
+    try:
+        return as_bool(v, default=default)
+    except ValueError:
+        return default
+
+
+def classify_tool_risk(tool_name: str, description: str = "") -> str:
+    """按工具名与描述做风险分级：read / write_host / write_target / desktop_control / shell。"""
+    name = (tool_name or "").strip().lower()
+    if any(k in name for k in ("shell", "exec_cmd", "run_command", "bash", "powershell")):
+        return "shell"
+    if _DESKTOP_TOOL_RE.search(name):
+        return "desktop_control"
+    if _HIGH_RISK_TOOL_RE.search(name):
+        return "write_target"
+    if any(k in name for k in ("write", "save", "delete", "remove", "modify", "build", "solve", "run", "export")):
+        return "write_host"
+    return "read"
+
+
+def _build_safe_child_env(extra_env: dict[str, str] | None) -> dict[str, str]:
+    """构造最小子进程环境，防止模型 API Key 泄漏与 LD_PRELOAD/PYTHONPATH/UV_INDEX_URL 注入。"""
+    env = {k: os.environ[k] for k in _SAFE_CHILD_ENV_KEYS if k in os.environ}
+    env.setdefault("PYTHONUTF8", "1")
+    for k, v in (extra_env or {}).items():
+        ks = str(k).strip()
+        if not ks or ks.upper() in _BLOCKED_CHILD_ENV_KEYS:
+            continue
+        env[ks] = str(v)
+    return env
 
 
 def _tenant_config_dir(root: Path, tenant_id: str | None = None) -> Path:
@@ -470,7 +529,11 @@ def _is_python_command(cmd: str) -> bool:
 
 
 def _preset_command_allowed(cfg: McpServerConfig) -> bool:
-    cmd_name = Path(cfg.command).name.lower()
+    # 防止用 /tmp/fake/uvx 之类路径冒充包运行器：包运行器只允许裸名（走 PATH）或标准系统位置
+    cmd_str = (cfg.command or "").strip()
+    cmd_path_obj = Path(cmd_str)
+    cmd_name = cmd_path_obj.name.lower()
+    is_bare_name = (cmd_str == cmd_name)
     args = list(cfg.args)
     for p in ALL_MCP_PRESETS:
         pcmd = str(p.get("command") or "").strip()
@@ -478,8 +541,10 @@ def _preset_command_allowed(cfg: McpServerConfig) -> bool:
         if not pcmd:
             continue
         pname = Path(pcmd).name.lower()
+        if not is_bare_name and cmd_str != pcmd:
+            continue
         # 1. 完全匹配预设 command + args（禁止注入额外参数）
-        if (cfg.command == pcmd or cmd_name == pname) and args == pargs:
+        if (cmd_str == pcmd or cmd_name == pname) and args == pargs:
             return True
         # 2. 包运行器只允许运行预设中的包名（如 uvx openocd-mcp / npx -y jlink-mcp）
         if cmd_name == pname and cmd_name in _PKG_RUNNERS and pargs:
@@ -499,13 +564,29 @@ def _check_no_shell_injection(cfg: McpServerConfig) -> None:
     cmd_name = Path(cmd).name.lower()
     if cmd_name in _SHELL_BASENAMES:
         raise PermissionError(f"禁止通过 MCP 启动 Shell 命令：{cfg.command!r}")
-    # 拦截解释器内联代码执行（如 python -c / node -e / cmd /c）
-    if args_list := [a.strip().lower() for a in cfg.args]:
-        for a in args_list:
-            if a in _DANGEROUS_FLAGS or a.startswith("-c") and a == "-c":
-                raise PermissionError(f"禁止在 MCP 启动参数中使用危险执行选项：{a!r}")
-            if a.startswith("--eval="):
-                raise PermissionError(f"禁止在 MCP 启动参数中使用危险执行选项：{a!r}")
+    # 拦截解释器内联代码执行（含连写形式如 -cimport... / -e... / --command=... / -m...）
+    for raw_arg in cfg.args:
+        a = raw_arg.strip().lower()
+        if a in _DANGEROUS_FLAGS:
+            raise PermissionError(f"禁止在 MCP 启动参数中使用危险执行选项：{raw_arg!r}")
+        if a.startswith(("--eval=", "--command=", "--execute=", "-c", "-e", "-m")):
+            if a.startswith(("--eval=", "--command=", "--execute=")) or (
+                _is_python_command(cmd) and (a.startswith("-c") or a.startswith("-m"))
+            ):
+                raise PermissionError(f"禁止在 MCP 启动参数中使用危险执行选项：{raw_arg!r}")
+
+
+def _validate_cwd(cfg: McpServerConfig, root: Path | None) -> None:
+    if not cfg.cwd or root is None:
+        return
+    try:
+        cwd_p = Path(cfg.cwd).expanduser().resolve()
+        root_p = Path(root).resolve()
+    except OSError as e:
+        raise PermissionError(f"MCP 工作目录不可解析：{cfg.cwd!r}") from e
+    allowed = [root_p, Path(__file__).resolve().parent]
+    if not any(cwd_p == rt or cwd_p.is_relative_to(rt) for rt in allowed):
+        raise PermissionError(f"MCP 工作目录越界（禁止指向工作区外任意目录）：{cfg.cwd!r}")
 
 
 def validate_mcp_command(cfg: McpServerConfig, *, root: Path | None = None) -> None:
@@ -518,6 +599,7 @@ def validate_mcp_command(cfg: McpServerConfig, *, root: Path | None = None) -> N
     if not cfg.command:
         raise ValueError(f"MCP 服务 {cfg.id} 缺少启动命令 command")
     _check_no_shell_injection(cfg)
+    _validate_cwd(cfg, root)
 
     # 1. 匹配内置开源预设
     if _preset_command_allowed(cfg):
@@ -586,27 +668,28 @@ def load_bridge_config(root: Path, tenant_id: str | None = None) -> dict[str, An
         return base
     base["allowed_roots"] = [str(x).strip() for x in (base.get("allowed_roots") or []) if str(x).strip()]
     base["comsol_allowed_roots"] = [str(x).strip() for x in (base.get("comsol_allowed_roots") or []) if str(x).strip()]
-    base["enabled"] = bool(base.get("enabled"))
-    base["allow_flash"] = bool(base.get("allow_flash"))
+    base["enabled"] = _safe_bool(base.get("enabled"), default=False)
+    base["allow_flash"] = _safe_bool(base.get("allow_flash"), default=False)
     return base
 
 
 def save_bridge_config(root: Path, data: dict[str, Any], tenant_id: str | None = None) -> dict[str, Any]:
+    from io_util import atomic_write_json
+
     cur = load_bridge_config(root, tenant_id)
     merged = dict(cur)
     for k in default_bridge_config():
         if k in data:
             merged[k] = data[k]
-    merged["enabled"] = bool(merged.get("enabled"))
-    merged["allow_flash"] = bool(merged.get("allow_flash"))
+    merged["enabled"] = _safe_bool(merged.get("enabled"), default=False)
+    merged["allow_flash"] = _safe_bool(merged.get("allow_flash"), default=False)
     for rkey in ("allowed_roots", "comsol_allowed_roots"):
         roots_in = merged.get(rkey) or []
         if isinstance(roots_in, str):
             roots_in = [line.strip() for line in roots_in.splitlines() if line.strip()]
         merged[rkey] = [str(Path(r).expanduser()) for r in roots_in if str(r).strip()]
     p = bridge_config_path(root, tenant_id)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(p, merged, mode=0o600)
     return merged
 
 
@@ -650,9 +733,10 @@ def save_mcp_servers(
             continue
         seen.add(cfg.id)
         norm.append(cfg.to_dict())
+    from io_util import atomic_write_json
+
     p = mcp_config_path(root, tenant_id)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps({"servers": norm}, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(p, {"servers": norm}, mode=0o600)
     return norm
 
 
@@ -684,7 +768,7 @@ def _extract_mcp_text(result: dict[str, Any]) -> str:
 class McpStdioClient:
     """标准输入/输出行分隔 JSON-RPC 2.0 MCP 客户端。"""
 
-    def __init__(self, cfg: McpServerConfig, *, strict_allowlist: bool = False, root: Path | None = None):
+    def __init__(self, cfg: McpServerConfig, *, strict_allowlist: bool = True, root: Path | None = None):
         self.cfg = cfg
         self.strict_allowlist = strict_allowlist
         self.root = root
@@ -702,14 +786,14 @@ class McpStdioClient:
         if not self.cfg.command:
             raise McpError(f"MCP 服务 {self.cfg.id} 未配置启动命令 command")
         try:
-            if self.strict_allowlist or (os.environ.get("GK_MCP_STRICT_ALLOWLIST") or "").strip().lower() in ("1", "true", "yes"):
+            opt_out = (os.environ.get("GK_MCP_STRICT_ALLOWLIST") or "").strip().lower() in ("0", "false", "no")
+            if self.strict_allowlist and not opt_out:
                 validate_mcp_command(self.cfg, root=self.root)
             else:
                 _check_no_shell_injection(self.cfg)
         except PermissionError as e:
             raise McpError(str(e)) from e
-        env = os.environ.copy()
-        env.update(self.cfg.env)
+        env = _build_safe_child_env(self.cfg.env)
         cwd = self.cfg.cwd or None
         if cwd and not Path(cwd).exists():
             raise McpError(f"MCP 服务 {self.cfg.id} 工作目录不存在：{cwd}")
@@ -756,10 +840,16 @@ class McpStdioClient:
                     msg = json.loads(raw)
                 except json.JSONDecodeError:
                     self._stderr_tail.append(f"[stdout] {raw[:200]}")
+                    if len(self._stderr_tail) > _MAX_STDERR_LINES:
+                        self._stderr_tail.pop(0)
                     continue
                 if isinstance(msg, dict) and "id" in msg and msg["id"] is not None:
+                    try:
+                        req_id = int(msg["id"])
+                    except (TypeError, ValueError):
+                        continue
                     with self._lock:
-                        q = self._pending.get(int(msg["id"]))
+                        q = self._pending.get(req_id)
                     if q is not None:
                         q.put(msg)
         finally:
@@ -882,6 +972,15 @@ class McpHttpClient:
         return init
 
     def _post(self, body: dict[str, Any]) -> dict[str, Any] | None:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(self.cfg.url)
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").lower()
+        if scheme not in ("http", "https"):
+            raise McpError(f"HTTP MCP {self.cfg.id} 仅允许 http/https 协议：{self.cfg.url!r}")
+        if scheme == "http" and host not in ("127.0.0.1", "localhost", "::1") and self.cfg.headers:
+            raise McpError(f"HTTP MCP {self.cfg.id} 禁止通过明文 HTTP 向非本机发送认证头：{host!r}")
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
@@ -897,7 +996,10 @@ class McpHttpClient:
                 if sid:
                     self._session_id = sid
                 ctype = (resp.headers.get("Content-Type") or "").lower()
-                text = resp.read().decode("utf-8", errors="replace").strip()
+                data_bytes = resp.read(_MAX_HTTP_RESPONSE_BYTES + 1)
+                if len(data_bytes) > _MAX_HTTP_RESPONSE_BYTES:
+                    raise McpError(f"HTTP MCP {self.cfg.id} 响应体超过上限 {_MAX_HTTP_RESPONSE_BYTES} 字节")
+                text = data_bytes.decode("utf-8", errors="replace").strip()
                 if not text:
                     return None
                 if "text/event-stream" in ctype or text.startswith("data:"):
@@ -952,7 +1054,7 @@ def probe_mcp_server(
     try:
         client.start()
         tools = client.list_tools()
-        permitted = [t for t in tools if cfg.tool_permitted(t["name"])]
+        permitted = [t for t in tools if cfg.tool_permitted(t["name"], str(t.get("description") or ""))]
         return {
             "ok": True,
             "id": cfg.id,
@@ -986,8 +1088,10 @@ class MountedMcpTool:
 class McpManager:
     """运行期 MCP 会话管理器：按方向连接启用的 MCP 服务并回收子进程。"""
 
-    def __init__(self, configs: list[McpServerConfig]):
+    def __init__(self, configs: list[McpServerConfig], *, strict_allowlist: bool = True, root: Path | None = None):
         self.configs = [c for c in configs if c.enabled]
+        self.strict_allowlist = strict_allowlist
+        self.root = root
         self.clients: dict[str, McpStdioClient | McpHttpClient] = {}
         self.errors: dict[str, str] = {}
         self.mounted: dict[str, MountedMcpTool] = {}
@@ -995,13 +1099,18 @@ class McpManager:
     def connect_all(self) -> list[MountedMcpTool]:
         out: list[MountedMcpTool] = []
         for cfg in self.configs:
-            client = McpHttpClient(cfg) if cfg.transport == "http" else McpStdioClient(cfg)
+            client = (
+                McpHttpClient(cfg)
+                if cfg.transport == "http"
+                else McpStdioClient(cfg, strict_allowlist=self.strict_allowlist, root=self.root)
+            )
             try:
                 client.start()
                 self.clients[cfg.id] = client
                 for t in client.list_tools():
                     rname = str(t["name"])
-                    if not cfg.tool_permitted(rname):
+                    rdesc = str(t.get("description") or "")
+                    if not cfg.tool_permitted(rname, rdesc):
                         continue
                     ename = make_exposed_name(cfg.id, rname)
                     if ename in self.mounted:

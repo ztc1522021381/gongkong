@@ -10,6 +10,8 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -37,16 +39,63 @@ class PlcTimeout(RuntimeError):
     """plc.exe 或仿真子进程超时（子进程已被杀掉）。"""
 
 
-def _run(cmd: list[str], timeout: float, what: str) -> subprocess.CompletedProcess:
-    try:
-        return subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
+class UnsafeStError(ValueError):
+    """ST 源码含危险低层/外部调用语法，拒绝编入本地 MCJIT。"""
+
+
+_ST_COMMENT_RE = re.compile(r"\(\*.*?\*\)|//[^\n]*", re.S)
+_ST_STRING_RE = re.compile(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"")
+_ST_FORBIDDEN_RE = re.compile(
+    r"\b(VAR_EXTERNAL|EXTERNAL|C_EXTERN|REF_TO|POINTER\s+TO|__SYSTEM)\b|\b(ADR|REF)\s*\(",
+    re.I,
+)
+_SAFE_ENV_KEYS = (
+    "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP",
+    "HOME", "USERPROFILE", "LANG", "LC_ALL", "PYTHONUTF8", "PYTHONIOENCODING",
+)
+
+
+def check_st_safety(st_text: str) -> None:
+    """编译/JIT 前拒绝外部符号、指针与系统调用原语（先去注释与字符串）。"""
+    stripped = _ST_STRING_RE.sub("''", _ST_COMMENT_RE.sub(" ", st_text or ""))
+    m = _ST_FORBIDDEN_RE.search(stripped)
+    if m:
+        raise UnsafeStError(
+            f"ST 源码含禁止的底层/外部语法 {m.group(0)!r}，出于安全限制拒绝本地 MCJIT 执行"
         )
+
+
+def _minimal_env() -> dict[str, str]:
+    env = {k: os.environ[k] for k in _SAFE_ENV_KEYS if k in os.environ}
+    env.setdefault("PYTHONUTF8", "1")
+    return env
+
+
+def _posix_limits() -> None:
+    """Linux/macOS 子进程资源上限（CPU 与地址空间）。"""
+    try:
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_CPU, (120, 120))
+        # 地址空间 2GB，防止恶意程序耗尽宿主机内存
+        resource.setrlimit(resource.RLIMIT_AS, (2 * 1024**3, 2 * 1024**3))
+    except (ImportError, OSError, ValueError):
+        pass
+
+
+def _run(cmd: list[str], timeout: float, what: str, *, apply_limits: bool = False) -> subprocess.CompletedProcess:
+    kw: dict = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+        "env": _minimal_env(),
+    }
+    if apply_limits and os.name == "posix":
+        kw["preexec_fn"] = _posix_limits
+    try:
+        return subprocess.run(cmd, **kw)
     except subprocess.TimeoutExpired as e:
         # subprocess.run 超时会 kill 子进程并回收，这里只需要把原因说清楚
         raise PlcTimeout(f"{what} 超过 {timeout:.0f}s 未返回，已终止子进程") from e
@@ -71,6 +120,7 @@ def check_st(src: Path, plc_exe: Path = PLC_EXE, timeout: float = CHECK_TIMEOUT)
 
 def compile_to_ir(src: Path, out: Path, plc_exe: Path = PLC_EXE, timeout: float = COMPILE_TIMEOUT) -> Path:
     """Emit a single-module LLVM IR file. No linker required."""
+    check_st_safety(Path(src).read_text(encoding="utf-8-sig", errors="replace"))
     proc = _run(
         [str(plc_exe), str(src), "--ir", "--single-module", "-O", "none", "--fno-ident", "-o", str(out)],
         timeout,
@@ -219,6 +269,7 @@ def simulate_in_subprocess(
             [sys.executable, str(Path(__file__).resolve()), "--simulate-job", str(job)],
             timeout,
             f"仿真子进程（{cycles} 周期）",
+            apply_limits=True,
         )
         if proc.returncode != 0:
             raise RuntimeError(f"仿真子进程失败:\n{proc.stdout}\n{proc.stderr}")

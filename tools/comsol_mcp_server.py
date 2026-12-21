@@ -997,9 +997,16 @@ def tool_evaluate(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_EXPORT_EXTS = frozenset({".mph", ".csv", ".txt", ".json", ".png", ".svg", ".pdf", ".vtu", ".vtk", ".dat", ".xlsx"})
+
+
 def tool_export(args: dict[str, Any]) -> dict[str, Any]:
     path = _resolve_authorized_path(str(args.get("model_path") or ""), must_exist=True)
     out_path = _resolve_authorized_path(str(args.get("output_path") or ""), must_exist=False)
+    if out_path.suffix.lower() not in _EXPORT_EXTS:
+        raise PermissionError(
+            f"禁止导出不支持的文件扩展名 {out_path.suffix!r}（仅允许 {sorted(_EXPORT_EXTS)}）"
+        )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     export_name = str(args.get("export_name") or "").strip() or None
     model = _SESSION.load_model(path)

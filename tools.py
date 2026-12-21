@@ -165,7 +165,9 @@ class ToolBox:
 
     # ------------------------------------------------------------ register ---
     def register(self, tool: Tool) -> None:
-        if tool.name in FORBIDDEN:
+        raw = (tool.name or "").strip().lower()
+        tail = raw.split("__", 2)[-1] if raw.startswith("mcp__") else raw
+        if raw in FORBIDDEN or tail in FORBIDDEN:
             raise ValueError(f"禁止注册危险工具: {tool.name}")
         self.tools[tool.name] = tool
 
@@ -422,6 +424,7 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
             independent["verdict"] = sim_verdict
             independent["verdict_cn"] = _verdict.VERDICT_CN[sim_verdict]
             box.last_sim_verdict = sim_verdict
+            box.last_sim_source_sha256 = _verdict.sha256_text(source)
             ind_line = (
                 _verdict.rules_line(rule_recs)
                 if independent["ran"]
@@ -497,9 +500,15 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
         p.write_text(source, encoding="utf-8")
         box.current_name = "agent.st"
         box.current_source = source
-        last = box.last_sim_verdict
-        if last == "pass":
-            tail = "最近一次 simulate_st 结论为「通过」，但最终验收仍以界面上的验收包为准。"
+        import verdict as _verdict
+
+        src_sha = _verdict.sha256_text(source)
+        matched_sim = getattr(box, "last_sim_source_sha256", None) == src_sha
+        last = box.last_sim_verdict if matched_sim else None
+        if not matched_sim:
+            tail = "当前保存的源码与最近一次 simulate_st 仿真的源码不一致（未验证），不要向用户宣称已完成或已验证。"
+        elif last == "pass":
+            tail = "最近一次 simulate_st 结论为「通过」（源码哈希匹配），但最终验收仍以界面上的验收包为准。"
         elif last == "fail":
             tail = "最近一次 simulate_st 结论为「未通过」，这是候选未验收，不要向用户宣称已完成。"
         else:
@@ -507,7 +516,8 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
         return ToolResult(
             True,
             f"已保存到 {p.name}（{len(source)} 字符）。这是候选版，界面点「接受修改」才会替换 main.st。{tail}",
-            {"path": str(p), "candidate": True, "last_sim_verdict": last, "accepted_verified": last == "pass"},
+            {"path": str(p), "candidate": True, "last_sim_verdict": last,
+             "sim_source_matched": matched_sim, "accepted_verified": bool(matched_sim and last == "pass")},
         )
 
     box.register(

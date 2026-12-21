@@ -158,7 +158,11 @@ def _strip_private(state: dict) -> dict:
 
 
 def compile_to_ir(st_path: Path, ir_path: Path, plc_exe: Path | None = None) -> Path:
+    import run_plc as _rp
+
+    _rp.check_st_safety(Path(st_path).read_text(encoding="utf-8-sig", errors="replace"))
     exe = plc_exe or _resolve_plc()
+    env = _rp._minimal_env()
     try:
         proc = subprocess.run(
             [str(exe), str(st_path), "--ir", "--single-module", "-O", "none", "--fno-ident",
@@ -168,6 +172,7 @@ def compile_to_ir(st_path: Path, ir_path: Path, plc_exe: Path | None = None) -> 
             encoding="utf-8",
             errors="replace",
             timeout=60,
+            env=env,
         )
     except subprocess.TimeoutExpired as e:
         raise RuntimeError("plc.exe --ir 超过 60s 未返回，已终止子进程") from e

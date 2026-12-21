@@ -39,6 +39,27 @@ FORBIDDEN = frozenset({
     "delete_file",
 })
 
+# 模型允许写入的子目录与扩展名白名单（防 extra_scripts 主机代码执行与篡改考卷/需求/测试）
+_WRITABLE_SUBDIRS = frozenset({"src", "lib", "include"})
+_WRITABLE_EXTS = frozenset({".c", ".h", ".cpp", ".hpp", ".cc", ".s", ".asm", ".inc"})
+_FORBIDDEN_FILENAMES = frozenset({
+    "platformio.ini", "requirements.json", "judge.py", "direction.yaml",
+    "spec.json", "meta.json", "tests.json", "tests.last.json",
+})
+
+
+def is_forbidden_tool(name: str) -> bool:
+    """识别直接工具名与 mcp__<srv>__<tool> 形式的禁用危险工具。"""
+    raw = (name or "").strip().lower()
+    if raw in FORBIDDEN:
+        return True
+    if raw.startswith("mcp__"):
+        parts = raw.split("__", 2)
+        tail = parts[-1]
+        if tail in FORBIDDEN:
+            return True
+    return False
+
 
 class EmbeddedError(RuntimeError):
     """嵌入式工具链不可用或配置有问题。"""
@@ -346,7 +367,7 @@ def check(project_dir: Path, env: str | None = None) -> ToolResult:
     if extra_dirs and cc:
         try:
             proc = _run([cc, "--enable=warning,style,performance,portability",
-                         "--inline-suppr", "--error-exitcode=0", *extra_dirs],
+                         "--error-exitcode=0", *extra_dirs],
                         project_dir, CHECK_TIMEOUT, "cppcheck")
             out = (proc.stdout or "") + (proc.stderr or "")
             raw_parts.append(out)
@@ -436,13 +457,15 @@ def test(project_dir: Path, env: str | None = None) -> ToolResult:
         sys.stderr.write(f"[embedded] 静态检查失败：{type(e).__name__}: {e}\n")
     # 编译是否通过：看 pio test 有没有先编译成功
     built = not re.search(r"\berror\b.*\bcompil", out, re.I) and proc.returncode in (0, 1)
+    gcc_path = st.get("gcc")
+    gcc_sha = V.sha256_file(Path(gcc_path)) if gcc_path else None
     dec = judge.decide(
         rules=recs,
         scenes={"ran": bool(tests), "reason": "" if tests else "没有解析到任何测试结果",
                 "missing_peripherals": missing_periph, "results": tests},
         validate_ok=built,
         consistency_ok=True,
-        compiler={"ok": bool(st["available"].get("gcc")), "reason": None},
+        compiler={"ok": bool(gcc_path), "sha256": gcc_sha, "path": gcc_path, "reason": None},
         static_findings=static_findings,
         requirements_declared=len(reqs),
     )
@@ -486,8 +509,8 @@ V_CN = {"pass": "通过", "fail": "未通过", "undetermined": "未判定"}
 def renode_run(project_dir: Path, script: str) -> ToolResult:
     """直接跑一段 Renode 脚本（调试用，不进验收判据）。"""
     st = toolchain_status()
-    exe = st["available"].get("renode")
-    if not exe:
+    exe = st.get("renode")
+    if not exe or not isinstance(exe, str):
         return ToolResult(False, "Renode 不可用", {"toolchain": st})
     with tempfile.NamedTemporaryFile("w", suffix=".resc", delete=False,
                                      encoding="utf-8", dir=str(project_dir)) as f:
@@ -566,11 +589,25 @@ def read_file(project_dir: Path, path: str) -> ToolResult:
 
 
 def save_file(project_dir: Path, path: str, content: str) -> ToolResult:
-    """把源码写回当前嵌入式工作区（自动建父目录）。"""
+    """把源码写回当前嵌入式工作区（严格白名单：禁止改 platformio.ini / *.py / test/* / 判据文件）。"""
     try:
         p = _safe_join(project_dir, path)
     except EmbeddedError as e:
         return ToolResult(False, str(e))
+    base = Path(project_dir).resolve()
+    rel = p.relative_to(base)
+    if p.name.lower() in _FORBIDDEN_FILENAMES:
+        return ToolResult(False, f"安全限制：禁止写入配置或判据文件 {rel}")
+    if p.suffix.lower() not in _WRITABLE_EXTS:
+        return ToolResult(
+            False,
+            f"安全限制：嵌入式工作区仅允许写入源码扩展名 {sorted(_WRITABLE_EXTS)}，拒绝 {rel}",
+        )
+    if len(rel.parts) < 2 or rel.parts[0].lower() not in _WRITABLE_SUBDIRS:
+        return ToolResult(
+            False,
+            f"安全限制：仅允许写入 {sorted(_WRITABLE_SUBDIRS)}/ 子目录，禁止写入 {rel}（保护 test/ 与根目录配置）",
+        )
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")

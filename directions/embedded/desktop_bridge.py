@@ -118,12 +118,25 @@ def _run_cli(cmd: list[str], cwd: Path, timeout: float = _CLI_TIMEOUT_S) -> subp
     )
 
 
+def _load_flash_approvals():
+    from webapp import flash_approvals as _fa
+
+    return _fa
+
+
+def _as_bool(v: Any) -> bool:
+    from io_util import as_bool
+
+    return as_bool(v, default=False)
+
+
 def build_embedded_toolbox(
     project_dir: Path,
     *,
     root_dir: Path | None = None,
     mcp_manager: mcp_client.McpManager | None = None,
     bridge_cfg: dict[str, Any] | None = None,
+    tenant_id: str = "default",
 ) -> ToolBox:
     """构造嵌入式方向完整 ToolBox：模拟器核心工具 + 可选桌面 CLI 桥 + 外部开源 MCP。"""
     root = Path(root_dir or ROOT)
@@ -184,8 +197,8 @@ def build_embedded_toolbox(
     ))
 
     # 2. 受控桌面 STM32 工具链桥（Keil5 / CubeMX / CubeIDE / CubeProgrammer + 外部工程目录）
-    cfg = dict(bridge_cfg) if bridge_cfg is not None else mcp_client.load_bridge_config(root)
-    if cfg.get("enabled"):
+    cfg = dict(bridge_cfg) if bridge_cfg is not None else mcp_client.load_bridge_config(root, tenant_id=tenant_id)
+    if _as_bool(cfg.get("enabled")):
         allowed_roots = list(cfg.get("allowed_roots") or [])
 
         def _tc_status() -> ToolResult:
@@ -290,19 +303,36 @@ def build_embedded_toolbox(
             finally:
                 log_path.unlink(missing_ok=True)
 
-        def _keil_flash(uvprojx_path: str, target: str = "", confirm_flash: bool = False) -> ToolResult:
-            if not cfg.get("allow_flash"):
+        def _keil_flash(uvprojx_path: str, target: str = "", probe_serial: str = "") -> ToolResult:
+            if not _as_bool(cfg.get("allow_flash")):
                 return ToolResult(False, "当前未开启烧录授权（allow_flash=false），请在「STM32 / MCP 接口」明确开启后再试。")
-            if not confirm_flash:
-                return ToolResult(False, "真机烧录需显式二次确认（confirm_flash=true），请先向用户确认目标板与固件路径。")
-            probe = mcp_client.probe_stm32_toolchains(cfg)
-            uv4 = probe["paths"].get("keil_uv4")
-            if not uv4:
-                return ToolResult(False, "未找到桌面 Keil5 (UV4.exe)。")
             try:
                 proj = _resolve_allowed(uvprojx_path, allowed_roots, work_dir)
             except PermissionError as e:
                 return ToolResult(False, str(e))
+            if not proj.is_file() or proj.suffix.lower() != ".uvprojx":
+                return ToolResult(False, f"无效的 Keil 工程文件（必须是 .uvprojx）：{proj}")
+            fa = _load_flash_approvals()
+            approved, ticket = fa.consume_or_request(
+                tenant_id=tenant_id,
+                action="keil_flash",
+                target_path=proj,
+                probe_serial=probe_serial,
+            )
+            if not approved:
+                return ToolResult(
+                    False,
+                    f"需要人工审批（已生成一次性待审批单 {ticket['id']}，绑定 SHA-256={ticket['file_sha256'][:16]}…）。"
+                    "请管理员在界面或 /api/flash/approve 明确批准后再重试；模型无权自行确认烧录。",
+                    {"status": "pending_approval", "approval": ticket},
+                )
+            probe = mcp_client.probe_stm32_toolchains(cfg)
+            uv4 = probe["paths"].get("keil_uv4")
+            if not uv4:
+                return ToolResult(False, "未找到桌面 Keil5 (UV4.exe)。")
+            lk = fa.probe_lock(probe_serial)
+            if not lk.acquire(blocking=False):
+                return ToolResult(False, f"探针 {probe_serial or 'default-swd'} 正在执行其他烧录任务，已拒绝并发烧录。")
             with tempfile.NamedTemporaryFile(suffix=".log", delete=False) as tf:
                 log_path = Path(tf.name)
             try:
@@ -312,13 +342,15 @@ def build_embedded_toolbox(
                 proc = _run_cli(cmd, proj.parent)
                 log_txt = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
                 ok = proc.returncode in (0, 1)
-                return ToolResult(ok, f"Keil 下载 exit={proc.returncode}\n{log_txt[-2000:]}", {"returncode": proc.returncode})
+                return ToolResult(ok, f"Keil 下载 exit={proc.returncode}\n{log_txt[-2000:]}",
+                                  {"returncode": proc.returncode, "approval_id": ticket["id"]})
             except subprocess.TimeoutExpired:
                 return ToolResult(False, "Keil5 下载超时，已终止。")
             finally:
+                lk.release()
                 log_path.unlink(missing_ok=True)
 
-        def _cube_cli(action: str, path: str = "", confirm_flash: bool = False) -> ToolResult:
+        def _cube_cli(action: str, path: str = "", probe_serial: str = "", load_addr: str = "") -> ToolResult:
             probe = mcp_client.probe_stm32_toolchains(cfg)["paths"]
             act = (action or "").strip().lower()
             if act == "probe_info":
@@ -337,20 +369,48 @@ def build_embedded_toolbox(
                 return ToolResult(False, str(e))
 
             if act == "cubeprog_flash":
-                if not cfg.get("allow_flash"):
+                if not _as_bool(cfg.get("allow_flash")):
                     return ToolResult(False, "未开启烧录授权（allow_flash=false），拒绝写入真机 Flash。")
-                if not confirm_flash:
-                    return ToolResult(False, "真机烧录需显式二次确认（confirm_flash=true），请先向用户确认目标板与固件路径。")
-                exe = probe.get("cubeprog")
-                if not exe:
-                    return ToolResult(False, "未找到 STM32_Programmer_CLI。")
-                cmd = [str(exe), "-c", "port=SWD", "-w", str(target_path)]
-                if target_path.suffix.lower() == ".bin":
-                    cmd.append("0x08000000")
-                cmd.extend(["-v", "-rst"])
-                proc = _run_cli(cmd, target_path.parent)
-                out = (proc.stdout or "") + (proc.stderr or "")
-                return ToolResult(proc.returncode == 0, out[-3000:], {"returncode": proc.returncode})
+                if not target_path.is_file() or target_path.suffix.lower() not in (".elf", ".hex", ".bin", ".axf"):
+                    return ToolResult(False, f"无效的固件文件（仅允许 .elf/.hex/.bin/.axf）：{target_path}")
+                addr = (load_addr or ("0x08000000" if target_path.suffix.lower() == ".bin" else "")).strip()
+                if addr and not re.fullmatch(r"0x[0-9a-fA-F]{1,16}", addr):
+                    return ToolResult(False, f"非法的烧录地址：{addr!r}（必须是 0x 十六进制地址）")
+                ps = (probe_serial or "").strip()
+                fa = _load_flash_approvals()
+                approved, ticket = fa.consume_or_request(
+                    tenant_id=tenant_id,
+                    action="cubeprog_flash",
+                    target_path=target_path,
+                    probe_serial=ps,
+                    load_addr=addr,
+                )
+                if not approved:
+                    return ToolResult(
+                        False,
+                        f"需要人工审批（已生成一次性待审批单 {ticket['id']}，绑定 SHA-256={ticket['file_sha256'][:16]}…"
+                        + (f"，探针={ps}" if ps else "，未指定探针序列号")
+                        + "）。请管理员在界面或 /api/flash/approve 明确批准后再重试；模型无权自行确认烧录。",
+                        {"status": "pending_approval", "approval": ticket},
+                    )
+                lk = fa.probe_lock(ps)
+                if not lk.acquire(blocking=False):
+                    return ToolResult(False, f"探针 {ps or 'default-swd'} 正在执行其他烧录任务，已拒绝并发烧录。")
+                try:
+                    exe = probe.get("cubeprog")
+                    if not exe:
+                        return ToolResult(False, "未找到 STM32_Programmer_CLI。")
+                    conn_opt = "port=SWD" + (f" sn={ps}" if ps else "")
+                    cmd = [str(exe), "-c", *conn_opt.split(), "-w", str(target_path)]
+                    if target_path.suffix.lower() == ".bin":
+                        cmd.append(addr or "0x08000000")
+                    cmd.extend(["-v", "-rst"])
+                    proc = _run_cli(cmd, target_path.parent)
+                    out = (proc.stdout or "") + (proc.stderr or "")
+                    return ToolResult(proc.returncode == 0, out[-3000:],
+                                      {"returncode": proc.returncode, "approval_id": ticket["id"]})
+                finally:
+                    lk.release()
 
             if act == "cubemx_gen":
                 exe = probe.get("cubemx")
@@ -400,17 +460,18 @@ def build_embedded_toolbox(
                           {"type": "object", "properties": {
                               "uvprojx_path": {"type": "string"}, "target": {"type": "string"}, "rebuild": {"type": "boolean"},
                           }, "required": ["uvprojx_path"]}, _keil_build))
-        box.register(Tool("keil_flash", "调用 Keil5 (UV4.exe -f) 烧录工程到真机（需先开启 allow_flash 且显式传入 confirm_flash=true）。",
+        box.register(Tool("keil_flash", "请求 Keil5 (UV4.exe -f) 烧录工程到真机（需管理员在服务端审批单上一次性批准，模型无权自确认）。",
                           {"type": "object", "properties": {
                               "uvprojx_path": {"type": "string"},
                               "target": {"type": "string"},
-                              "confirm_flash": {"type": "boolean", "description": "二次确认写入真机 Flash"},
+                              "probe_serial": {"type": "string", "description": "可选：绑定的调试探针序列号"},
                           }, "required": ["uvprojx_path"]}, _keil_flash))
-        box.register(Tool("cube_cli", "调用 STM32Cube 工具链：probe_info / cubemx_gen / cubeide_build / cubeprog_flash（烧录需 confirm_flash=true）。",
+        box.register(Tool("cube_cli", "调用 STM32Cube 工具链：probe_info / cubemx_gen / cubeide_build / cubeprog_flash（烧录需服务端人工审批单）。",
                           {"type": "object", "properties": {
                               "action": {"type": "string", "enum": ["probe_info", "cubemx_gen", "cubeide_build", "cubeprog_flash"]},
                               "path": {"type": "string"},
-                              "confirm_flash": {"type": "boolean", "description": "cubeprog_flash 二次确认写入真机 Flash"},
+                              "probe_serial": {"type": "string", "description": "可选：cubeprog 绑定的探针序列号"},
+                              "load_addr": {"type": "string", "description": "可选：.bin 烧录起始地址（默认 0x08000000）"},
                           }, "required": ["action"]}, _cube_cli))
 
     # 3. 挂载外部开源 MCP Server 暴露的工具（mcp__<server>__<tool>）
