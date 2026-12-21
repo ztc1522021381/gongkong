@@ -476,6 +476,12 @@ COMMANDS = {
 
 # --------------------------------------------------------------------- main ---
 def main() -> int:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
     if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS:
         print(json.dumps({"ok": False, "error": f"usage: bridge.py {{{'|'.join(COMMANDS)}}}"}))
         return 2

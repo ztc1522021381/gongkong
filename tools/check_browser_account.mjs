@@ -7,7 +7,7 @@
 //
 // 用法：node tools/check_browser_account.mjs
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -157,9 +157,11 @@ async function withPage(url, fn) {
 
 // ---------------------------------------------------------------- 主体 ----
 const cfg = path.join(ROOT, "config", "llm.json");
+const cfgDir = path.dirname(cfg);
 const cfgBak = path.join(ROOT, "config", "llm.json.acctbak");
+const hadCfgDir = existsSync(cfgDir);
 const hadCfg = existsSync(cfg);
-if (hadCfg) { writeFileSync(cfgBak, (await import("node:fs")).readFileSync(cfg)); }
+if (hadCfg) { writeFileSync(cfgBak, readFileSync(cfg)); }
 
 try {
   // 清掉前一个检查留下的状态 —— 否则 A 阶段（自用）会读到别的测试造的产物/会话，
@@ -191,6 +193,7 @@ try {
   });
 
   // ============ B. 配了 key：账户 UI 出现，未登录弹登录框 ============
+  mkdirSync(cfgDir, { recursive: true });
   writeFileSync(cfg, JSON.stringify({
     base_url: "http://127.0.0.1:18080", api_key: "sk-through-proxy",
     model: "deepseek-chat", name: "验收用反代",
@@ -261,10 +264,14 @@ print('ok')
 } finally {
   // 还原配置
   if (hadCfg) {
-    writeFileSync(cfg, (await import("node:fs")).readFileSync(cfgBak));
+    mkdirSync(cfgDir, { recursive: true });
+    writeFileSync(cfg, readFileSync(cfgBak));
     rmSync(cfgBak, { force: true });
   } else if (existsSync(cfg)) {
     rmSync(cfg, { force: true });
+  }
+  if (!hadCfgDir && existsSync(cfgDir)) {
+    try { rmdirSync(cfgDir); } catch {}
   }
   // 清验收造的账户
   try {
