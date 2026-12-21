@@ -25,6 +25,9 @@ import verdict as V
 LFS_MAGIC = b"version https://git-lfs.github.com/spec/v1"
 MIN_REAL_BYTES = 1_000_000
 
+# 进程内哈希缓存：按 (resolved_path, size, mtime_ns) 避免每次工具调用重算 122MB 文件
+_HASH_CACHE: dict[tuple[str, int, int], str] = {}
+
 # 编译器可执行文件名按平台选：Windows 用 plc.exe，Linux/macOS 用 plc。
 # 环境变量 PLC_EXE 可以显式覆盖（部署时指向任意位置）。
 COMPILER_NAMES = {
@@ -45,9 +48,10 @@ def compiler_name() -> tuple[str, ...]:
 
 
 def find_compiler(root: Path | None = None) -> Path:
-    """找编译器：环境变量 PLC_EXE > bin/<平台名> > 仓库根的 bin/ > 当前目录的 bin/。
+    """找编译器：环境变量 PLC_EXE > 仓库根的 bin/<平台名>。
 
-    找不到时返回最可能的那条路径（不抛异常）—— 调用方用 compiler_status() 判断可用性。
+    不再回退到不可信的当前工作目录 ./bin/，避免本地目录二进制植入风险。
+    找不到时返回仓库默认路径（不抛异常）—— 调用方用 compiler_status() 判断可用性。
     """
     import os
 
@@ -56,10 +60,7 @@ def find_compiler(root: Path | None = None) -> Path:
     env = (os.environ.get("PLC_EXE") or "").strip()
     if env:
         return Path(env)
-    cands: list[Path] = []
-    for n in names:
-        cands.append(base / "bin" / n)
-        cands.append(Path("bin") / n)
+    cands = [base / "bin" / n for n in names]
     for c in cands:
         if c.exists():
             return c.resolve()
@@ -92,22 +93,35 @@ def compiler_status(path: Path) -> dict:
         return {"ok": False, "reason": "lfs_pointer", "pointer": True, "sha256": None,
                 "path": str(p), **_parse_pointer(head)}
     try:
-        size = p.stat().st_size
+        st = p.stat()
+        size = st.st_size
+        mtime_ns = st.st_mtime_ns
     except OSError as e:
         return {"ok": False, "reason": "unreadable", "pointer": False, "sha256": None,
                 "path": str(p), "error": str(e)[:200]}
     if size < MIN_REAL_BYTES:
         return {"ok": False, "reason": "too_small", "pointer": False, "sha256": None,
                 "path": str(p), "size": size}
-    h = hashlib.sha256()
-    try:
-        with p.open("rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                h.update(chunk)
-    except OSError as e:
-        return {"ok": False, "reason": "unreadable", "pointer": False, "sha256": None,
-                "path": str(p), "error": str(e)[:200]}
-    return {"ok": True, "reason": None, "pointer": False, "sha256": h.hexdigest(),
+    cache_key = (str(p.resolve()), size, mtime_ns)
+    digest = _HASH_CACHE.get(cache_key)
+    if digest is None:
+        h = hashlib.sha256()
+        try:
+            with p.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+        except OSError as e:
+            return {"ok": False, "reason": "unreadable", "pointer": False, "sha256": None,
+                    "path": str(p), "error": str(e)[:200]}
+        digest = h.hexdigest()
+        _HASH_CACHE[cache_key] = digest
+    import os
+
+    expected = (os.environ.get("GK_COMPILER_SHA256") or "").strip().lower()
+    if expected and digest.lower() != expected:
+        return {"ok": False, "reason": "hash_mismatch", "pointer": False, "sha256": digest,
+                "expected_sha256": expected, "path": str(p), "size": size}
+    return {"ok": True, "reason": None, "pointer": False, "sha256": digest,
             "path": str(p), "size": size}
 
 

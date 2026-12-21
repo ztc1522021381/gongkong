@@ -410,7 +410,7 @@ def _run(source: str, cycles: int, inj: dict) -> list[dict]:
     import run_plc
 
     TEST_DIR.mkdir(parents=True, exist_ok=True)
-    st = TEST_DIR / (hashlib.md5(source.encode("utf-8")).hexdigest()[:10] + ".st")
+    st = TEST_DIR / (hashlib.md5(source.encode("utf-8"), usedforsecurity=False).hexdigest()[:10] + ".st")
     st.write_text(source, encoding="utf-8")
     r = run_plc.simulate_in_subprocess(st, int(cycles), inj or {}, None)
     return r.get("trace") or []
@@ -442,13 +442,17 @@ def _targets_for(t: dict, spec: dict) -> list[str]:
     return [n for n in names if me and (strip(n) in me or me in strip(n))]
 
 
-def scenario_ok(trace: list[dict], rule) -> bool:
+def scenario_ok(trace: list[dict], rule, *, scan_ms: float | None = None) -> bool:
     """联锁的触发条件在轨迹里有没有真的成立过（成立不了 = 用例没把场景造出来，不能算程序的账）。
 
     rule 可以是结构化规则 dict，也可以是旧文本（走 parse_rule）。
     """
+    import verdict as _v
+
+    eff_scan_ms = float(scan_ms if scan_ms is not None else 10)
     if isinstance(rule, dict) and rule.get("trigger"):
-        scan_ms = 10
+        if scan_ms is None and rule.get("scan_ms"):
+            eff_scan_ms = float(rule["scan_ms"])
         trig = rule["trigger"]
         conds = trig.get("all_of") or trig.get("any_of") or []
         mode = "all_of" if "all_of" in trig else "any_of"
@@ -460,17 +464,13 @@ def scenario_ok(trace: list[dict], rule) -> bool:
             st = t["state"]
             res = []
             for c in conds:
-                v = st.get(c.get("tag"))
-                if v is None:
+                ok = _v.compare_value(st.get(c.get("tag")), c.get("op"), c.get("value"))
+                if ok is None:
                     return False
-                v = float(v) if isinstance(v, (int, float)) else v
-                op = c.get("op")
-                ref = float(c.get("value"))
-                res.append({"=": v == ref, "<>": v != ref, ">": v > ref, "<": v < ref,
-                            ">=": v >= ref, "<=": v <= ref}.get(op, False))
+                res.append(ok)
             hit = all(res) if mode == "all_of" else any(res)
             run = run + 1 if hit else 0
-            if hit and (not hold_ms or run * scan_ms >= hold_ms):
+            if hit and (not hold_ms or run * eff_scan_ms >= hold_ms):
                 return True
         return False
     p = parse_rule(rule or "")
@@ -479,13 +479,11 @@ def scenario_ok(trace: list[dict], rule) -> bool:
     cvar, op, cval, hold_s, _ = p
     run = 0
     for t in trace:
-        v = t["state"].get(cvar)
-        if v is None:
+        ok = _v.compare_value(t["state"].get(cvar), op, cval)
+        if ok is None:
             return False
-        v = float(v) if isinstance(v, (int, float)) else v
-        hit = {"=": v == cval, "<>": v != cval, ">": v > cval, "<": v < cval, ">=": v >= cval, "<=": v <= cval}[op]
-        run = run + 1 if hit else 0
-        if hit and (not hold_s or run >= hold_s * 100):
+        run = run + 1 if ok else 0
+        if ok and (not hold_s or run * eff_scan_ms >= hold_s * 1000.0):
             return True
     return False
 
@@ -593,7 +591,7 @@ def run_tests(source: str, tests: list[dict], spec: dict | None = None) -> list[
                             extra.append(c["tag"])
                 muts = _mutants(source, tags, extra_tags=extra)
                 killed = 0; tried = 0
-                for label, msrc in muts:
+                for _label, msrc in muts:
                     try:
                         tr2 = _run(msrc, cycles, t.get("injections") or {})
                         ok2, _ = _check(tr2, t.get("expect") or {})

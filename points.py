@@ -81,7 +81,7 @@ def extract_logic(source: str, state_var: str, inputs: list[str], outputs: list[
     body = _strip_comments(source)
     body_no_vars = re.sub(r"\bVAR\b.*?\bEND_VAR\b", "", body, flags=re.S | re.I)
     stmts = _statements(body_no_vars)
-    in_set, out_set = set(inputs), set(outputs)
+    out_set = set(outputs)
     state_var = state_var or "state"
 
     # ---- 最外层 CASE 分支（用栈跳过嵌套 CASE）----
@@ -422,29 +422,16 @@ def point_changes(trace: list[dict], tags: list[str], limit: int = 40) -> list[d
 
 
 def _num(v):
-    if isinstance(v, bool):
-        return 1.0 if v else 0.0
-    if isinstance(v, (int, float)):
-        return float(v)
-    return None
+    import verdict as _v
 
-
-_CMP = {
-    "=": lambda a, b: a == b, "<>": lambda a, b: a != b,
-    ">": lambda a, b: a > b, "<": lambda a, b: a < b,
-    ">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b,
-}
+    return _v.to_finite_num(v)
 
 
 def _cmp_cond(state: dict, cond: dict):
-    """返回 True/False；变量不在轨迹里返回 None（调用方必须显式处理，不能当 False）。"""
-    v = _num(state.get(cond.get("tag")))
-    if v is None:
-        return None
-    op = cond.get("op")
-    if op not in _CMP:
-        return None
-    return _CMP[op](v, float(cond.get("value")))
+    """返回 True/False；变量不在轨迹里或非有限返回 None（调用方必须显式处理，不能当 False）。"""
+    import verdict as _v
+
+    return _v.compare_value(state.get(cond.get("tag")), cond.get("op"), cond.get("value"))
 
 
 def _trigger_hit(state: dict, trig: dict):
@@ -463,18 +450,25 @@ def _trigger_hit(state: dict, trig: dict):
 
 
 def _expect_fails(state: dict, exp: dict) -> list[dict]:
+    """按期望条件自己的比较符 op 校验（复用 verdict.compare_value，支持所有 OPS 与 REAL 容差）。"""
+    import verdict as _v
+
     fails = []
     for c in exp.get("all_of") or []:
-        got = state.get(c.get("tag"))
+        tag = c.get("tag")
+        op = c.get("op", "=")
+        got = state.get(tag)
         want = c.get("value")
-        gi, wi = _num(got), _num(want)
-        if gi is None or gi != wi:
-            fails.append({"tag": c.get("tag"), "expected": want, "actual": got})
+        ok = _v.compare_value(got, op, want)
+        if ok is not True:
+            fails.append({"tag": tag, "op": op, "expected": want, "actual": got})
     return fails
 
 
 def _scope_state(scope: dict | None, prev_state: dict | None, cur_state: dict, sv: str):
-    """作用域是否成立。返回 (in_scope, error)。error 非空 = 无法判定（state 变量不在轨迹里）。"""
+    """作用域是否成立。返回 (in_scope, error)。error 非空 = 无法判定（state 变量不在轨迹里或非有限）。"""
+    import verdict as _v
+
     t = (scope or {}).get("type", "any")
     if t == "any":
         return True, None
@@ -482,17 +476,22 @@ def _scope_state(scope: dict | None, prev_state: dict | None, cur_state: dict, s
     for s in (prev_state, cur_state):
         if not s:
             continue
-        v = s.get(sv)
-        if v is not None:
-            vals.append(v)
+        nv = _v.to_finite_num(s.get(sv))
+        if nv is not None:
+            vals.append(nv)
     if not vals:
-        return False, f"scope 需要状态变量 {sv}，但轨迹里没有它"
+        return False, f"scope 需要状态变量 {sv}，但轨迹里没有有效的有限值"
     if t == "state_eq":
-        want = scope.get("state")
-        return any(int(v) == int(want) for v in vals), None
+        want = _v.to_finite_num(scope.get("state"))
+        if want is None:
+            return False, f"scope.state 非法：{scope.get('state')!r}"
+        return any(abs(v - want) <= _v.REAL_TOL for v in vals), None
     if t == "state_range":
-        lo, hi = scope.get("lo"), scope.get("hi")
-        return any(int(lo) <= int(v) <= int(hi) for v in vals), None
+        lo = _v.to_finite_num(scope.get("lo"))
+        hi = _v.to_finite_num(scope.get("hi"))
+        if lo is None or hi is None:
+            return False, f"scope range 非法：{scope.get('lo')!r}..{scope.get('hi')!r}"
+        return any(lo - _v.REAL_TOL <= v <= hi + _v.REAL_TOL for v in vals), None
     return True, None
 
 
@@ -598,6 +597,8 @@ def _evaluate_one(rule: dict, kind: str, trace: list[dict], spec: dict, up_to: i
 
     ep_start: int | None = None
     fired = False
+    window_truncated = False
+    monitored_cycles = 0
     seen: list[int] = []
     for i, t in enumerate(trace):
         if up_to is not None and t["cycle"] > up_to:
@@ -616,6 +617,9 @@ def _evaluate_one(rule: dict, kind: str, trace: list[dict], spec: dict, up_to: i
             rec["parse_error"] = f"变量 {', '.join(str(m) for m in missing)} 不在程序轨迹里，这条规则永远触发不到"
             rec["state"] = _v.UNPARSEABLE
             return rec
+        if kind == "safety" and in_scope:
+            # 安全不变量：在作用域内且所有变量都有效观测到的周期，计入监视覆盖
+            monitored_cycles += 1
         if not hit:
             ep_start, fired = None, False
             continue
@@ -646,45 +650,61 @@ def _evaluate_one(rule: dict, kind: str, trace: list[dict], spec: dict, up_to: i
             rec["fails"].extend(f)
             continue
 
-        if fired:
-            continue
-        fired = True
-        if len(seen) < 20:
-            seen.append(t["cycle"])
         if timing == "within_ms":
+            if fired:
+                continue
+            fired = True
+            if len(seen) < 20:
+                seen.append(t["cycle"])
             span = int(within_ms // scan_ms) if scan_ms else 0
-            window = [trace[j]["state"] for j in range(i, min(len(trace), i + span + 1))]
+            end_idx = i + span + 1
+            truncated = end_idx > len(trace)
+            window = [trace[j]["state"] for j in range(i, min(len(trace), end_idx))]
             ok_cycle = next((k for k, s in enumerate(window) if not _expect_fails(s, exp)), None)
-            rec["expect_checked"] = True
-            if ok_cycle is None:
+            if ok_cycle is not None:
+                rec["expect_checked"] = True
+                rec["checks"].append({"cycle": t["cycle"], "trigger": _rule_trigger_desc(trig, st), "fails": []})
+            elif truncated:
+                # 窗口被轨迹末尾截断且尚未满足：记未覆盖，不误判为失败（除非之前已有失败）
+                window_truncated = True
+                rec["note"] = "within_ms 窗口被轨迹末尾截断，尚未完整观察到超时 → 记未覆盖"
+            else:
+                rec["expect_checked"] = True
                 f = _expect_fails(window[-1], exp)
                 rec["checks"].append({"cycle": t["cycle"], "trigger": _rule_trigger_desc(trig, st), "fails": f})
                 rec["fails"].extend(f)
-            else:
-                rec["checks"].append({"cycle": t["cycle"], "trigger": _rule_trigger_desc(trig, st), "fails": []})
             continue
 
-        # next_cycle：上升沿后检查一次
+        # next_cycle（持续保持型断言）：触发成立且存在下一周期时，每周期都检查下一周期输出；
+        # 绝不允许末尾周期触发把先前记录的 fails 洗成 UNCOVERED。
+        if not fired:
+            fired = True
+        if len(seen) < 20:
+            seen.append(t["cycle"])
         if i + 1 >= len(trace):
-            rec["trigger_seen_cycles"] = seen
-            rec["expect_checked"] = False
-            rec["state"] = _v.UNCOVERED
-            rec["parse_error"] = None
-            rec["note"] = "触发条件在最后一个周期成立，没有下一周期可检查 → 记未覆盖"
-            return rec
+            if not rec["expect_checked"] and not rec["fails"]:
+                rec["note"] = "触发条件在最后一个周期成立，没有下一周期可检查 → 记未覆盖"
+            continue
         f = _expect_fails(trace[i + 1]["state"], exp)
         rec["expect_checked"] = True
         rec["checks"].append({"cycle": t["cycle"], "trigger": _rule_trigger_desc(trig, st), "fails": f})
         rec["fails"].extend(f)
 
     rec["trigger_seen_cycles"] = seen
+    if kind == "safety" and not rec["fails"] and monitored_cycles > 0:
+        rec["expect_checked"] = True
+        rec["monitored_cycles"] = monitored_cycles
+        rec["note"] = f"安全不变量在作用域内连续监视 {monitored_cycles} 个周期，未出现违规"
     if rec["fails"]:
         rec["state"] = _v.EXECUTED_FAIL
+    elif window_truncated and not rec["expect_checked"]:
+        rec["state"] = _v.UNCOVERED
     elif rec["expect_checked"]:
         rec["state"] = _v.EXECUTED_PASS
     else:
         rec["state"] = _v.UNCOVERED
-        rec["note"] = "规则可解析，但本次轨迹里触发条件从未成立（含持续时间未满足）"
+        if not rec.get("note"):
+            rec["note"] = "规则可解析，但本次轨迹里触发条件从未成立（含持续时间未满足）"
     return rec
 
 
@@ -762,8 +782,8 @@ def merge_stimulus_rules(base_records: list[dict], test_results: list[dict]) -> 
             merged.append(rec)
             continue
 
-        bad_fail = [x for x in matched_recs if x[2].get("state") == _v.EXECUTED_FAIL]
-        if rec.get("state") == _v.EXECUTED_FAIL or bad_fail:
+        bad_fail = [x for x in matched_recs if x[2].get("state") == _v.EXECUTED_FAIL or x[2].get("fails")]
+        if rec.get("state") == _v.EXECUTED_FAIL or rec.get("fails") or bad_fail:
             rec["state"] = _v.EXECUTED_FAIL
             rec["expect_checked"] = True
             fails = list(rec.get("fails") or [])
@@ -794,7 +814,7 @@ def merge_stimulus_rules(base_records: list[dict], test_results: list[dict]) -> 
             merged.append(rec)
             continue
 
-        if rec.get("state") == _v.UNCOVERED and passed and not has_bad_scene:
+        if rec.get("state") == _v.UNCOVERED and not rec.get("fails") and passed and not has_bad_scene:
             rec["state"] = _v.EXECUTED_PASS
             rec["expect_checked"] = True
             checks = list(rec.get("checks") or [])

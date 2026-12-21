@@ -175,7 +175,26 @@ def st_var_decls(st_text: str, pou: str) -> list[tuple[str, str]]:
     return decls
 
 
-def bind_names(layout: PouLayout, ordered_names: list[str]) -> None:
+_UNSIGNED_ST_TYPES = frozenset({"BYTE", "USINT", "UINT", "WORD", "UDINT", "DWORD", "ULINT", "LWORD"})
+_SIGNED_ST_TYPES = frozenset({"SINT", "INT", "DINT", "LINT", "TIME"})
+
+
+def _struct_code_for_st_type(llvm_type: str, st_type: str, fallback: str) -> str:
+    st_u = (st_type or "").strip().upper()
+    if llvm_type == "i8":
+        if st_u in _SIGNED_ST_TYPES:
+            return "b"
+        return "B"
+    if llvm_type == "i16":
+        return "H" if st_u in _UNSIGNED_ST_TYPES else "h"
+    if llvm_type == "i32":
+        return "I" if st_u in _UNSIGNED_ST_TYPES else "i"
+    if llvm_type == "i64":
+        return "Q" if st_u in _UNSIGNED_ST_TYPES else "q"
+    return fallback
+
+
+def bind_names(layout: PouLayout, ordered_names: list[str], ordered_types: list[str] | None = None) -> None:
     vtable = 0
     for f in layout.fields:
         if f.llvm_type == "ptr" and f.name.startswith("field"):
@@ -193,8 +212,11 @@ def bind_names(layout: PouLayout, ordered_names: list[str]) -> None:
         raise ValueError(
             f"{layout.name}: {len(ordered_names)} ST vars vs {len(layout.fields)} IR members"
         )
-    for f, n in zip(targets, ordered_names):
+    types = ordered_types or [""] * len(ordered_names)
+    for f, n, t in zip(targets, ordered_names, types, strict=False):
         f.name = n
+        if t and f.nested is None:
+            f.code = _struct_code_for_st_type(f.llvm_type, t, f.code)
 
 
 def bind_tree(layout: PouLayout, st_text: str, _seen: frozenset[int] = frozenset()) -> None:
@@ -202,7 +224,8 @@ def bind_tree(layout: PouLayout, st_text: str, _seen: frozenset[int] = frozenset
     if id(layout) in _seen:
         return
     seen = _seen | {id(layout)}
-    bind_names(layout, [n for n, _ in st_var_decls(st_text, layout.name)])
+    decls = st_var_decls(st_text, layout.name)
+    bind_names(layout, [n for n, _ in decls], [t for _, t in decls])
     for f in layout.fields:
         if f.nested is not None:
             try:

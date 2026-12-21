@@ -113,7 +113,7 @@ async def run_one(task: dict, cfg: llm.LlmConfig, project: str | None = None) ->
     # 三态结论只读 simulate_st 返回的 verdict —— 不在这里自己算「通过」
     raw = last.get("verdict")
     if error or not sims:
-        verdict = V.UNDETERMINED if not sims else V.FAIL
+        verdict = V.UNDETERMINED
     elif raw in V.VERDICTS:
         verdict = raw
     else:

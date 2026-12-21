@@ -28,7 +28,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import os
 import re
+import secrets
 import time
 from pathlib import Path
 
@@ -60,10 +63,44 @@ KINDS = ("interlock", "safety")
 ACCEPTANCE_VERSION = 2
 
 # 旧散文的解析正则（只用于把老规则迁移成结构化，判定本身只读结构化字段）
-_LEGACY_COND = re.compile(r"([A-Za-z_]\w*)\s*(=|<>|>|<|>=|<=)\s*([\d.]+)\s*(?:持续\s*(\d+)s?)?\s*→")
-_LEGACY_EXPECT = re.compile(r"([A-Za-z_]\w*)\s*=\s*([01])\b")
-_LEGACY_WHEN_EQ = re.compile(r"^state\s*=\s*(\d+)$", re.I)
-_LEGACY_WHEN_RANGE = re.compile(r"^state\s+(\d+)\s*[–\-~]\s*(\d+)$", re.I)
+# 严格限定合法数值格式，支持负数，拒绝 1.2.3 这类非法串
+_LEGACY_COND = re.compile(
+    r"([A-Za-z_]\w*)\s*(=|<>|>|<|>=|<=)\s*(-?\d+(?:\.\d+)?)\s*(?:持续\s*(\d+)s?)?\s*→"
+)
+_LEGACY_EXPECT = re.compile(r"([A-Za-z_]\w*)\s*(=|<>|>|<|>=|<=)\s*(-?\d+(?:\.\d+)?)\b")
+_LEGACY_WHEN_EQ = re.compile(r"^state\s*=\s*(-?\d+)$", re.I)
+_LEGACY_WHEN_RANGE = re.compile(r"^state\s+(-?\d+)\s*[–\-~]\s*(-?\d+)$", re.I)
+
+REAL_TOL = 1e-9
+
+
+def to_finite_num(v) -> float | None:
+    """把数值/布尔转为有限 float；NaN / inf / 非数值返回 None。"""
+    if isinstance(v, bool):
+        return 1.0 if v else 0.0
+    if isinstance(v, (int, float)):
+        f = float(v)
+        return f if math.isfinite(f) else None
+    return None
+
+
+def compare_value(actual, op: str | None, expected, *, tol: float = REAL_TOL) -> bool | None:
+    """全仓唯一比较器（带有限值检查与 REAL 容差）。变量缺失/非有限/操作符非法返回 None。"""
+    a = to_finite_num(actual)
+    b = to_finite_num(expected)
+    if a is None or b is None or op not in OPS:
+        return None
+    if op == "=":
+        return abs(a - b) <= tol
+    if op == "<>":
+        return abs(a - b) > tol
+    if op == ">":
+        return a > b + tol
+    if op == "<":
+        return a < b - tol
+    if op == ">=":
+        return a >= b - tol
+    return a <= b + tol  # <=
 
 
 # --------------------------------------------------------- 结构化校验 -------
@@ -78,8 +115,8 @@ def _bad_cond(c, tags: set[str], state_var: str, where: str, name: str) -> str |
     if c.get("op") not in OPS:
         return f"「{name}」{where} 的比较符 {c.get('op')!r} 不在允许集合 {OPS}"
     val = c.get("value")
-    if isinstance(val, bool) or not isinstance(val, (int, float)):
-        return f"「{name}」{where} 的 value 必须是数字"
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+        return f"「{name}」{where} 的 value 必须是有限数字"
     return None
 
 
@@ -192,11 +229,26 @@ def legacy_to_structured(rule: dict) -> dict | None:
     m = _LEGACY_COND.search(text)
     if not m:
         return None
-    cvar, op, cval, cdur = m.group(1), m.group(2), float(m.group(3)), m.group(4)
-    right = text.split("→", 1)[1] if "→" in text else ""
-    exps = _LEGACY_EXPECT.findall(right)
-    if not exps:
+    try:
+        cval = float(m.group(3))
+    except ValueError:
         return None
+    if not math.isfinite(cval):
+        return None
+    cvar, op, cdur = m.group(1), m.group(2), m.group(4)
+    right = text.split("→", 1)[1] if "→" in text else ""
+    exps_raw = _LEGACY_EXPECT.findall(right)
+    if not exps_raw:
+        return None
+    exps = []
+    for v, eop, xs in exps_raw:
+        try:
+            xv = float(xs)
+        except ValueError:
+            return None
+        if not math.isfinite(xv):
+            return None
+        exps.append({"tag": v, "op": eop, "value": int(xv) if xv.is_integer() else xv})
     when = (rule.get("when") or "any").strip()
     scope: dict = {"type": "any"}
     m_eq = _LEGACY_WHEN_EQ.match(when)
@@ -216,7 +268,7 @@ def legacy_to_structured(rule: dict) -> dict | None:
         },
         "expect": {
             "timing": "next_cycle",
-            "all_of": [{"tag": v, "op": "=", "value": int(x)} for v, x in exps],
+            "all_of": exps,
         },
         "action_hint": rule.get("action") or "",
         "severity": rule.get("severity") or ("safety" if rule.get("kind") == "safety" else "interlock"),
@@ -338,44 +390,61 @@ def decide_verdict(
         return {"verdict": UNDETERMINED, "reasons": ["rules_empty:空规则集不能判通过（至少需 1 条已执行通过的规则）"]}
 
     for r in rules or []:
-        if r.get("state") == EXECUTED_FAIL:
+        if not isinstance(r, dict):
+            reasons.append("rule_invalid_entry")
+            continue
+        if r.get("state") == EXECUTED_FAIL or r.get("fails"):
             reasons.append(f"rule_failed:{r.get('name')}")
     if reasons:
         return {"verdict": FAIL, "reasons": reasons}
 
+    # 白名单好状态：除 executed_pass 以外的任何状态（unparseable/uncovered/None/未知字符串）一律未判定
     for r in rules or []:
-        if r.get("state") == UNPARSEABLE:
+        st = r.get("state")
+        if st == UNPARSEABLE:
             reasons.append(f"rule_unparseable:{r.get('name')}")
-        elif r.get("state") == UNCOVERED:
+        elif st == UNCOVERED:
             reasons.append(f"rule_uncovered:{r.get('name')}")
+        elif st != EXECUTED_PASS:
+            reasons.append(f"rule_unknown_state:{r.get('name')}:{st!r}")
     if reasons:
         return {"verdict": UNDETERMINED, "reasons": reasons}
 
     comp = compiler or {}
-    if not comp.get("ok"):
+    if not comp.get("ok") or comp.get("pointer") or comp.get("compiler_lfs_pointer"):
         reasons.append(f"compiler_unavailable:{comp.get('reason') or 'missing'}")
+    elif not comp.get("sha256"):
+        reasons.append("compiler_hash_missing:编译器 sha256 未记录")
 
     sc = scenes or {}
     if not sc.get("ran"):
         reasons.append(f"tests_missing:{sc.get('reason') or '未执行场景用例'}")
     else:
-        bad = [r for r in sc.get("results") or [] if r.get("verdict") != "pass"]
-        for r in bad:
-            reasons.append(f"scene_{r.get('verdict')}:{r.get('name')}")
-        weak = [r for r in sc.get("results") or [] if r.get("verdict") == "pass" and not (r.get("killed") or 0)]
-        for r in weak:
-            reasons.append(f"mutant_weak:{r.get('name')}")
+        sc_results = sc.get("results")
+        if not isinstance(sc_results, list) or not sc_results:
+            reasons.append("tests_empty:场景用例结果为空")
+        else:
+            bad = [r for r in sc_results if r.get("verdict") != "pass"]
+            for r in bad:
+                reasons.append(f"scene_{r.get('verdict')}:{r.get('name')}")
+            weak = [r for r in sc_results if r.get("verdict") == "pass" and not (r.get("killed") or 0)]
+            for r in weak:
+                reasons.append(f"mutant_weak:{r.get('name')}")
         mut = sc.get("mutants") or {}
         if mut.get("tried", 0) == 0:
             reasons.append("mutants_not_tried:无法生成变异，用例判别力未验证")
         elif mut.get("killed", 0) == 0:
             reasons.append("mutants_all_survived:变异全灭")
 
-    if validate_ok is False:
-        reasons.append("validate_failed")
-    if consistency_ok is False:
-        reasons.append(f"consistency_failed:{consistency_error or '点表与代码不一致'}")
-    if not agent_ok:
+    if validate_ok is not True:
+        reasons.append("validate_failed" if validate_ok is False else "validate_missing")
+    if consistency_ok is not True:
+        reasons.append(
+            f"consistency_failed:{consistency_error or '点表与代码不一致'}"
+            if consistency_ok is False
+            else "consistency_missing"
+        )
+    if agent_ok is not True:
         reasons.append("agent_not_finished")
 
     if reasons:
@@ -401,7 +470,7 @@ def sha256_text(text: str) -> str:
 
 def new_run_id(project_id: str, started: float | None = None) -> str:
     t = time.gmtime(started if started is not None else time.time())
-    tail = hashlib.sha1(f"{project_id}|{time.time()}|{id(t)}".encode()).hexdigest()[:4]
+    tail = secrets.token_hex(6)
     return f"{time.strftime('%Y%m%dT%H%M%SZ', t)}-{project_id}-{tail}"
 
 
@@ -454,11 +523,18 @@ def build_acceptance(
 
 
 def write_acceptance(root: Path, pkg: dict) -> Path:
-    """落盘 out/runs/<run_id>/acceptance.json（只追加，按 run_id 归档）。"""
+    """落盘 out/runs/<run_id>/acceptance.json（只追加，拒绝覆盖既有验收包）。"""
     d = Path(root) / "out" / "runs" / pkg["run_id"]
     d.mkdir(parents=True, exist_ok=True)
     p = d / "acceptance.json"
-    p.write_text(json.dumps(pkg, ensure_ascii=False, indent=2), encoding="utf-8")
+    text = json.dumps(pkg, ensure_ascii=False, indent=2)
+    with p.open("x", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+        fh.flush()
+        try:
+            os.fsync(fh.fileno())
+        except OSError:
+            pass
     return p
 
 
