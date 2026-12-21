@@ -17,7 +17,6 @@ import mcp_client
 import points
 import registry
 import replay
-import results as R
 import skills
 import specgen
 import threshold_search as tune_mod
@@ -25,7 +24,6 @@ import trend as signal_mod
 
 from . import state
 from .history import compute_stats, read_history
-from .state import JOBS_LOCK
 
 ROOT = Path(__file__).resolve().parent.parent
 LLM_JSON = ROOT / "config" / "llm.json"
@@ -151,7 +149,6 @@ def auth_role(body: dict, ctx=None) -> dict:
 def auth_me(params: dict, ctx) -> dict:
     """当前身份与余额。"""
     from . import credits as C
-    from . import identity as I
     from . import llm_scope
 
     scope = llm_scope.current_scope(str(ROOT))
@@ -166,10 +163,40 @@ def auth_me(params: dict, ctx) -> dict:
     }
 
 
+# 登录失败限速（防暴力破解）
+_LOGIN_LOCK = threading.Lock()
+_LOGIN_FAILS: dict[str, list[float]] = {}
+_LOGIN_WINDOW_S = 300.0
+_LOGIN_MAX_FAILS = 5
+
+
+def _check_login_rate(key: str) -> None:
+    now = time.time()
+    with _LOGIN_LOCK:
+        hits = [t for t in _LOGIN_FAILS.get(key, []) if now - t < _LOGIN_WINDOW_S]
+        _LOGIN_FAILS[key] = hits
+        if len(hits) >= _LOGIN_MAX_FAILS:
+            raise PermissionError("登录失败次数过多，请 5 分钟后再试")
+
+
+def _record_login_fail(key: str) -> None:
+    now = time.time()
+    with _LOGIN_LOCK:
+        hits = [t for t in _LOGIN_FAILS.get(key, []) if now - t < _LOGIN_WINDOW_S]
+        hits.append(now)
+        _LOGIN_FAILS[key] = hits
+
+
+def _clear_login_fail(key: str) -> None:
+    with _LOGIN_LOCK:
+        _LOGIN_FAILS.pop(key, None)
+
+
 def auth_login(body: dict, user_agent: str = "") -> tuple[dict, str]:
     """登录。成功返回 (payload, Set-Cookie 头)，失败抛 PermissionError。
 
-    失败时不区分「租户不存在」「用户不存在」「口令错」—— 避免枚举。
+    失败时不区分「租户不存在」「用户不存在」「口令错」—— 避免枚举；
+    并做按 (tenant, username) 的失败限速与失败审计。
     """
     from . import identity as I
 
@@ -178,14 +205,22 @@ def auth_login(body: dict, user_agent: str = "") -> tuple[dict, str]:
     password = body.get("password") or ""
     if not username or not password:
         raise ValueError("用户名和口令不能为空")
+    rl_key = f"{tenant}:{username}".lower()
+    _check_login_rate(rl_key)
     uid = I.authenticate(tenant, username, password)
     if uid is None:
+        _record_login_fail(rl_key)
+        I.audit(I.Context(tenant, "unknown", "login-fail", is_anonymous=True, role=I.ROLE_USER),
+                "login_failed", username, "登录失败")
         raise PermissionError("租户、用户名或口令不对")
+    _clear_login_fail(rl_key)
     role = I.get_user_role(uid)
     sid = I.create_session(tenant, uid, user_agent)
     cookie = (f"{I.SESSION_COOKIE}={sid}; Path=/; HttpOnly; SameSite=Lax; "
               f"Max-Age={int(I.SESSION_TTL)}")
-    ctx = I.Context(tenant, uid, sid, role=role)
+    # 响应体内绝不回传原始 session_id（保护 HttpOnly 会话令牌）
+    safe_sid = I._session_key(sid)[:16]
+    ctx = I.Context(tenant, uid, safe_sid, role=role)
     I.audit(ctx, "login", username, f"登录成功（{I.ROLE_LABELS[role]}）")
     return {"ok": True, "context": ctx.as_dict()}, cookie
 
@@ -438,6 +473,8 @@ def mcp_config_save(body: dict) -> dict:
     from . import identity as I
 
     ctx = _ctx(body)
+    if "_ctx" in body and I.normalize_role(getattr(ctx, "role", I.ROLE_USER)) != I.ROLE_ADMIN:
+        raise PermissionError("当前为普通用户，无权修改 MCP / 烧录配置")
     tid = getattr(ctx, "tenant_id", I.DEFAULT_TENANT)
     before_bridge = mcp_client.load_bridge_config(ROOT, tenant_id=tid)
     before_servers = {s.id: s.to_dict() for s in mcp_client.load_mcp_servers(ROOT, tenant_id=tid)}
@@ -512,6 +549,8 @@ def mcp_test(body: dict) -> dict:
     if not sid_target:
         raise ValueError("缺少已保存的 MCP 服务 id")
     ctx = _ctx(body)
+    if "_ctx" in body and I.normalize_role(getattr(ctx, "role", I.ROLE_USER)) != I.ROLE_ADMIN:
+        raise PermissionError("当前为普通用户，无权修改 MCP / 烧录配置")
     tid = getattr(ctx, "tenant_id", I.DEFAULT_TENANT)
     raw = None
     for s in mcp_client.load_mcp_servers(ROOT, tenant_id=tid):
@@ -624,8 +663,51 @@ def task_save(body: dict) -> dict:
     return {"ok": True, "id": pid}
 
 
+def flash_approvals_list(params: dict | None = None) -> dict:
+    """列出当前租户的真机烧录审批单（仅管理员）。"""
+    from . import flash_approvals as FA
+    from . import identity as I
+
+    ctx = _ctx(params)
+    tid = getattr(ctx, "tenant_id", I.DEFAULT_TENANT)
+    include_closed = str((params or {}).get("all") or "").strip() in ("1", "true", "yes")
+    return {"approvals": FA.list_approvals(tid, include_closed=include_closed)}
+
+
+def flash_approve(body: dict) -> dict:
+    """管理员一次性批准指定烧录审批单（绑定固件 SHA-256 与探针序列号）。"""
+    from . import flash_approvals as FA
+    from . import identity as I
+
+    ctx = _ctx(body)
+    if I.normalize_role(getattr(ctx, "role", I.ROLE_USER)) != I.ROLE_ADMIN:
+        raise PermissionError("仅管理员可批准真机烧录审批单")
+    aid = str(body.get("id") or "").strip()
+    if not aid:
+        raise ValueError("缺少审批单 id")
+    rec = FA.approve(aid, tenant_id=ctx.tenant_id, user_id=ctx.user_id)
+    I.audit(ctx, "flash_approve", aid, f"{rec['action']} {rec['path']} sha256={rec['file_sha256'][:16]}")
+    return {"ok": True, "approval": rec}
+
+
+def flash_deny(body: dict) -> dict:
+    """管理员拒绝指定烧录审批单。"""
+    from . import flash_approvals as FA
+    from . import identity as I
+
+    ctx = _ctx(body)
+    if I.normalize_role(getattr(ctx, "role", I.ROLE_USER)) != I.ROLE_ADMIN:
+        raise PermissionError("仅管理员可拒绝真机烧录审批单")
+    aid = str(body.get("id") or "").strip()
+    if not aid:
+        raise ValueError("缺少审批单 id")
+    rec = FA.deny(aid, tenant_id=ctx.tenant_id, user_id=ctx.user_id)
+    I.audit(ctx, "flash_deny", aid, f"{rec['action']} {rec['path']}")
+    return {"ok": True, "approval": rec}
+
+
 def spec_draft_start(body: dict) -> dict:
-    """题面 → LLM 结构化草案：后台线程跑，前端轮询 /api/spec/draft/status，可取消。"""
+    """题面 → LLM 结构化草案：后台线程跑，前端轮询 /api/spec/draft/status，使用共享对象与 Event 取消。"""
     pid = _pid(body.get("id"))
     src = registry.load_source(pid)
     cur = registry.load_spec(pid)
@@ -635,24 +717,31 @@ def spec_draft_start(body: dict) -> dict:
     if (body.get("text") or "").strip():
         registry.save_task_text(pid, body["text"])
     sid = _sid(body)
-    old = state.get_job(sid, pid)
-    if old and not old.get("done"):
+    old = state.get_job_ref(sid, pid)
+    if old and not old.get("done") and not old.get("cancelled"):
         return {"error": "这个项目正在生成，等它完成或先取消", "conflict": True}
-    job = {"pid": pid, "t0": time.time(), "done": False, "cancelled": False, "draft": None, "error": None}
+    cancel_ev = threading.Event()
+    job = {
+        "pid": pid, "t0": time.time(), "done": False, "cancelled": False,
+        "cancel_event": cancel_ev, "draft": None, "diff": None, "error": None,
+    }
     state.set_job(sid, pid, job)
 
-    def _work(job=job, pid=pid, text=text, src=src, cur=cur):
+    def _work(job=job, cancel_ev=cancel_ev, pid=pid, text=text, src=src, cur=cur):
         try:
             draft = specgen.draft_from_task(text, src, cur)
-            if job["cancelled"]:
-                return
-            registry.save_draft(pid, draft)
-            job["draft"] = draft
-            job["diff"] = specgen.diff_sections(cur, draft)
+            with state.JOBS_LOCK:
+                if cancel_ev.is_set() or job.get("cancelled"):
+                    return
+                registry.save_draft(pid, draft)
+                job["draft"] = draft
+                job["diff"] = specgen.diff_sections(cur, draft)
         except Exception as e:  # noqa: BLE001 - 模型/JSON 错误原样回给界面
-            job["error"] = f"{type(e).__name__}: {str(e)[:300]}"
+            with state.JOBS_LOCK:
+                job["error"] = f"{type(e).__name__}: {str(e)[:300]}"
         finally:
-            job["done"] = True
+            with state.JOBS_LOCK:
+                job["done"] = True
 
     threading.Thread(target=_work, daemon=True).start()
     return {"ok": True}
@@ -661,11 +750,8 @@ def spec_draft_start(body: dict) -> dict:
 def spec_draft_cancel(body: dict) -> dict:
     pid = body.get("id") or ""
     sid = _sid(body)
-    job = state.get_job(sid, pid)
-    if job and not job.get("done"):
-        job["cancelled"] = True
-        state.set_job(sid, pid, job)
-    return {"ok": True}
+    cancelled = state.cancel_job(sid, pid)
+    return {"ok": True, "cancelled": cancelled}
 
 
 def spec_draft_clear(body: dict) -> dict:
@@ -770,7 +856,7 @@ def code_save(body: dict) -> dict:
     return {"ok": True, "id": pid}
 
 
-def code_action(act: str, body: dict) -> dict:
+def code_action(act: str, body: dict, ctx=None) -> dict:
     """接受 / 回滚 / 恢复。
 
     闸门（平台化方案 4.11）：
@@ -780,16 +866,13 @@ def code_action(act: str, body: dict) -> dict:
     """
     import verdict as V
 
+    from . import identity as I
     from . import store
 
     pid = _pid(body.get("id") or body.get("task"))
-    ctx = _ctx(body)
+    eff_ctx = ctx or _ctx(body)
     if act == "accept":
-        # 只读服务端留档的验收包；请求体里的 acceptance 一律忽略（可伪造）。
-        # 必须走 store（按租户）—— runner 写的是 out/tenants/<tenant>/runs/，
-        # 用 verdict.latest_acceptance 找 out/runs/ 会返回 None，
-        # 结果是闸门形同虚设：code_sha256 比对被静默跳过。
-        pkg = store.latest_acceptance(ctx, pid)
+        pkg = store.latest_acceptance(eff_ctx, pid)
         cand = registry.agent_source(pid)
         if cand is not None and pkg:
             want = (pkg.get("artifacts") or {}).get("code_sha256")
@@ -799,10 +882,14 @@ def code_action(act: str, body: dict) -> dict:
                     "候选版与验收包不是同一份代码：验收包 code_sha256="
                     f"{want[:16]}…，当前 agent.st={got[:16]}…。重新跑一次再接受。"
                 )
-        r = registry.accept_agent_code(pid, force=bool(body.get("force")), gate=pkg)
+        r = registry.accept_agent_code(
+            pid, force=bool(body.get("force")), gate=pkg, tenant_id=getattr(eff_ctx, "tenant_id", None)
+        )
+        I.audit(eff_ctx, "code_accept", pid, f"forced={bool(body.get('force'))}")
     else:
         fn = {"rollback": registry.rollback_agent_code, "restore": registry.restore_backup}[act]
         r = fn(pid)
+        I.audit(eff_ctx, f"code_{act}", pid, act)
     sid = _sid(body)
     state.pop_code(sid, pid)
     state.discard_view_base(sid, pid)
@@ -842,6 +929,7 @@ GET_ROUTES = {
     "/api/signal/scan": signal_scan,
     "/api/tune/state": rsi_state,
     "/api/mcp/config": mcp_config,
+    "/api/flash/approvals": flash_approvals_list,
 }
 
 POST_ROUTES = {
@@ -852,6 +940,8 @@ POST_ROUTES = {
     "/api/run/cancel": run_cancel,
     "/api/mcp/config": mcp_config_save,
     "/api/mcp/test": mcp_test,
+    "/api/flash/approve": flash_approve,
+    "/api/flash/deny": flash_deny,
     "/api/replay": replay_run,
     "/api/signal/analyze": signal_analyze,
     "/api/signal/inject": signal_inject,
@@ -876,21 +966,24 @@ POST_ROUTES = {
     "/api/project/delete": project_delete,
 }
 for _act in ("accept", "rollback", "restore"):
-    POST_ROUTES["/api/code/" + _act] = (lambda act: (lambda body, ctx=None: code_action(act, body)))(_act)
+    POST_ROUTES["/api/code/" + _act] = (lambda act: (lambda body, ctx=None: code_action(act, body, ctx)))(_act)
 
-# 不需要身份的接口（登录前也要能访问）
+# 不需要身份的接口（登录前也可访问）
 PUBLIC_GET = frozenset({"/api/auth/status", "/api/directions"})
 PUBLIC_POST = frozenset({"/api/auth/login", "/api/auth/logout"})
 
 # 仅管理员可调用的读接口（普通用户一律 403 拦截，防止读取敏感配置/密钥）
 ADMIN_GET = frozenset({
     "/api/mcp/config",
+    "/api/flash/approvals",
 })
 
 # 仅管理员可调用的写接口（普通用户一律 403 拦截）
 ADMIN_POST = frozenset({
     "/api/mcp/config",
     "/api/mcp/test",
+    "/api/flash/approve",
+    "/api/flash/deny",
     "/api/llm/config",
     "/api/llm/config/reset",
     "/api/llm/test",

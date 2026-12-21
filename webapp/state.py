@@ -124,6 +124,12 @@ def discard_view_base(session_id: str | None, task_id: str) -> None:
 
 
 # ----------------------------------------------------------------- JOBS -----
+def get_job_ref(session_id: str | None, task_id: str) -> dict | None:
+    """返回共享作业对象引用（仅供内部在 cancel_event / 锁保护下读写）。"""
+    with JOBS_LOCK:
+        return _JOBS.get(_key(session_id, task_id))
+
+
 def get_job(session_id: str | None, task_id: str) -> dict | None:
     with JOBS_LOCK:
         j = _JOBS.get(_key(session_id, task_id))
@@ -133,6 +139,19 @@ def get_job(session_id: str | None, task_id: str) -> dict | None:
 def set_job(session_id: str | None, task_id: str, job: dict) -> None:
     with JOBS_LOCK:
         _JOBS[_key(session_id, task_id)] = job
+
+
+def cancel_job(session_id: str | None, task_id: str) -> bool:
+    """取消作业：直接置共享对象的 cancel_event 与 cancelled 标志，避免副本覆盖 bug。"""
+    with JOBS_LOCK:
+        j = _JOBS.get(_key(session_id, task_id))
+        if not j or j.get("done"):
+            return False
+        j["cancelled"] = True
+        ev = j.get("cancel_event")
+        if ev is not None:
+            ev.set()
+        return True
 
 
 def job_keys() -> list[tuple[str, str]]:

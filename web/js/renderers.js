@@ -157,7 +157,11 @@ RENDERERS.log = (a) => {
 /* ---------- diagram ---------- */
 RENDERERS.diagram = (a) => {
   const d = a.data;
-  if (d.format === "svg") return `<div class="rd-svg">${d.content}</div>`;   // 服务端已净化
+  if (d.format === "svg") {
+    // 使用 <img src="data:image/svg+xml,..."> 隔离 SVG：浏览器不会执行其中的脚本、事件或 animate/set
+    const uri = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(String(d.content || ""));
+    return `<div class="rd-svg"><img class="rd-svg-img" src="${esc(uri)}" alt="${esc(a.title || "diagram")}" style="max-width:100%;height:auto"/></div>`;
+  }
   return `<pre class="rd-pre rd-mermaid">${esc(d.content)}</pre>` +
     `<div class="rd-note">mermaid 源码（未渲染）：平台不引入第三方渲染库，避免 XSS 面。</div>`;
 };

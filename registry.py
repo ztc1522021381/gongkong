@@ -193,7 +193,7 @@ def check_rules(pid: str, spec: dict) -> dict:
     """保存前预检，不落盘。返回 {"errors": [...], "warnings": [...]}。"""
     import verdict
 
-    return dict(zip(("errors", "warnings"), verdict.validate_spec_rules(spec)))
+    return dict(zip(("errors", "warnings"), verdict.validate_spec_rules(spec), strict=False))
 
 
 def restore_spec(pid: str) -> dict:
@@ -226,7 +226,13 @@ def agent_source(pid: str) -> str | None:
     return _read(p) if p.exists() else None
 
 
-def _verify_acceptance_gate(pid: str, cand: str, pkg: dict | None) -> None:
+def _verify_acceptance_gate(
+    pid: str,
+    cand: str,
+    pkg: dict | None,
+    *,
+    tenant_id: str | None = None,
+) -> None:
     """校验接受候选版的验收包：必须真实落盘、结论 pass、项目一致、整包哈希与代码哈希匹配。"""
     import verdict
 
@@ -259,30 +265,28 @@ def _verify_acceptance_gate(pid: str, cand: str, pkg: dict | None) -> None:
     if not code_sha or code_sha != cand_sha:
         raise PermissionError("候选版与验收包不是同一份代码（code_sha256 不匹配），拒绝接受。")
 
-    # 必须在服务端落盘目录找到同一份验收包，拒绝仅由调用方在内存构造的 gate
+    # 必须在服务端落盘目录找到同一份验收包（严格限定当前租户，禁止跨租户扫目录）
     disk_roots = [HERE]
     try:
         from webapp import store as _store
 
         if Path(_store.ROOT) not in disk_roots:
             disk_roots.append(Path(_store.ROOT))
-    except Exception:  # noqa: BLE001
+    except ImportError:
         pass
     found_disk: Path | None = None
+    tid = (tenant_id or "default").strip() or "default"
     for root in disk_roots:
-        p1 = Path(root) / "out" / "runs" / run_id / "acceptance.json"
-        if p1.is_file():
-            found_disk = p1
-            break
-        tenants_dir = Path(root) / "out" / "tenants"
-        if tenants_dir.is_dir():
-            for td in tenants_dir.iterdir():
-                p2 = td / "runs" / run_id / "acceptance.json"
-                if p2.is_file():
-                    found_disk = p2
-                    break
-            if found_disk is not None:
+        cands = [
+            Path(root) / "out" / "tenants" / tid / "runs" / run_id / "acceptance.json",
+            Path(root) / "out" / "runs" / run_id / "acceptance.json",
+        ]
+        for cand_p in cands:
+            if cand_p.is_file():
+                found_disk = cand_p
                 break
+        if found_disk is not None:
+            break
     if found_disk is None:
         raise PermissionError(f"验收包 {run_id} 未在服务端落盘（拒绝未经 store 校验的 gate）。")
     try:
@@ -293,7 +297,13 @@ def _verify_acceptance_gate(pid: str, cand: str, pkg: dict | None) -> None:
         raise PermissionError("调用方传入的验收包与服务端落盘记录不一致，拒绝接受。")
 
 
-def accept_agent_code(pid: str, *, force: bool = False, gate: dict | None = None) -> dict:
+def accept_agent_code(
+    pid: str,
+    *,
+    force: bool = False,
+    gate: dict | None = None,
+    tenant_id: str | None = None,
+) -> dict:
     """接受候选版：main.st → main.st.bak，agent.st → main.st。
 
     闸门（改进方案 4.3）：最近一次 acceptance.verdict ≠ pass 时默认拒绝；
@@ -309,7 +319,7 @@ def accept_agent_code(pid: str, *, force: bool = False, gate: dict | None = None
     pkg = gate if gate is not None else verdict.latest_acceptance(HERE, pid)
     v = (pkg or {}).get("verdict")
     if not force:
-        _verify_acceptance_gate(pid, cand, pkg)
+        _verify_acceptance_gate(pid, cand, pkg, tenant_id=tenant_id)
     save_source(pid, cand)
     (project_dir(pid) / "agent.st").unlink(missing_ok=True)
     _append_accept_audit(pid, pkg, force)
@@ -449,12 +459,15 @@ def clear_draft(pid: str) -> None:
 def spec_hash(spec: dict) -> str:
     """点表/步序/联锁/安全规则/用例 的指纹：spec 改了，旧的用例结果就该标过期。"""
     key = {k: spec.get(k) for k in ("points", "steps", "interlocks", "safety", "tests", "state_var")}
-    return hashlib.md5(json.dumps(key, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:10]
+    return hashlib.md5(
+        json.dumps(key, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8"),
+        usedforsecurity=False,
+    ).hexdigest()[:10]
 
 
 def save_test_results(pid: str, results: list[dict], coverage: dict, code_source: str = "project", spec: dict | None = None) -> dict:
     rec = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "code_source": code_source,
-           "code_hash": hashlib.md5(load_source(pid).encode("utf-8")).hexdigest()[:10],
+           "code_hash": hashlib.md5(load_source(pid).encode("utf-8"), usedforsecurity=False).hexdigest()[:10],
            "code_is_candidate": code_source == "agent",
            "spec_hash": spec_hash(spec) if spec else None,
            "results": results, "coverage": coverage}

@@ -38,7 +38,7 @@ from tools import Tool, ToolResult, build_toolbox
 
 from . import state
 from .common import jsonable, task_meta
-from .history import AUDIT, append_history, read_history
+from .history import AUDIT, append_history
 from .state import LOOP
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -340,7 +340,7 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
         tid = getattr(ctx, "tenant_id", None)
         mcp_cfgs = _collect_mcp_configs(direction_id, tenant_id=tid)
         if mcp_cfgs:
-            mcp_mgr = mcp_client.McpManager(mcp_cfgs)
+            mcp_mgr = mcp_client.McpManager(mcp_cfgs, strict_allowlist=True, root=ROOT)
             mounted = await asyncio.to_thread(mcp_mgr.connect_all)
             if mounted or mcp_mgr.errors:
                 summary_parts = []
@@ -366,6 +366,7 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             bridge_cfg = mcp_client.load_bridge_config(ROOT, tenant_id=tid)
             box = _emb_bridge.build_embedded_toolbox(
                 work_dir, root_dir=ROOT, mcp_manager=mcp_mgr, bridge_cfg=bridge_cfg,
+                tenant_id=tid or "default",
             )
         else:
             # 显式传入编译器路径：缺编译器时不阻塞 ToolBox 初始化，收尾统一写未判定验收包
@@ -427,7 +428,7 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
         except concurrent.futures.CancelledError:
             q.put({"kind": "fatal", "message": "已手动停止 Agent 运行"})
             return
-        except TimeoutError:
+        except (TimeoutError, concurrent.futures.TimeoutError):
             # 超时就是未判定 —— 不再回放旧记录（那是比赛演示逻辑，工作台里会误导人）
             fut.cancel()
             timed_out = True
@@ -758,30 +759,34 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             # 所以回写前先比完成时间：只有「本次是该项目最新完成的运行」
             # 才写 agent.st；否则只归档（out/runs/ 里那份仍然完整）。
             try:
+                from io_util import atomic_write_text, path_lock
+
                 _writeback = True
                 from . import store as _st
-                rows = _st.list_runs(ctx, 5)
+                my_finished_ts = time.time()
+                rows = _st.list_runs(ctx, 10)
                 for r in rows:
-                    if r.get("project_id") == task_id and r.get("run_id") == run_id:
+                    if r.get("project_id") != task_id or r.get("run_id") == run_id:
                         continue
                     other = r.get("finished_at") or 0
-                    # finished_at 可能是 ISO 字符串，不能直接 float()
                     other_ts = 0.0
                     if isinstance(other, (int, float)):
                         other_ts = float(other)
                     elif isinstance(other, str):
                         other_ts = _st._parse_iso(other)
-                    if other_ts and other_ts > time.time():
+                    # 只有存在「比本次更晚完成」的运行才放弃回写，避免死代码 other_ts > time.time()
+                    if other_ts and my_finished_ts and other_ts > my_finished_ts:
                         _writeback = False
                         sys.stderr.write(
                             f"[web] 已有更新的运行完成，候选版只归档不回写：{r.get('run_id')}\n")
                         break
                 if _writeback and not is_embedded:
-                    for name in ("agent.st", "agent.prev.st.bak"):
-                        content = sandbox.read(name)
-                        if content:
-                            (registry.project_dir(task_id) / name).write_text(
-                                content, encoding="utf-8")
+                    proj_dir = registry.project_dir(task_id)
+                    with path_lock(proj_dir / "agent.st"):
+                        for name in ("agent.st", "agent.prev.st.bak"):
+                            content = sandbox.read(name)
+                            if content:
+                                atomic_write_text(proj_dir / name, content)
             except Exception as e:  # noqa: BLE001
                 sys.stderr.write(f"[web] 回写候选版失败：{type(e).__name__}: {e}\n")
             # 销毁单独一个 try —— 前面任何失败都不能让它跳过

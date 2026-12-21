@@ -27,9 +27,9 @@
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
-import json
 import os
 import secrets
 import sqlite3
@@ -128,6 +128,14 @@ def anonymous_context(session_id: str = "", role: str | None = None) -> Context:
 
 
 # ------------------------------------------------------------------ 库 -----
+_INIT_DONE_FOR: str | None = None
+
+
+def _session_key(raw_sid: str) -> str:
+    """数据库内只存会话令牌的 SHA-256 哈希，不存明文令牌。"""
+    return hashlib.sha256((raw_sid or "").encode("utf-8")).hexdigest()
+
+
 def _conn() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(str(DB_PATH), timeout=15, check_same_thread=False)
@@ -137,9 +145,26 @@ def _conn() -> sqlite3.Connection:
     return c
 
 
+@contextlib.contextmanager
+def _db():
+    c = _conn()
+    try:
+        yield c
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
+
+
 def init_db() -> None:
-    """建表。幂等。"""
-    with _LOCK, _conn() as c:
+    """建表。幂等；同一 DB_PATH 进程内仅初始化一次。"""
+    global _INIT_DONE_FOR
+    db_key = str(DB_PATH.resolve())
+    if _INIT_DONE_FOR == db_key and DB_PATH.exists():
+        return
+    with _LOCK, _db() as c:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS tenants (
             tenant_id   TEXT PRIMARY KEY,
@@ -212,6 +237,7 @@ def init_db() -> None:
         """)
         c.execute("INSERT OR IGNORE INTO tenants(tenant_id,name,created_at) VALUES(?,?,?)",
                   (DEFAULT_TENANT, "默认租户", time.time()))
+        _INIT_DONE_FOR = db_key
 
 
 # --------------------------------------------------------------- 口令 ------
@@ -278,48 +304,50 @@ def create_session(tenant_id: str, user_id: str, user_agent: str = "") -> str:
     init_db()
     sid = secrets.token_urlsafe(32)
     now = time.time()
-    with _LOCK, _conn() as c:
+    with _LOCK, _db() as c:
         c.execute(
             "INSERT INTO sessions(session_id,tenant_id,user_id,created_at,expires_at,user_agent)"
             " VALUES(?,?,?,?,?,?)",
-            (sid, tenant_id, user_id, now, now + SESSION_TTL, user_agent[:200]))
+            (_session_key(sid), tenant_id, user_id, now, now + SESSION_TTL, user_agent[:200]))
     return sid
 
 
 def get_user_role(user_id: str) -> str:
     """查账号所属角色，归一化为 admin / user。"""
     init_db()
-    with _conn() as c:
+    with _db() as c:
         row = c.execute("SELECT role FROM users WHERE user_id=?", (user_id,)).fetchone()
     return normalize_role(row["role"] if row else ROLE_USER)
 
 
 def resolve_session(session_id: str) -> Context | None:
-    """用 session cookie 换上下文。过期或不存在返回 None。"""
+    """用 session cookie 换上下文。过期、不存在或用户已删除均返回 None。"""
     if not session_id:
         return None
     init_db()
     now = time.time()
-    with _conn() as c:
+    sk = _session_key(session_id)
+    with _db() as c:
         row = c.execute(
             "SELECT s.tenant_id,s.user_id,s.expires_at,u.role"
-            " FROM sessions s LEFT JOIN users u ON u.user_id=s.user_id"
-            " WHERE s.session_id=?",
-            (session_id,)).fetchone()
+            " FROM sessions s INNER JOIN users u ON u.user_id=s.user_id"
+            " WHERE s.session_id=? OR s.session_id=?",
+            (sk, session_id)).fetchone()
         if not row:
             return None
         if row["expires_at"] < now:
-            c.execute("DELETE FROM sessions WHERE session_id=?", (session_id,))
+            c.execute("DELETE FROM sessions WHERE session_id=? OR session_id=?", (sk, session_id))
             return None
     return Context(tenant_id=row["tenant_id"], user_id=row["user_id"],
-                   session_id=session_id, is_anonymous=False,
+                   session_id=sk[:16], is_anonymous=False,
                    role=normalize_role(row["role"]))
 
 
 def destroy_session(session_id: str) -> None:
     init_db()
-    with _LOCK, _conn() as c:
-        c.execute("DELETE FROM sessions WHERE session_id=?", (session_id,))
+    sk = _session_key(session_id)
+    with _LOCK, _db() as c:
+        c.execute("DELETE FROM sessions WHERE session_id=? OR session_id=?", (sk, session_id))
 
 
 def gc_sessions() -> int:

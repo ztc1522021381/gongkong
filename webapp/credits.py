@@ -108,6 +108,42 @@ def precheck(ctx: I.Context, estimated: float = MIN_TO_START) -> float:
     return bal
 
 
+def reserve(ctx: I.Context, amount: float = MIN_TO_START, run_id: str | None = None) -> float:
+    """原子预占额度：单条 UPDATE ... WHERE balance >= ?，防止并发运行双花透支。"""
+    if ctx.is_anonymous:
+        return float("inf")
+    need = max(MIN_TO_START, min(float(amount), RUN_CAP))
+    _ensure(ctx)
+    now = time.time()
+    with I._LOCK, I._db() as c:
+        cur = c.execute(
+            "UPDATE credits SET balance=balance-?, updated_at=? WHERE tenant_id=? AND balance>=?",
+            (need, now, ctx.tenant_id, need),
+        )
+        if cur.rowcount == 0:
+            row = c.execute("SELECT balance FROM credits WHERE tenant_id=?", (ctx.tenant_id,)).fetchone()
+            raise InsufficientCredit(float(row["balance"]) if row else 0.0, need)
+        c.execute(
+            "INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,created_at)"
+            " VALUES(?,?,?,?,?,?)",
+            (ctx.tenant_id, ctx.user_id, -need, "运行预占", run_id, now),
+        )
+        return need
+
+
+def settle(ctx: I.Context, reserved: float, actual: float, reason: str, run_id: str | None = None) -> float:
+    """结算预占额度：退回多余部分或补扣差额（单次不超过 RUN_CAP）。"""
+    if ctx.is_anonymous:
+        return float("inf")
+    capped_actual = max(0.0, min(float(actual), RUN_CAP))
+    diff = float(reserved) - capped_actual
+    if abs(diff) < 1e-9:
+        return balance(ctx)
+    if diff > 0:
+        return grant(ctx, diff, f"{reason}（预占退回）", user_id=ctx.user_id)
+    return charge(ctx, -diff, f"{reason}（超预占补扣）", run_id=run_id)
+
+
 def tokens_to_credits(tokens: int) -> float:
     return max(0.0, float(tokens)) / TOKENS_PER_CREDIT
 

@@ -139,43 +139,50 @@ def run(task: str, source: str, cycles: int, injections: dict | None, plc_exe: P
 
 # ------------------------------------------------------------------ 台账 ----
 def _key(task: str, kind: str, name: str, detail: str) -> str:
-    return hashlib.sha1(f"{task}|{kind}|{name}|{detail}".encode()).hexdigest()[:16]
+    return hashlib.sha1(f"{task}|{kind}|{name}|{detail}".encode(), usedforsecurity=False).hexdigest()[:16]
 
 
 def log_faults(rows: list[dict]) -> int:
-    """写台账；同一 (task,kind,name,detail) 10 分钟内只记一次。"""
+    """写台账（加锁保护与 clear_faults 并发）；同一 (task,kind,name,detail) 10 分钟内只记一次。"""
+    from io_util import path_lock
+
     if not rows:
         return 0
-    FAULTS.parent.mkdir(parents=True, exist_ok=True)
-    recent: dict[str, float] = {}
-    if FAULTS.exists():
-        for line in FAULTS.read_text(encoding="utf-8").splitlines()[-300:]:
-            try:
-                r = json.loads(line)
-                recent[r["_k"]] = r["_t"]
-            except Exception:  # noqa: BLE001
-                continue
-    now = time.time()
-    n = 0
-    with FAULTS.open("a", encoding="utf-8") as fh:
-        for r in rows:
-            k = _key(r["task"], r["kind"], r.get("name", ""), r.get("detail", ""))
-            if now - recent.get(k, 0) < 600:
-                continue
-            row = dict(r)
-            row["at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            row["_k"] = k
-            row["_t"] = now
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-            n += 1
-    return n
+    with path_lock(FAULTS):
+        FAULTS.parent.mkdir(parents=True, exist_ok=True)
+        recent: dict[str, float] = {}
+        if FAULTS.exists():
+            for line in FAULTS.read_text(encoding="utf-8").splitlines()[-300:]:
+                try:
+                    r = json.loads(line)
+                    recent[r["_k"]] = r["_t"]
+                except Exception:  # noqa: BLE001
+                    continue
+        now = time.time()
+        n = 0
+        with FAULTS.open("a", encoding="utf-8") as fh:
+            for r in rows:
+                k = _key(r["task"], r["kind"], r.get("name", ""), r.get("detail", ""))
+                if now - recent.get(k, 0) < 600:
+                    continue
+                row = dict(r)
+                row["at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                row["_k"] = k
+                row["_t"] = now
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                n += 1
+        return n
 
 
 def read_faults(task: str | None = None, limit: int = 200) -> list[dict]:
+    from io_util import path_lock
+
     if not FAULTS.exists():
         return []
+    with path_lock(FAULTS):
+        raw_lines = FAULTS.read_text(encoding="utf-8").splitlines()
     rows = []
-    for line in FAULTS.read_text(encoding="utf-8").splitlines():
+    for line in raw_lines:
         try:
             r = json.loads(line)
         except json.JSONDecodeError:
@@ -189,22 +196,25 @@ def read_faults(task: str | None = None, limit: int = 200) -> list[dict]:
 
 
 def clear_faults(task: str | None = None) -> int:
-    """清台账；给了 task 只清该题。返回删掉的行数。"""
-    if not FAULTS.exists():
-        return 0
-    lines = FAULTS.read_text(encoding="utf-8").splitlines()
-    keep, n = [], 0
-    for line in lines:
-        try:
-            r = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if task is None or r.get("task") == task:
-            n += 1
-            continue
-        keep.append(line)
-    FAULTS.write_text("\n".join(keep) + ("\n" if keep else ""), encoding="utf-8")
-    return n
+    """清台账（加锁 + 原子写）；给了 task 只清该题。返回删掉的行数。"""
+    from io_util import atomic_write_text, path_lock
+
+    with path_lock(FAULTS):
+        if not FAULTS.exists():
+            return 0
+        lines = FAULTS.read_text(encoding="utf-8").splitlines()
+        keep, n = [], 0
+        for line in lines:
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if task is None or r.get("task") == task:
+                n += 1
+                continue
+            keep.append(line)
+        atomic_write_text(FAULTS, "\n".join(keep) + ("\n" if keep else ""))
+        return n
 
 
 def rows_from_summary(task: str, summary: dict, source: str = "replay") -> list[dict]:

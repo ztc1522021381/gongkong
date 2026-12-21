@@ -83,7 +83,6 @@ def _deepseek(base_url: str, api_key: str) -> dict:
         "currency": i.get("currency") or "CNY",
         "granted": i.get("granted_balance"),
         "topped_up": i.get("topped_up_balance"),
-        "raw": d,
     }
 
 
@@ -98,7 +97,6 @@ def _moonshot(base_url: str, api_key: str) -> dict:
         "available": True,
         "total": data.get("available_balance"),
         "currency": "CNY",
-        "raw": d,
     }
 
 

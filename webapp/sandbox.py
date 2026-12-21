@@ -38,11 +38,9 @@
 """
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import tempfile
-import threading
 import time
 from pathlib import Path
 
@@ -105,11 +103,11 @@ class Sandbox:
             src = self.source_dir / name
             if src.is_file():
                 shutil.copy2(src, self.path / name)
-        # 目录（嵌入式方向需要 lib/ src/ test/）
+        # 目录（嵌入式方向需要 lib/ src/ test/）：symlinks=True 防止跟随符号链接拷贝工作区外文件
         for d in SOURCE_DIRS:
             src = self.source_dir / d
-            if src.is_dir():
-                shutil.copytree(src, self.path / d, dirs_exist_ok=True,
+            if src.is_dir() and not src.is_symlink():
+                shutil.copytree(src, self.path / d, dirs_exist_ok=True, symlinks=True,
                                 ignore=shutil.ignore_patterns(".pio", "__pycache__",
                                                               "*.pyc", "node_modules"))
         return self
@@ -358,10 +356,10 @@ def self_check() -> dict:
     finally:
         if tmp_src and tmp_src.exists():
             shutil.rmtree(tmp_src, ignore_errors=True)
-        # 清掉自检残留
+        # 清掉自检残留（匹配 mkdtemp 生成的 run-check-/run-fresh-/run-stale- 前缀）
         if SANDBOX_ROOT.is_dir():
             for d in SANDBOX_ROOT.iterdir():
-                if d.is_dir() and d.name.startswith(("check-", "fresh-", "stale-")):
+                if d.is_dir() and d.name.startswith(("run-check-", "run-fresh-", "run-stale-", "check-", "fresh-", "stale-")):
                     shutil.rmtree(d, ignore_errors=True)
     out["ok"] = all(v for k, v in out.items() if isinstance(v, bool))
     return out

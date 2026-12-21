@@ -152,8 +152,9 @@ class LlmConfig:
             "max_tokens": _num("max_tokens", 4096, int),
             "api_key": key,
         }
-        cfg_file.parent.mkdir(parents=True, exist_ok=True)
-        cfg_file.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+        from io_util import atomic_write_json
+
+        atomic_write_json(cfg_file, out, mode=0o600)
         return out
 
     def public(self) -> dict:

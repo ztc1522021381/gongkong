@@ -43,8 +43,9 @@ ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"}) | frozense
     h.strip() for h in (os.environ.get("DSH_ALLOWED_HOSTS") or "").split(",") if h.strip()
 )
 
-# /api/run 一次性 ticket：短 TTL、单次使用
+# /api/run 一次性 ticket：短 TTL、单次使用、数量上限
 TICKET_TTL = 30.0
+MAX_ACTIVE_TICKETS = 200
 _tickets: dict[str, float] = {}
 _ticket_lock = threading.Lock()
 
@@ -76,20 +77,49 @@ def check_host(host_header: str) -> None:
         raise Forbidden(f"Host 不在白名单（只允许 {sorted(ALLOWED_HOSTS)}）：{host_header[:80]!r}")
 
 
+def _host_port_of(url: str) -> tuple[str, int | None]:
+    try:
+        u = urlparse(str(url))
+        return (u.hostname or "").lower(), u.port
+    except ValueError:
+        return "", None
+
+
+def _host_port_header(host_header: str) -> tuple[str, int | None]:
+    h = (host_header or "").strip().lower()
+    if h.startswith("["):
+        end = h.find("]")
+        if end > 0:
+            host = h[: end + 1]
+            rest = h[end + 1 :]
+            if rest.startswith(":") and rest[1:].isdigit():
+                return host, int(rest[1:])
+            return host, None
+        return h, None
+    if ":" in h:
+        name, port_s = h.rsplit(":", 1)
+        if port_s.isdigit():
+            return name, int(port_s)
+    return h, None
+
+
 def check_same_origin(headers, host_header: str) -> None:
-    """Origin / Referer 必须指向本服务；Sec-Fetch-Site 不能是 cross-site。"""
+    """Origin / Referer 必须指向本服务（含端口一致）；Sec-Fetch-Site 不能是 cross-site。"""
     check_host(host_header)
     if (headers.get("Sec-Fetch-Site") or "").lower() == "cross-site":
         raise Forbidden("拒绝跨站请求（Sec-Fetch-Site: cross-site）")
-    host = _bare_host(host_header)
+    host, hport = _host_port_header(host_header)
     for name in ("Origin", "Referer"):
         value = headers.get(name)
         if not value:
             continue
         if value == "null":
             raise Forbidden(f"{name} 为 null，拒绝")
-        if _host_of(value) != host:
+        vhost, vport = _host_port_of(value)
+        if vhost != host:
             raise Forbidden(f"{name} 不是本服务：{value[:80]}")
+        if hport is not None and vport is not None and vport != hport:
+            raise Forbidden(f"{name} 端口与本服务不一致：{value[:80]}")
 
 
 def check_write(headers, host_header: str) -> None:
@@ -116,10 +146,14 @@ def check_read(headers, host_header: str, ticket: str = "") -> None:
 
 # ------------------------------------------------------------------ ticket ---
 def issue_ticket() -> str:
-    """签发一次性 ticket。只能由通过 check_write 的 POST 调用。"""
+    """签发一次性 ticket。只能由通过 check_write 的 POST 调用，带总量上限。"""
     _gc_tickets()
     t = secrets.token_urlsafe(24)
     with _ticket_lock:
+        if len(_tickets) >= MAX_ACTIVE_TICKETS:
+            # 先按最早过期淘汰一个
+            oldest = min(_tickets, key=_tickets.get)
+            _tickets.pop(oldest, None)
         _tickets[t] = time.time() + TICKET_TTL
     return t
 

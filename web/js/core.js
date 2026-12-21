@@ -137,9 +137,11 @@ window.addEventListener("unhandledrejection", (e) => {
 /* 写接口要带启动时生成的令牌（后端注入在 index.html 的 meta 里）；别的网页读不到它 */
 const CSRF = (document.querySelector('meta[name="csrf-token"]') || {}).content || "";
 
-/* 会话 id：每个标签页一个，后端状态按 (session, task) 隔离 */
+/* 会话 id：使用 CSPRNG 生成，每个标签页一个，后端状态按 (session, task) 隔离 */
 const SESSION = sessionStorage.getItem("gk_session") || (() => {
-  const s = (Math.random().toString(36) + Math.random().toString(36)).replace(/[^a-z0-9]/g, "").slice(0, 16);
+  const buf = new Uint8Array(16);
+  crypto.getRandomValues(buf);
+  const s = Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
   sessionStorage.setItem("gk_session", s);
   return s;
 })();

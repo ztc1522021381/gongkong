@@ -25,6 +25,8 @@ WEB_DIR = ROOT / "web"
 PORT = 7860
 HOST = "127.0.0.1"
 MAX_BODY = 4 * 1024 * 1024   # 写请求体上限 4MB（题面/点表草案足够用）
+MAX_CONCURRENT_REQUESTS = 64
+_REQ_SEM = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
 
 # 内联 favicon：不给的话浏览器自动请求会 404，控制台显示成红色错误
 _FAVICON = (
@@ -42,6 +44,7 @@ def _qs(qs: str) -> dict:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 30.0  # 防止 slowloris 无限占用线程
 
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
         sys.stderr.write(f"[web] {fmt % args}\n")
@@ -52,7 +55,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
+        )
         self.end_headers()
         self.wfile.write(body)
 
@@ -65,17 +74,11 @@ class Handler(BaseHTTPRequestHandler):
     def _context(self, params: dict | None = None):
         """解析请求的身份上下文。
 
-        三种情形：
-          1. 平台默认模型（没配 config/llm.json）→ 匿名上下文，不登录、不扣额度
-          2. 配了自己的 key/反代 + DSH_AUTH=required → 拿不到 Cookie 就 401
-          3. 配了自己的 key/反代 + DSH_AUTH=off → 匿名上下文（单机/CLI 兼容）
-
-        判据是「有没有配自定义模型」，不是「地址是不是本机」——
-        用户不部署自己的模型，本机反代也是调别人的服务。
+        鉴权开关只看 DSH_AUTH（绝不因删掉 config/llm.json 而静默关闭登录）：
+          - DSH_AUTH=required → 必须带有效服务端会话 Cookie，否则 401
+          - DSH_AUTH=off      → 匿名上下文（单机/CLI/CI 兼容）
         """
         hint = (params or {}).get("session") or ""
-        if not llm_scope.needs_identity(str(ROOT)):
-            return identity.anonymous_context(hint)
         return identity.context_from_request(dict(self.headers), hint)
 
     def _error(self, exc: Exception) -> None:
@@ -94,6 +97,15 @@ class Handler(BaseHTTPRequestHandler):
         else:
             sys.stderr.write(f"[web] 接口异常：{type(exc).__name__}: {exc}\n")
             self._fail(500, f"{type(exc).__name__}: {str(exc)[:300]}")
+
+    def handle_one_request(self) -> None:
+        if not _REQ_SEM.acquire(blocking=False):
+            self.send_error(503, "server busy")
+            return
+        try:
+            super().handle_one_request()
+        finally:
+            _REQ_SEM.release()
 
     # ------------------------------------------------------------------ GET --
     def do_GET(self) -> None:  # noqa: N802
@@ -181,16 +193,27 @@ class Handler(BaseHTTPRequestHandler):
         try:
             check_host(self.headers.get("Host") or "")
         except Forbidden as e:
+            self.close_connection = True
             self._fail(403, str(e))
             return
-        # 先把请求体读完再决定拒不拒绝：HTTP/1.1 会复用连接，
-        # 如果拒绝时不消费 body，残留字节会被当成下一条请求的开头，
-        # 浏览器里就表现为"点完这个按钮、后面那个按钮莫名失灵"。
+        # 明确拒绝分块传输（避免绕过 Content-Length 限制）
+        if (self.headers.get("Transfer-Encoding") or "").strip().lower() == "chunked":
+            self.close_connection = True
+            self._fail(411, "不支持 Transfer-Encoding: chunked，请提供明确的 Content-Length")
+            return
+        raw_cl = (self.headers.get("Content-Length") or "0").strip()
         try:
-            n = int(self.headers.get("Content-Length") or 0)
+            n = int(raw_cl)
         except ValueError:
-            n = 0
+            self.close_connection = True
+            self._fail(400, "非法的 Content-Length")
+            return
+        if n < 0:
+            self.close_connection = True
+            self._fail(400, "Content-Length 不能为负数")
+            return
         if n > MAX_BODY:
+            self.close_connection = True
             self._fail(413, "请求体太大")
             return
         raw = self.rfile.read(n) if n else b""
@@ -200,9 +223,11 @@ class Handler(BaseHTTPRequestHandler):
             self._fail(403, str(e))
             return
         try:
-            req = json.loads(raw or b"{}")
-            if not isinstance(req, dict):
+            parsed = json.loads(raw or b"{}")
+            if not isinstance(parsed, dict):
                 raise ValueError("请求体必须是 JSON 对象")
+            # 剥离所有客户端下划线前缀键（如 _ctx / _cookie），防止伪造内部上下文
+            req = {k: v for k, v in parsed.items() if not str(k).startswith("_")}
         except (ValueError, json.JSONDecodeError):
             self._fail(400, "bad json")
             return
@@ -306,7 +331,7 @@ class Handler(BaseHTTPRequestHandler):
                     item["source"] = state.get_code(session, task) or ""
                 self.wfile.write(("data: " + json.dumps(item, ensure_ascii=False) + "\n\n").encode("utf-8"))
                 self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             state.cancel_active_run(session)
 
 
@@ -315,6 +340,7 @@ def main() -> int:
 
     port = PORT
     host = HOST
+    allow_remote_noauth = False
     for arg in sys.argv[1:]:
         if arg.startswith("--port="):
             port = int(arg.split("=", 1)[1])
@@ -324,6 +350,16 @@ def main() -> int:
             os.environ["GK_DEFAULT_ROLE"] = "admin"
         elif arg == "--allow-role-switch":
             os.environ["GK_ALLOW_ROLE_SWITCH"] = "1"
+        elif arg == "--insecure-allow-remote":
+            allow_remote_noauth = True
+    # 非本机监听必须启用 DSH_AUTH=required，否则拒绝启动
+    if host not in ("127.0.0.1", "localhost", "::1") and not identity.is_required():
+        if not allow_remote_noauth:
+            sys.stderr.write(
+                f"!! 拒绝启动：监听 {host} 必须先设置 DSH_AUTH=required（防止匿名远程访问）。\n"
+                "   如仅在受控实验环境临时跳过，请显式传入 --insecure-allow-remote。\n"
+            )
+            return 2
     # 启动时清一次孤儿沙箱：上次进程被强杀（kill -9 / 断电 / OOM）留下的。
     # 只删超过 6 小时的 —— 正在跑的不会被碰。
     try:
@@ -341,8 +377,9 @@ def main() -> int:
         print("   内网多人共用需要同时放宽 ALLOWED_HOSTS（见 deploy/README.md）。")
     srv = ThreadingHTTPServer((host, port), Handler)
     print(f"工业智能体初级: http://{host}:{port}")
-    print(f"默认角色: {identity.default_local_role()}（如需本机管理员可加 --admin；自助切换角色: {'开' if identity.role_switch_enabled() else '关'}）")
-    print(f"写接口令牌（curl / 脚本调 POST 时带 X-CSRF-Token）: {TOKEN}")
+    print(f"认证模式: DSH_AUTH={identity.auth_mode()} | 默认角色: {identity.default_local_role()}（自助切换角色: {'开' if identity.role_switch_enabled() else '关'}）")
+    if not identity.is_required():
+        print(f"写接口令牌（curl / 脚本调 POST 时带 X-CSRF-Token）: {TOKEN}")
     print("Ctrl+C 退出")
     try:
         srv.serve_forever()

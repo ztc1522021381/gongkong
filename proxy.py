@@ -93,6 +93,10 @@ def dsh_render_prompt(payload: dict) -> str:
             "不需要调用工具时，直接输出自然语言结论。\n"
         )
 
+    sys_parts = [str(m.get("content") or "").strip() for m in messages if m.get("role") == "system" and str(m.get("content") or "").strip()]
+    if sys_parts:
+        parts.append("## 系统指令（最高优先级，必须遵守）\n" + "\n\n".join(sys_parts))
+
     parts.append("## 对话历史")
     for m in messages:
         role = m.get("role")
@@ -159,9 +163,9 @@ def dsh_invoke(prompt: str) -> str:
                 cwd=tempfile.gettempdir(),
                 env=env,
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as e:
             # 真超时不重试：重试只会把等待时间乘三，客户端先崩。
-            raise RuntimeError(f"dsh headless 超过 {CFG.timeout}s 未返回（题目太长或上游卡住）")
+            raise RuntimeError(f"dsh headless 超过 {CFG.timeout}s 未返回（题目太长或上游卡住）") from e
         if proc.returncode == 0:
             return proc.stdout
         last = proc
