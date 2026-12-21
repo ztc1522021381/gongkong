@@ -1,5 +1,22 @@
 # 从这里开始（给 TC）
 
+## 零之三、2026-12-20 复核问题修复（安全 / CI / 多租户审计）
+
+针对 `6c8bfee` 复核报告中的 P0/P1 问题已做如下修复：
+
+- **CI #20 修复**：
+  - `dsh-plugin/engine/bridge.py` 在 `main()` 开头将 `stdin/stdout/stderr` 重配为 UTF-8，修复 Windows `cp1252` 下中文 `UnicodeEncodeError`。
+  - `tools/check_browser_account.mjs` 写 `config/llm.json` 前自动 `mkdirSync(..., { recursive: true })`，结束时还原并清理临时新建的空目录。
+- **高危安全修复**：
+  - 新增 `ADMIN_GET`（含 `/api/mcp/config`），非管理员访问返回 `403`；直接调用 `api.mcp_config` 时非管理员一律脱敏 `env` / `headers` 明文。
+  - 默认角色改为 `user`（最小权限），默认禁止 `/api/auth/role` 自助升权；本机管理需显式加 `--admin`（或 `GK_DEFAULT_ROLE=admin`），切换演示需加 `--allow-role-switch`（或 `GK_ALLOW_ROLE_SWITCH=1`）。
+  - `/api/mcp/test` 只允许测试已保存的服务 `id`，拒绝请求体里的 `server` / `command` / `args`；`mcp_client.validate_mcp_command` 在保存、测试与运行时强制校验命令白名单，阻断 Shell 与内联代码执行。
+- **租户隔离、审计与边界收紧**：
+  - MCP / STM32 / COMSOL 桥配置按租户隔离（默认租户兼容 `config/`，其他租户存 `out/tenants/<tid>/config/`）。
+  - `allow_flash`、`allowed_roots`、`comsol_allowed_roots` 与 MCP 配置变更写审计（密钥只记键名）；烧录工具增加 `confirm_flash=true` 二次确认，前端开启 `allow_flash` 增加弹窗确认。
+  - `verdict.decide_verdict` 对 `expected_rule_count=0` 且 `rules=[]` 同样返回 `undetermined`，杜绝空真通过。
+  - 补充权限、命令白名单、脱敏、租户隔离、COMSOL 越界路径与 `cp1252` 编码负向测试。
+
 ## 零之二、2026-12-05 v16 平台化（阶段 0 + 阶段 1）
 
 按《平台化重构方案》与《改进建议与开发规划》执行。两份文档的差异：架构方案要

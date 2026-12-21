@@ -252,6 +252,14 @@ def test_verdict_undetermined_on_empty_rules_without_expected():
     assert any("rules_empty" in r for r in d["reasons"])
 
 
+def test_verdict_undetermined_on_empty_rules_even_with_zero_expected():
+    """显式传 expected_rule_count=0 且 rules=[] 时同样必须未判定，防止空真放行。"""
+    d = V.decide_verdict(rules=[], scenes=_OK_SCENES, validate_ok=True,
+                         consistency_ok=True, compiler=_OK_COMPILER, expected_rule_count=0)
+    assert d["verdict"] == V.UNDETERMINED
+    assert any("rules_empty" in r for r in d["reasons"])
+
+
 def test_committed_pass_acceptance_sample_is_valid():
     """仓内留档的真实 verdict=pass 验收包样例必须满足整包哈希、规则全覆盖、场景与变异全过。"""
     from pathlib import Path

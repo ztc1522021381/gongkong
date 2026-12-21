@@ -71,7 +71,7 @@ def main() -> int:
     lf = log.open("w", encoding="utf-8", buffering=1)
     # 子进程输出直接写文件：管道不读会满，改成文件就不会死锁
     proc = subprocess.Popen(
-        [sys.executable, "-u", str(ROOT / "web.py"), f"--port={port}"],
+        [sys.executable, "-u", str(ROOT / "web.py"), f"--port={port}", "--admin"],
         cwd=str(ROOT), stdout=lf, stderr=subprocess.STDOUT,
     )
     token = None
@@ -158,18 +158,20 @@ def main() -> int:
         existed = cand.exists()
         if not existed:
             cand.write_text(registry.load_source(pid), encoding="utf-8")
-        st, r = req("/api/code/accept", method="POST", body={"id": pid}, headers=hdr)
-        check("未判定时接受被拒（403）", st == 403, f"{st} {str(r)[:90]}")
-        st, r = req("/api/code/accept", method="POST",
-                    body={"id": pid, "force": True, "acceptance": {"verdict": "undetermined", "run_id": "e2e"}},
-                    headers=hdr)
-        check("force 接受放行", st == 200 and r.get("forced") is True, f"{st} {str(r)[:90]}")
-        if not existed:
-            # 恢复原状：把 main.st 换回去，删掉候选版
-            bak = d / "main.st.bak"
-            if bak.exists():
-                (d / "main.st").write_text(bak.read_text(encoding="utf-8"), encoding="utf-8")
-            cand.unlink(missing_ok=True)
+        try:
+            st, r = req("/api/code/accept", method="POST", body={"id": pid}, headers=hdr)
+            check("未判定时接受被拒（403）", st == 403, f"{st} {str(r)[:90]}")
+            st, r = req("/api/code/accept", method="POST",
+                        body={"id": pid, "force": True, "acceptance": {"verdict": "undetermined", "run_id": "e2e"}},
+                        headers=hdr)
+            check("force 接受放行", st == 200 and r.get("forced") is True, f"{st} {str(r)[:90]}")
+        finally:
+            if not existed:
+                # 恢复原状：把 main.st 换回去，删掉候选版
+                bak = d / "main.st.bak"
+                if bak.exists():
+                    (d / "main.st").write_text(bak.read_text(encoding="utf-8"), encoding="utf-8")
+                cand.unlink(missing_ok=True)
         audit = (ROOT / "out" / "accept.jsonl")
         check("强制接受写了审计", audit.exists() and '"forced": true' in audit.read_text(encoding="utf-8"),
               str(audit) if audit.exists() else "没有 accept.jsonl")

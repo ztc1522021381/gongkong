@@ -333,12 +333,9 @@ def decide_verdict(
             "verdict": UNDETERMINED,
             "reasons": [f"rules_count_mismatch:规格声明 {int(expected_rule_count)} 条，判定器交回 {len(rules or [])} 条"],
         }
-    # 规格声明了规则但判定器一条都没交回来 → 未判定（空列表不能算「全部通过」）
-    if not rules and (expected_rule_count or 0) > 0:
-        return {"verdict": UNDETERMINED, "reasons": ["rules_empty:规格有规则但判定器没有交回任何规则记录"]}
-    # 裸调 decide_verdict(rules=[]) 且未传 expected_rule_count → 默认未判定，禁止空规则集放行
-    if not rules and expected_rule_count is None:
-        return {"verdict": UNDETERMINED, "reasons": ["rules_empty:未提供规则记录且未声明期望规则条数"]}
+    # 任何空规则集一律未判定（包括 expected_rule_count=0 的空真边界）
+    if not rules:
+        return {"verdict": UNDETERMINED, "reasons": ["rules_empty:空规则集不能判通过（至少需 1 条已执行通过的规则）"]}
 
     for r in rules or []:
         if r.get("state") == EXECUTED_FAIL:

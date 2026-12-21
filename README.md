@@ -97,6 +97,23 @@ PLC 的规则是**联锁**（触发条件 + 期望），嵌入式的规则是**�
 
 ---
 
+## 0.2 外部工具链 / STM32 / COMSOL / MCP 与权限说明（安全边界）
+
+- **默认最小权限**：本地服务默认以 `user`（普通用户）角色运行，且默认禁止前端自助升权为 `admin`。如需本机管理外部工具链、MCP、模型配置或删改项目，请显式传入启动参数 `--admin`（或环境变量 `GK_DEFAULT_ROLE=admin`）；如需演示切换角色，请显式加 `--allow-role-switch`（或 `GK_ALLOW_ROLE_SWITCH=1`）。
+- **MCP 配置与测试白名单**：
+  - `GET /api/mcp/config` 纳入管理员白名单（`ADMIN_GET`），普通用户返回 `403`；直接调用接口层时也会对 `env` / `headers` 密钥脱敏（仅保留键名与 `***`）。
+  - `POST /api/mcp/test` 仅接受当前租户**已保存**的服务 `id`，拒绝请求体直接传入 `server` / `command` / `args`。
+  - stdio MCP 启动命令必须通过 `mcp_client.validate_mcp_command` 白名单校验（仅允许内置开源预设、内置 `tools/comsol_mcp_server.py`，或部署方通过 `GK_MCP_ALLOWED_COMMANDS` 指定的绝对路径可执行文件）；禁止 Shell 与内联执行参数（如 `sh -c`、`cmd /c`、`python -c`）。
+- **租户隔离与审计**：
+  - 非默认租户的 MCP 与桌面桥配置按租户存放在 `out/tenants/<tenant_id>/config/`（默认单机模式仍沿用 `config/`）。
+  - `allow_flash`、`allowed_roots`、`comsol_allowed_roots` 与 MCP 服务变更均写入审计表（仅记录密钥键名，不记录明文）。
+- **STM32 真机烧录风险提示**：
+  - 烧录（`keil_flash` / `cubeprog_flash`）默认关闭（`allow_flash=false`），仅在管理员明确授权并经过**界面弹窗确认 + 工具调用 `confirm_flash=true` 二次确认**后才允许执行；当前仓库未在真机/Keil/CubeProgrammer 上实跑烧录验证。
+- **COMSOL 零端口 stdio MCP**：
+  - 通过 `tools/comsol_mcp_server.py` 以 stdio 子进程方式运行，无需新开监听端口；文件读写受 `COMSOL_ALLOWED_ROOTS` 目录白名单隔离。真机 COMSOL Multiphysics 求解路径尚未在实机环境验证。
+
+---
+
 ## 0. 结论模型：「通过」到底指什么
 
 这是本项目的核心口径，工具层、收尾层、统计层、界面共用 `verdict.py` 一处定义。

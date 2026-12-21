@@ -176,6 +176,21 @@ def test_desktop_bridge_scan_ext_guard_and_flash_gate(tmp_path):
     fl2 = box.call("cube_cli", {"action": "cubeprog_flash", "path": "Core/Src/main.c"})
     assert fl2.ok is False and "allow_flash" in fl2.content
 
+    # allow_flash=True 但未显式二次确认（confirm_flash=False）时同样拒绝烧录
+    box_flash = DB.build_embedded_toolbox(
+        tmp_path / "work",
+        root_dir=ROOT,
+        bridge_cfg={
+            "enabled": True,
+            "allow_flash": True,
+            "allowed_roots": [str(ext)],
+        },
+    )
+    fl3 = box_flash.call("keil_flash", {"uvprojx_path": str(ext / "MDK-ARM" / "demo.uvprojx")})
+    assert fl3.ok is False and "confirm_flash" in fl3.content
+    fl4 = box_flash.call("cube_cli", {"action": "cubeprog_flash", "path": "Core/Src/main.c"})
+    assert fl4.ok is False and "confirm_flash" in fl4.content
+
 
 def test_keil_log_parser():
     log = (
@@ -226,3 +241,54 @@ def test_runner_finalize_embedded_states():
     assert any("no_sim_regression" in r for r in reasons)
     assert pkg["vertical"]["id"] == "embedded"
     assert {a["type"] for a in arts} == {"code", "log", "verdict", "acceptance"}
+
+
+def test_mcp_stdio_blocks_shell_and_bridge_handles_cp1252():
+    import os
+    import subprocess
+
+    bad_cfg = MC.McpServerConfig.from_dict({
+        "id": "shell-bad",
+        "transport": "stdio",
+        "command": "cmd.exe" if sys.platform == "win32" else "sh",
+        "args": ["/c", "echo hi"] if sys.platform == "win32" else ["-c", "echo hi"],
+        "enabled": True,
+    })
+    res = MC.probe_mcp_server(bad_cfg)
+    assert res["ok"] is False
+    assert "禁止" in res["error"]
+
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "cp1252"
+    payload = json.dumps({"topic": "timer"}, ensure_ascii=False)
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "dsh-plugin" / "engine" / "bridge.py"), "docs"],
+        input=payload.encode("utf-8"),
+        capture_output=True,
+        env=env,
+        timeout=30,
+    )
+    assert proc.returncode == 0
+    out = json.loads(proc.stdout.decode("utf-8").strip().splitlines()[-1])
+    assert out["ok"] is True
+    assert out["result"]["topic"] == "timer"
+
+
+def test_comsol_mcp_rejects_unauthorized_path(tmp_path, monkeypatch):
+    import importlib.util as _iu
+
+    spec = _iu.spec_from_file_location("comsol_mcp_sec_test", ROOT / "tools" / "comsol_mcp_server.py")
+    mod = _iu.module_from_spec(spec)
+    sys.modules["comsol_mcp_sec_test"] = mod
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop("comsol_mcp_sec_test", None)
+
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    outside = tmp_path / "outside.mph"
+    outside.write_text("dummy", encoding="utf-8")
+    monkeypatch.setenv("COMSOL_ALLOWED_ROOTS", str(allowed))
+    with pytest.raises((PermissionError, ValueError)):
+        mod._resolve_authorized_path(str(outside))
