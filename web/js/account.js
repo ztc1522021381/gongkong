@@ -9,7 +9,7 @@
    前端不自己判断（不要用「地址是不是本机」去猜）。
    ============================================================ */
 
-const AUTH = {scope: null, ctx: null, balance: null, required: false, role: "admin", canSwitchRole: true, vendorLoaded: false, vendorBusy: false};
+const AUTH = {scope: null, ctx: null, balance: null, required: false, role: "user", canSwitchRole: false, vendorLoaded: false, vendorBusy: false};
 
 function isAdmin() {
   return AUTH.role === "admin";
@@ -66,13 +66,13 @@ async function loadAuthStatus() {
     const r = await getJSON("/api/auth/status");
     AUTH.scope = r.scope || null;
     AUTH.required = !!r.required;
-    AUTH.role = r.role === "user" ? "user" : "admin";
-    AUTH.canSwitchRole = r.can_switch_role !== false;
+    AUTH.role = r.role === "admin" ? "admin" : "user";
+    AUTH.canSwitchRole = r.can_switch_role === true;
   } catch (e) {
     AUTH.scope = null;
     AUTH.required = false;
-    AUTH.role = "admin";
-    AUTH.canSwitchRole = true;
+    AUTH.role = "user";
+    AUTH.canSwitchRole = false;
   }
   applyAuthUI();
   applyRoleUI();

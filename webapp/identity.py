@@ -83,7 +83,15 @@ def normalize_role(role: str | None) -> str:
 
 
 def default_local_role() -> str:
-    return normalize_role(os.environ.get("GK_DEFAULT_ROLE") or ROLE_ADMIN)
+    """默认最小权限为普通用户；如需本机管理员，显式设置 GK_DEFAULT_ROLE=admin 或启动参数 --admin。"""
+    return normalize_role(os.environ.get("GK_DEFAULT_ROLE") or ROLE_USER)
+
+
+def role_switch_enabled() -> bool:
+    """默认禁止前端自助切换角色（防止普通用户自助升为 admin）。
+    仅本机演示显式设置 GK_ALLOW_ROLE_SWITCH=1 或 --allow-role-switch 时允许。
+    """
+    return (os.environ.get("GK_ALLOW_ROLE_SWITCH") or "").strip().lower() in ("1", "true", "yes")
 
 
 @dataclass(frozen=True)
@@ -94,7 +102,7 @@ class Context:
     user_id: str
     session_id: str
     is_anonymous: bool = False
-    role: str = ROLE_ADMIN
+    role: str = ROLE_USER
 
     def key(self, *parts: str) -> tuple:
         """给状态字典用的复合键：租户优先，其次会话，最后是业务维度。"""

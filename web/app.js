@@ -1371,13 +1371,14 @@ function mcpRenderServers() {
       const idx = +el.dataset.mcpTest, srv = MCP_STATE.servers[idx], outEl = $("mcpTestRes" + idx);
       busy(el, true, "连接中"); outEl.style.display = ""; outEl.textContent = "正在握手并拉取 tools/list…";
       try {
-        const r = await postJSON("/api/mcp/test", { server: srv });
+        const r = await postJSON("/api/mcp/test", { id: srv.id });
         if (r.ok) {
           const names = (r.tools || []).slice(0, 10).map(t => t.name).join("、");
           srv._probe = `✔ 已连接（${r.ms}ms）· 发现 ${r.total_tools} 个工具：${names}${r.total_tools > 10 ? " …" : ""}`;
           outEl.style.color = "var(--ok)";
         } else {
-          srv._probe = "✖ " + (r.error || "连接失败");
+          const rawErr = r.error || "连接失败";
+          srv._probe = "✖ " + (rawErr.includes("未保存") ? "请先点「保存配置」后再测试连通" : rawErr);
           outEl.style.color = "var(--bad)";
         }
         outEl.textContent = srv._probe;
@@ -1446,7 +1447,16 @@ $("mcpAddCustom").onclick = () => {
   mcpRenderServers();
 };
 $("mcpSave").onclick = async () => {
-  const btn = $("mcpSave"); busy(btn, true, "保存中");
+  const btn = $("mcpSave");
+  const prevFlash = !!(MCP_STATE.bridge && MCP_STATE.bridge.allow_flash);
+  const nextFlash = $("mcpAllowFlash").checked;
+  if (nextFlash && !prevFlash) {
+    if (!confirm("确认开启真机烧录授权（allow_flash）？开启后 Agent 可在二次确认后向连接的目标板 Flash 写入固件。")) {
+      $("mcpAllowFlash").checked = false;
+      return;
+    }
+  }
+  busy(btn, true, "保存中");
   try {
     const cleanServers = MCP_STATE.servers.map(({ _probe, ...rest }) => rest);
     const bridge = {

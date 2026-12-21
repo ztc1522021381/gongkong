@@ -164,7 +164,10 @@ class Handler(BaseHTTPRequestHandler):
             elif path in api.PUBLIC_GET:
                 payload = fn(params)
             else:
-                payload = fn(params, self._context(params))
+                ctx = self._context(params)
+                if path in api.ADMIN_GET and getattr(ctx, "role", "user") != "admin":
+                    raise PermissionError("当前为普通用户，无权查看管理员配置")
+                payload = fn(params, ctx)
         except Exception as exc:  # noqa: BLE001 - 统一映射
             self._error(exc)
             return
@@ -308,6 +311,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    import os
+
     port = PORT
     host = HOST
     for arg in sys.argv[1:]:
@@ -315,6 +320,10 @@ def main() -> int:
             port = int(arg.split("=", 1)[1])
         elif arg.startswith("--host="):
             host = arg.split("=", 1)[1]
+        elif arg == "--admin":
+            os.environ["GK_DEFAULT_ROLE"] = "admin"
+        elif arg == "--allow-role-switch":
+            os.environ["GK_ALLOW_ROLE_SWITCH"] = "1"
     # 启动时清一次孤儿沙箱：上次进程被强杀（kill -9 / 断电 / OOM）留下的。
     # 只删超过 6 小时的 —— 正在跑的不会被碰。
     try:
@@ -332,6 +341,7 @@ def main() -> int:
         print("   内网多人共用需要同时放宽 ALLOWED_HOSTS（见 deploy/README.md）。")
     srv = ThreadingHTTPServer((host, port), Handler)
     print(f"工业智能体初级: http://{host}:{port}")
+    print(f"默认角色: {identity.default_local_role()}（如需本机管理员可加 --admin；自助切换角色: {'开' if identity.role_switch_enabled() else '关'}）")
     print(f"写接口令牌（curl / 脚本调 POST 时带 X-CSRF-Token）: {TOKEN}")
     print("Ctrl+C 退出")
     try:

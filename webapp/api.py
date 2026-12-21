@@ -119,18 +119,26 @@ def auth_status(params: dict | None = None, ctx=None) -> dict:
         "mode": I.auth_mode(),
         "cookie": I.SESSION_COOKIE,
         "scope": scope,
-        "role": I.normalize_role(getattr(eff_ctx, "role", I.ROLE_ADMIN)),
-        "can_switch_role": not req_login,
+        "role": I.normalize_role(getattr(eff_ctx, "role", I.ROLE_USER)),
+        "can_switch_role": I.role_switch_enabled() and not req_login,
     }
 
 
 def auth_role(body: dict, ctx=None) -> dict:
-    """单机/自用模式下在「管理员 / 普通用户」两层间切换；强制登录模式禁止前端自改角色。"""
+    """两层角色切换。
+
+    安全约束：
+      - 强制登录模式下角色由服务端账号决定，禁止切换；
+      - 默认模式下同样禁止前端自助升权为 admin，仅当显式开启 GK_ALLOW_ROLE_SWITCH=1
+        （或 --allow-role-switch）时允许本地演示切换。
+    """
     from . import identity as I
     from . import llm_scope
 
     if I.is_required() and llm_scope.needs_identity(str(ROOT)):
         raise PermissionError("账号登录模式下角色由服务端账号决定，禁止切换")
+    if not I.role_switch_enabled():
+        raise PermissionError("默认模式下禁止自助切换角色（如需管理员请使用 --admin 或 GK_DEFAULT_ROLE=admin 启动）")
     role = I.normalize_role(body.get("role"))
     eff_ctx_in = ctx or body.get("_ctx")
     sid = _sid(body) or (eff_ctx_in.session_id if eff_ctx_in else "") or "local"
@@ -396,41 +404,130 @@ def run_cancel(body: dict | None = None) -> dict:
 
 
 def mcp_config(params: dict | None = None) -> dict:
-    """获取外部 STM32 / COMSOL 工具链状态、GitHub 开源 MCP 挂载清单与已装载 Skills。"""
-    direction = str((params or {}).get("direction") or "embedded").strip() or "embedded"
-    bridge = mcp_client.load_bridge_config(ROOT)
+    """获取外部 STM32 / COMSOL 工具链状态、GitHub 开源 MCP 挂载清单与已装载 Skills。
+
+    按租户隔离读取；非管理员一律对 env / headers 脱敏（仅保留键名与占位符）。
+    """
+    from . import identity as I
+
+    p = params or {}
+    ctx = _ctx(p)
+    tid = getattr(ctx, "tenant_id", I.DEFAULT_TENANT)
+    is_admin = I.normalize_role(getattr(ctx, "role", I.ROLE_USER)) == I.ROLE_ADMIN
+    direction = str(p.get("direction") or "embedded").strip() or "embedded"
+    bridge = mcp_client.load_bridge_config(ROOT, tenant_id=tid)
+    servers_raw = [s.to_dict() for s in mcp_client.load_mcp_servers(ROOT, tenant_id=tid)]
+    if not is_admin:
+        servers_raw = [mcp_client.redact_mcp_server_dict(s) for s in servers_raw]
     return {
-        "servers": [s.to_dict() for s in mcp_client.load_mcp_servers(ROOT)],
+        "servers": servers_raw,
         "presets": mcp_client.ALL_MCP_PRESETS,
         "bridge": bridge,
         "toolchains": mcp_client.probe_stm32_toolchains(bridge),
         "comsol": mcp_client.probe_comsol_toolchains(bridge),
         "skills": [s.public() for s in skills.discover_skills(ROOT, direction)],
+        "tenant_id": tid,
+        "secret_redacted": not is_admin,
     }
 
 
 def mcp_config_save(body: dict) -> dict:
-    """保存 MCP Client 挂载配置与桌面 STM32 桥接授权（allowed_roots / allow_flash / 路径）。"""
+    """保存 MCP Client 挂载配置与桌面 STM32 桥接授权（按租户隔离、白名单校验、写审计）。"""
+    import json as _json
+
+    from . import identity as I
+
+    ctx = _ctx(body)
+    tid = getattr(ctx, "tenant_id", I.DEFAULT_TENANT)
+    before_bridge = mcp_client.load_bridge_config(ROOT, tenant_id=tid)
+    before_servers = {s.id: s.to_dict() for s in mcp_client.load_mcp_servers(ROOT, tenant_id=tid)}
+
     if "servers" in body:
-        mcp_client.save_mcp_servers(ROOT, body.get("servers") or [])
+        incoming = body.get("servers") or []
+        if not isinstance(incoming, list):
+            raise ValueError("servers 必须是数组")
+        validated: list[mcp_client.McpServerConfig] = []
+        for raw in incoming:
+            if not isinstance(raw, dict):
+                raise ValueError("servers 元素必须是对象")
+            cfg = mcp_client.McpServerConfig.from_dict(raw)
+            mcp_client.validate_mcp_command(cfg, root=ROOT)
+            validated.append(cfg)
+        mcp_client.save_mcp_servers(ROOT, validated, tenant_id=tid)
+        summary = [
+            {
+                "id": c.id,
+                "enabled": c.enabled,
+                "transport": c.transport,
+                "env_keys": sorted(c.env.keys()),
+                "header_keys": sorted(c.headers.keys()),
+            }
+            for c in validated
+        ]
+        if set(before_servers.keys()) != {c.id for c in validated} or any(
+            before_servers.get(c.id) != c.to_dict() for c in validated
+        ):
+            I.audit(ctx, "mcp_servers_change", tid, _json.dumps(summary, ensure_ascii=False))
+
     if "bridge" in body and isinstance(body["bridge"], dict):
-        mcp_client.save_bridge_config(ROOT, body["bridge"])
-    return mcp_config({"direction": body.get("direction") or "embedded"})
+        after_bridge = mcp_client.save_bridge_config(ROOT, body["bridge"], tenant_id=tid)
+        if before_bridge.get("allow_flash") != after_bridge.get("allow_flash"):
+            I.audit(
+                ctx,
+                "bridge_allow_flash_change",
+                tid,
+                f"allow_flash: {before_bridge.get('allow_flash')} -> {after_bridge.get('allow_flash')}",
+            )
+        for rkey in ("allowed_roots", "comsol_allowed_roots"):
+            if before_bridge.get(rkey) != after_bridge.get(rkey):
+                I.audit(
+                    ctx,
+                    "bridge_allowed_roots_change",
+                    f"{tid}:{rkey}",
+                    _json.dumps({"before": before_bridge.get(rkey), "after": after_bridge.get(rkey)}, ensure_ascii=False),
+                )
+        if before_bridge.get("enabled") != after_bridge.get("enabled"):
+            I.audit(
+                ctx,
+                "bridge_enabled_change",
+                tid,
+                f"enabled: {before_bridge.get('enabled')} -> {after_bridge.get('enabled')}",
+            )
+
+    return mcp_config({"direction": body.get("direction") or "embedded", "_ctx": ctx})
 
 
 def mcp_test(body: dict) -> dict:
-    """探测单个 MCP Server 能否成功握手并拉取工具清单。"""
-    raw = body.get("server")
-    if not raw and body.get("id"):
-        for s in mcp_client.load_mcp_servers(ROOT):
-            if s.id == str(body["id"]):
-                raw = s.to_dict()
-                break
+    """探测单个已保存的 MCP Server 能否成功握手并拉取工具清单。
+
+    安全约束：
+      - 禁止接受请求体中的 server / command / args（防止经测试接口启动任意本机命令）；
+      - 启动前强制过 mcp_client.validate_mcp_command 白名单校验。
+    """
+    from . import identity as I
+
+    if "server" in body or "command" in body or "args" in body:
+        raise PermissionError("/api/mcp/test 只允许测试已保存的 MCP 服务 id，不接受请求体里的 command/args")
+    sid_target = str(body.get("id") or "").strip()
+    if not sid_target:
+        raise ValueError("缺少已保存的 MCP 服务 id")
+    ctx = _ctx(body)
+    tid = getattr(ctx, "tenant_id", I.DEFAULT_TENANT)
+    raw = None
+    for s in mcp_client.load_mcp_servers(ROOT, tenant_id=tid):
+        if s.id == sid_target:
+            raw = s.to_dict()
+            break
     if not isinstance(raw, dict):
-        raise ValueError("缺少 server 配置对象或已保存的 id")
+        raise FileNotFoundError(f"当前租户未保存 MCP 服务：{sid_target}")
     cfg = mcp_client.McpServerConfig.from_dict({**raw, "enabled": True})
-    cfg = mcp_client.inject_comsol_env(cfg, mcp_client.load_bridge_config(ROOT), fallback_root=ROOT)
-    return mcp_client.probe_mcp_server(cfg)
+    cfg = mcp_client.inject_comsol_env(
+        cfg, mcp_client.load_bridge_config(ROOT, tenant_id=tid), fallback_root=ROOT
+    )
+    mcp_client.validate_mcp_command(cfg, root=ROOT)
+    res = mcp_client.probe_mcp_server(cfg, strict_allowlist=True, root=ROOT)
+    I.audit(ctx, "mcp_test", cfg.id, f"ok={res.get('ok')} ms={res.get('ms')}")
+    return res
 
 
 # ----------------------------------------------------------------- POST ----
@@ -784,6 +881,11 @@ for _act in ("accept", "rollback", "restore"):
 # 不需要身份的接口（登录前也要能访问）
 PUBLIC_GET = frozenset({"/api/auth/status", "/api/directions"})
 PUBLIC_POST = frozenset({"/api/auth/login", "/api/auth/logout"})
+
+# 仅管理员可调用的读接口（普通用户一律 403 拦截，防止读取敏感配置/密钥）
+ADMIN_GET = frozenset({
+    "/api/mcp/config",
+})
 
 # 仅管理员可调用的写接口（普通用户一律 403 拦截）
 ADMIN_POST = frozenset({

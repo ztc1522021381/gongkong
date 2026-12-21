@@ -48,14 +48,23 @@ _NO_PROMPT = "按当前项目的点表（I/O 点表页可见）写一份完整�
 _EMB_NO_PROMPT = "请根据当前已配置的嵌入式工具链（模拟器或外部 STM32 MCP / Keil5 / Cube 工具链）完成开发、编译或在线调试。"
 
 
-def _collect_mcp_configs(direction_id: str | None) -> list[mcp_client.McpServerConfig]:
+def _collect_mcp_configs(
+    direction_id: str | None,
+    tenant_id: str | None = None,
+) -> list[mcp_client.McpServerConfig]:
     did = (direction_id or "plc").strip() or "plc"
-    bridge = mcp_client.load_bridge_config(ROOT)
-    cfgs = [
-        mcp_client.inject_comsol_env(c, bridge, fallback_root=ROOT)
-        for c in mcp_client.load_mcp_servers(ROOT)
-        if c.enabled and c.direction in (did, "*")
-    ]
+    bridge = mcp_client.load_bridge_config(ROOT, tenant_id=tenant_id)
+    cfgs: list[mcp_client.McpServerConfig] = []
+    for c in mcp_client.load_mcp_servers(ROOT, tenant_id=tenant_id):
+        if not (c.enabled and c.direction in (did, "*")):
+            continue
+        mc = mcp_client.inject_comsol_env(c, bridge, fallback_root=ROOT)
+        try:
+            mcp_client.validate_mcp_command(mc, root=ROOT)
+        except (PermissionError, ValueError) as e:
+            sys.stderr.write(f"[web] 跳过未通过白名单校验的 MCP 服务 {mc.id}: {e}\n")
+            continue
+        cfgs.append(mc)
     try:
         import directions as _D
 
@@ -66,8 +75,14 @@ def _collect_mcp_configs(direction_id: str | None) -> list[mcp_client.McpServerC
                 continue
             mc = mcp_client.McpServerConfig.from_dict({"direction": did, **raw})
             if mc.enabled and mc.id not in seen:
+                mc = mcp_client.inject_comsol_env(mc, bridge, fallback_root=ROOT)
+                try:
+                    mcp_client.validate_mcp_command(mc, root=ROOT)
+                except (PermissionError, ValueError) as e:
+                    sys.stderr.write(f"[web] 跳过未通过白名单校验的方向 MCP 服务 {mc.id}: {e}\n")
+                    continue
                 seen.add(mc.id)
-                cfgs.append(mcp_client.inject_comsol_env(mc, bridge, fallback_root=ROOT))
+                cfgs.append(mc)
     except Exception:  # noqa: BLE001
         pass
     return cfgs
@@ -322,7 +337,8 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
     async def main() -> str:
         nonlocal mcp_mgr
         cfg = llm.LlmConfig.load(str(ROOT))
-        mcp_cfgs = _collect_mcp_configs(direction_id)
+        tid = getattr(ctx, "tenant_id", None)
+        mcp_cfgs = _collect_mcp_configs(direction_id, tenant_id=tid)
         if mcp_cfgs:
             mcp_mgr = mcp_client.McpManager(mcp_cfgs)
             mounted = await asyncio.to_thread(mcp_mgr.connect_all)
@@ -347,7 +363,10 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
                 _spec.loader.exec_module(_emb_bridge)
             finally:
                 sys.modules.pop("embedded_desktop_bridge", None)
-            box = _emb_bridge.build_embedded_toolbox(work_dir, root_dir=ROOT, mcp_manager=mcp_mgr)
+            bridge_cfg = mcp_client.load_bridge_config(ROOT, tenant_id=tid)
+            box = _emb_bridge.build_embedded_toolbox(
+                work_dir, root_dir=ROOT, mcp_manager=mcp_mgr, bridge_cfg=bridge_cfg,
+            )
         else:
             # 显式传入编译器路径：缺编译器时不阻塞 ToolBox 初始化，收尾统一写未判定验收包
             box = build_toolbox(work_dir, run_plc, plc_exe=run_plc.PLC_EXE)   # 锁到工作区（沙箱或项目目录）
@@ -392,7 +411,7 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
                "prompt": (prompt or "").strip()[:200], "sandbox": bool(sandbox)})
 
         # 若本次挂载了 COMSOL 等长耗时仿真 MCP，允许单轮运行超时放宽到其配置上限（测试把 AGENT_TIMEOUT 调小时保持尊重）
-        mcp_pre = _collect_mcp_configs(direction_id)
+        mcp_pre = _collect_mcp_configs(direction_id, tenant_id=getattr(ctx, "tenant_id", None))
         has_comsol_mcp = any(c.id.lower().startswith("comsol") for c in mcp_pre)
         run_timeout = (
             max(AGENT_TIMEOUT, int(max((c.timeout_s for c in mcp_pre), default=0)))

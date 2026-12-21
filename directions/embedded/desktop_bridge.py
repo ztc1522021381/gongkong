@@ -290,9 +290,11 @@ def build_embedded_toolbox(
             finally:
                 log_path.unlink(missing_ok=True)
 
-        def _keil_flash(uvprojx_path: str, target: str = "") -> ToolResult:
+        def _keil_flash(uvprojx_path: str, target: str = "", confirm_flash: bool = False) -> ToolResult:
             if not cfg.get("allow_flash"):
                 return ToolResult(False, "当前未开启烧录授权（allow_flash=false），请在「STM32 / MCP 接口」明确开启后再试。")
+            if not confirm_flash:
+                return ToolResult(False, "真机烧录需显式二次确认（confirm_flash=true），请先向用户确认目标板与固件路径。")
             probe = mcp_client.probe_stm32_toolchains(cfg)
             uv4 = probe["paths"].get("keil_uv4")
             if not uv4:
@@ -316,7 +318,7 @@ def build_embedded_toolbox(
             finally:
                 log_path.unlink(missing_ok=True)
 
-        def _cube_cli(action: str, path: str = "") -> ToolResult:
+        def _cube_cli(action: str, path: str = "", confirm_flash: bool = False) -> ToolResult:
             probe = mcp_client.probe_stm32_toolchains(cfg)["paths"]
             act = (action or "").strip().lower()
             if act == "probe_info":
@@ -337,6 +339,8 @@ def build_embedded_toolbox(
             if act == "cubeprog_flash":
                 if not cfg.get("allow_flash"):
                     return ToolResult(False, "未开启烧录授权（allow_flash=false），拒绝写入真机 Flash。")
+                if not confirm_flash:
+                    return ToolResult(False, "真机烧录需显式二次确认（confirm_flash=true），请先向用户确认目标板与固件路径。")
                 exe = probe.get("cubeprog")
                 if not exe:
                     return ToolResult(False, "未找到 STM32_Programmer_CLI。")
@@ -396,14 +400,17 @@ def build_embedded_toolbox(
                           {"type": "object", "properties": {
                               "uvprojx_path": {"type": "string"}, "target": {"type": "string"}, "rebuild": {"type": "boolean"},
                           }, "required": ["uvprojx_path"]}, _keil_build))
-        box.register(Tool("keil_flash", "调用 Keil5 (UV4.exe -f) 烧录工程到真机（需先开启 allow_flash）。",
+        box.register(Tool("keil_flash", "调用 Keil5 (UV4.exe -f) 烧录工程到真机（需先开启 allow_flash 且显式传入 confirm_flash=true）。",
                           {"type": "object", "properties": {
-                              "uvprojx_path": {"type": "string"}, "target": {"type": "string"},
+                              "uvprojx_path": {"type": "string"},
+                              "target": {"type": "string"},
+                              "confirm_flash": {"type": "boolean", "description": "二次确认写入真机 Flash"},
                           }, "required": ["uvprojx_path"]}, _keil_flash))
-        box.register(Tool("cube_cli", "调用 STM32Cube 工具链：probe_info / cubemx_gen / cubeide_build / cubeprog_flash。",
+        box.register(Tool("cube_cli", "调用 STM32Cube 工具链：probe_info / cubemx_gen / cubeide_build / cubeprog_flash（烧录需 confirm_flash=true）。",
                           {"type": "object", "properties": {
                               "action": {"type": "string", "enum": ["probe_info", "cubemx_gen", "cubeide_build", "cubeprog_flash"]},
                               "path": {"type": "string"},
+                              "confirm_flash": {"type": "boolean", "description": "cubeprog_flash 二次确认写入真机 Flash"},
                           }, "required": ["action"]}, _cube_cli))
 
     # 3. 挂载外部开源 MCP Server 暴露的工具（mcp__<server>__<tool>）

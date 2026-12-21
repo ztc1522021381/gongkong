@@ -56,7 +56,7 @@ def cancel_active_run(session_id: str | None) -> bool:
     return False
 
 
-def get_role(session_id: str | None, default: str = "admin") -> str:
+def get_role(session_id: str | None, default: str = "user") -> str:
     sid = (session_id or "").strip()
     if not sid:
         return default
