@@ -91,12 +91,12 @@ def test_mcp_stdio_client_and_manager_mount(tmp_path):
         "enabled": True,
         "blocked_tools": ["erase_all"],
     })
-    probe = MC.probe_mcp_server(cfg)
+    probe = MC.probe_mcp_server(cfg, strict_allowlist=False)
     assert probe["ok"] is True
     assert probe["total_tools"] == 2
     assert [t["name"] for t in probe["tools"]] == ["diagnose_fault"]
 
-    mgr = MC.McpManager([cfg])
+    mgr = MC.McpManager([cfg], strict_allowlist=False)
     try:
         mounted = mgr.connect_all()
         assert len(mounted) == 1
@@ -176,7 +176,10 @@ def test_desktop_bridge_scan_ext_guard_and_flash_gate(tmp_path):
     fl2 = box.call("cube_cli", {"action": "cubeprog_flash", "path": "Core/Src/main.c"})
     assert fl2.ok is False and "allow_flash" in fl2.content
 
-    # allow_flash=True 但未显式二次确认（confirm_flash=False）时同样拒绝烧录
+    # allow_flash=True 时无服务端人工审批单仍必须拒绝烧录（schema 中已无 confirm_flash）
+    from webapp import flash_approvals as FA
+
+    FA.clear_all()
     box_flash = DB.build_embedded_toolbox(
         tmp_path / "work",
         root_dir=ROOT,
@@ -185,11 +188,15 @@ def test_desktop_bridge_scan_ext_guard_and_flash_gate(tmp_path):
             "allow_flash": True,
             "allowed_roots": [str(ext)],
         },
+        tenant_id="test-flash-t",
     )
+    assert "confirm_flash" not in box_flash.tools["keil_flash"].parameters["properties"]
+    assert "confirm_flash" not in box_flash.tools["cube_cli"].parameters["properties"]
     fl3 = box_flash.call("keil_flash", {"uvprojx_path": str(ext / "MDK-ARM" / "demo.uvprojx")})
-    assert fl3.ok is False and "confirm_flash" in fl3.content
+    assert fl3.ok is False and fl3.data.get("status") == "pending_approval"
     fl4 = box_flash.call("cube_cli", {"action": "cubeprog_flash", "path": "Core/Src/main.c"})
-    assert fl4.ok is False and "confirm_flash" in fl4.content
+    assert fl4.ok is False and "无效的固件文件" in fl4.content
+    FA.clear_all()
 
 
 def test_keil_log_parser():

@@ -234,7 +234,7 @@ def main() -> int:
     runs = ROOT / "out" / "runs"
     if runs.exists():
         shutil.rmtree(runs, ignore_errors=True)
-    print(f"  测试前清理：沙箱已清空、候选版已删、归档已清")
+    print("  测试前清理：沙箱已清空、候选版已删、归档已清")
 
     procs: list[subprocess.Popen] = []
     stubs: list[Path] = []

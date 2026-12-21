@@ -12,7 +12,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import compiler_probe  # noqa: E402
-import points  # noqa: E402
 import registry  # noqa: E402
 import run_plc  # noqa: E402
 import verdict as V  # noqa: E402
@@ -39,7 +38,7 @@ def main() -> int:
         r = box.call("simulate_st", {"source": registry.load_source(pid), "cycles": cfg["cycles"],
                                      "inputs": cfg["inputs"]})
         rules = (r.data or {}).get("rules") or []
-        spec = registry.load_spec(pid)
+        registry.load_spec(pid)
         dec = V.decide_verdict(rules=rules, scenes={"ran": False, "reason": "本脚本只验证规则口径"},
                                validate_ok=True, consistency_ok=True, compiler=comp, agent_ok=True)
         c = V.rule_counts(rules)

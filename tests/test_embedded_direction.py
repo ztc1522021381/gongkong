@@ -12,7 +12,6 @@ import importlib.util
 import sys
 from pathlib import Path
 
-import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -232,7 +231,7 @@ def _good_scenes():
 
 
 def _compiler():
-    return {"ok": True, "reason": None}
+    return {"ok": True, "sha256": "ab" * 32, "reason": None}
 
 
 def _pass_rule():

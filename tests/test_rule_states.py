@@ -56,7 +56,8 @@ def test_executed_pass():
     r = _rec("安全门", t)
     assert r["state"] == "executed_pass"
     assert r["expect_checked"] is True and r["fails"] == []
-    assert r["trigger_seen_cycles"] == [2]
+    # next_cycle 改为持续保持断言：触发保持在 c2、c3 期间都会被记录与检查
+    assert r["trigger_seen_cycles"] == [2, 3]
 
 
 def test_executed_fail():

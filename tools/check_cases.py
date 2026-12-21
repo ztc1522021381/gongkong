@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -15,7 +14,6 @@ sys.path.insert(0, str(ROOT))
 import points  # noqa: E402
 import registry  # noqa: E402
 import specgen  # noqa: E402
-import verdict  # noqa: E402
 
 PIDS = ["q1", "q2", "q3", "水罐液位控制"]
 
@@ -33,7 +31,7 @@ def main() -> int:
         tests = spec.get("tests") or []
         print(f"用例 {len(tests)} 条：")
         res = specgen.run_tests(src, tests, spec)
-        for t, r in zip(tests, res):
+        for _t, r in zip(tests, res, strict=False):
             flag = "OK " if r.get("verdict") == "pass" else "!! "
             print(f"  {flag}[{r.get('verdict'):8}] {r.get('name')!r:24} "
                   f"killed={r.get('killed', '-')}/{r.get('mutants', '-')}  {str(r.get('detail'))[:110]}")

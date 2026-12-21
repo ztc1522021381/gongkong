@@ -4,11 +4,9 @@
 """
 from __future__ import annotations
 
-import json
 import urllib.error
 import urllib.request
 
-import pytest
 
 from webapp import vendor_balance as VB
 

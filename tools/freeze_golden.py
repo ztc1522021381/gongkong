@@ -13,7 +13,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import points  # noqa: E402
 import registry  # noqa: E402
 import verdict as V  # noqa: E402
 

@@ -172,10 +172,10 @@ try {
   try { rmSync(path.join(ROOT, "out", "platform.db"), { force: true }); } catch {}
   try { rmSync(path.join(ROOT, "out", "platform.db-wal"), { force: true }); } catch {}
 
-  // ============ A. 没配 key：自用，账户 UI 必须完全隐藏 ============
+  // ============ A. 没配 key + DSH_AUTH=off：自用，账户 UI 必须完全隐藏 ============
   if (existsSync(cfg)) rmSync(cfg, { force: true });
   const portA = await freePort();
-  await withServer(portA, { DSH_AUTH: "required" }, async (base) => {
+  await withServer(portA, { DSH_AUTH: "off" }, async (base) => {
     await withPage(`${base}/`, async (c) => {
       const scope = await c.eval("JSON.stringify(AUTH.scope)");
       check("A. 浏览器里 AUTH.scope.scope === self", String(scope).includes('"scope":"self"'), String(scope).slice(0, 80));
@@ -190,6 +190,13 @@ try {
       const st = await c.eval(`fetch('/api/projects').then(r=>r.status)`, true);
       check("A. 业务接口不需要登录（200）", st === 200, String(st));
     });
+  });
+
+  // ============ A2. 没配 key 但 DSH_AUTH=required：仍必须 401（不得因缺 llm.json 关闭认证） ============
+  const portA2 = await freePort();
+  await withServer(portA2, { DSH_AUTH: "required" }, async (base) => {
+    const r = await fetch(`${base}/api/projects`);
+    check("A2. DSH_AUTH=required 且无 llm.json 时仍返回 401", r.status === 401, String(r.status));
   });
 
   // ============ B. 配了 key：账户 UI 出现，未登录弹登录框 ============

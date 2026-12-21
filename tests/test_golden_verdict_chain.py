@@ -193,7 +193,7 @@ def test_whole_verdict_three_trajectories(pid):
     comp = {"ok": True, "sha256": "ab" * 32}
 
     # 全满足
-    trace = _trace([{}])
+    _trace([{}])
     recs_pass = []
     for rule, kind in rules:
         rule = dict(rule); rule.setdefault("kind", kind)

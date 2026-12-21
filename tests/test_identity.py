@@ -7,7 +7,6 @@
 """
 from __future__ import annotations
 
-import os
 
 import pytest
 
@@ -88,7 +87,9 @@ def test_session_roundtrip():
     sid = I.create_session("t1", uid, "pytest")
     ctx = I.resolve_session(sid)
     assert ctx is not None
-    assert ctx.tenant_id == "t1" and ctx.user_id == uid and ctx.session_id == sid
+    # 库内只存会话令牌哈希，Context.session_id 暴露截断哈希而非原始令牌
+    assert ctx.tenant_id == "t1" and ctx.user_id == uid
+    assert ctx.session_id == I._session_key(sid)[:16] and ctx.session_id != sid
     assert ctx.is_anonymous is False
 
 
@@ -100,9 +101,9 @@ def test_unknown_session_is_none():
 def test_expired_session_is_rejected_and_cleaned(monkeypatch):
     uid = I.create_user("t1", "alice", "pw")
     sid = I.create_session("t1", uid)
-    # 把过期时间推到过去
+    # 把过期时间推到过去（库内按 session_id 哈希存储）
     with I._LOCK, I._conn() as c:
-        c.execute("UPDATE sessions SET expires_at=? WHERE session_id=?", (0.0, sid))
+        c.execute("UPDATE sessions SET expires_at=? WHERE session_id=?", (0.0, I._session_key(sid)))
     assert I.resolve_session(sid) is None
 
 
@@ -118,7 +119,7 @@ def test_gc_sessions_removes_expired():
     live = I.create_session("t1", uid)
     dead = I.create_session("t1", uid)
     with I._LOCK, I._conn() as c:
-        c.execute("UPDATE sessions SET expires_at=? WHERE session_id=?", (0.0, dead))
+        c.execute("UPDATE sessions SET expires_at=? WHERE session_id=?", (0.0, I._session_key(dead)))
     n = I.gc_sessions()
     assert n == 1
     assert I.resolve_session(live) is not None

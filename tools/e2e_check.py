@@ -150,7 +150,6 @@ def main() -> int:
 
         # 5. 接受闸门
         import registry
-        import verdict as V
 
         pid = "q2"
         d = registry.project_dir(pid)
