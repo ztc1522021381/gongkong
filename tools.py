@@ -12,8 +12,8 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -89,6 +89,8 @@ class ToolBox:
         self.current_name: str = "program.st"
         # 最近一次 simulate_st 的三态结论（pass / fail / undetermined / None）
         self.last_sim_verdict: str | None = None
+        self.last_sim_source_sha256: str | None = None
+        self._sim_lock = threading.Lock()
         self._snapshots: list[tuple[str, str]] = []
         self._audit_dumped = 0
 
@@ -164,12 +166,20 @@ class ToolBox:
         self.audit.append({"tool": tool, "args": args, "ok": ok, "note": note})
 
     # ------------------------------------------------------------ register ---
-    def register(self, tool: Tool) -> None:
+    def register(self, tool: Tool) -> bool:
+        import policy as _pol
+
         raw = (tool.name or "").strip().lower()
         tail = raw.split("__", 2)[-1] if raw.startswith("mcp__") else raw
-        if raw in FORBIDDEN or tail in FORBIDDEN:
+        blocked = raw in FORBIDDEN or tail in FORBIDDEN or _pol.is_forbidden_tool(raw)
+        if blocked:
+            if raw.startswith("mcp__"):
+                # 单个外部 MCP 工具命中黑名单时仅跳过并记录审计，不拖垮整个工具箱
+                self._log(tool.name, {}, False, "skipped_forbidden_mcp_tool")
+                return False
             raise ValueError(f"禁止注册危险工具: {tool.name}")
         self.tools[tool.name] = tool
+        return True
 
     def schemas(self) -> list[dict]:
         return [t.schema() for t in self.tools.values()]
@@ -286,15 +296,13 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
         err = _ensure_compiler()
         if err:
             return ToolResult(False, err)
-        try:
-            proc = subprocess.run(
-                [str(box.plc_exe), "explain", code],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
-            )
-        except subprocess.TimeoutExpired:
+        import runtime as _rt
+
+        res = _rt.exec_cmd([str(box.plc_exe), "explain", code], timeout=30.0, env=_rt.minimal_env())
+        if res.timed_out:
             return ToolResult(False, f"plc.exe explain {code} 超过 30s 未返回，已终止")
-        out = (proc.stdout or "") + (proc.stderr or "")
-        return ToolResult(proc.returncode == 0, out.strip() or f"没有 {code} 的解释")
+        out = (res.stdout or "") + (res.stderr or "")
+        return ToolResult(res.returncode == 0, out.strip() or f"没有 {code} 的解释")
 
     box.register(
         Tool(
@@ -323,7 +331,9 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
         """
         source = _clean(source)
         box.current_source = source
-        box.last_sim_verdict = None
+        with box._sim_lock:
+            box.last_sim_verdict = None
+            box.last_sim_source_sha256 = None
         try:
             cycles = int(cycles)
         except (TypeError, ValueError):
@@ -423,8 +433,9 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
                 sim_verdict = _verdict.PASS
             independent["verdict"] = sim_verdict
             independent["verdict_cn"] = _verdict.VERDICT_CN[sim_verdict]
-            box.last_sim_verdict = sim_verdict
-            box.last_sim_source_sha256 = _verdict.sha256_text(source)
+            with box._sim_lock:
+                box.last_sim_verdict = sim_verdict
+                box.last_sim_source_sha256 = _verdict.sha256_text(source)
             ind_line = (
                 _verdict.rules_line(rule_recs)
                 if independent["ran"]
@@ -503,8 +514,11 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
         import verdict as _verdict
 
         src_sha = _verdict.sha256_text(source)
-        matched_sim = getattr(box, "last_sim_source_sha256", None) == src_sha
-        last = box.last_sim_verdict if matched_sim else None
+        with box._sim_lock:
+            last_sha = box.last_sim_source_sha256
+            last_verdict = box.last_sim_verdict
+        matched_sim = last_sha == src_sha
+        last = last_verdict if matched_sim else None
         if not matched_sim:
             tail = "当前保存的源码与最近一次 simulate_st 仿真的源码不一致（未验证），不要向用户宣称已完成或已验证。"
         elif last == "pass":

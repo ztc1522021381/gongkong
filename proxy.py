@@ -19,7 +19,6 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
@@ -42,6 +41,7 @@ class Config:
     dsh = False
     dsh_cli = ""
     dsh_profile = "headless"
+    token = ""
     models: list[str] = ["deepseek-chat"]
     timeout: int = 480
     tool_chars: int = 6000
@@ -146,36 +146,33 @@ def dsh_invoke(prompt: str) -> str:
     `.env`，并拒绝其中只允许由启动环境提供的变量（如 DEEPSEEK_BASE_URL）。
     这两条一起保证 plc-lab/.env 只对 Python 侧生效。
     """
+    import runtime as _rt
+
     cmd = [CFG.dsh_cli, "--profile", CFG.dsh_profile, "-"]
-    env = {k: v for k, v in os.environ.items() if not k.startswith("DEEPSEEK_")}
-    last: subprocess.CompletedProcess | None = None
+    env = _rt.minimal_env()
+    last_rc = -1
+    last_err = ""
     for attempt in range(3):
         t0 = time.time()
-        try:
-            proc = subprocess.run(
-                cmd,
-                input=prompt,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=CFG.timeout,
-                cwd=tempfile.gettempdir(),
-                env=env,
-            )
-        except subprocess.TimeoutExpired as e:
-            # 真超时不重试：重试只会把等待时间乘三，客户端先崩。
-            raise RuntimeError(f"dsh headless 超过 {CFG.timeout}s 未返回（题目太长或上游卡住）") from e
-        if proc.returncode == 0:
-            return proc.stdout
-        last = proc
+        res = _rt.exec_cmd(
+            cmd,
+            cwd=tempfile.gettempdir(),
+            timeout=float(CFG.timeout),
+            env=env,
+            input_text=prompt,
+        )
+        if res.timed_out:
+            raise RuntimeError(f"dsh headless 超过 {CFG.timeout}s 未返回（题目太长或上游卡住）")
+        if res.returncode == 0:
+            return res.stdout
+        last_rc = res.returncode
+        last_err = res.stderr
         # 只对「秒退」重试：dsh 在极短间隔内连续启动时会 0s 直接退出。
         if time.time() - t0 > 5:
             break
         if attempt < 2:
             time.sleep(1.5)
-    assert last is not None
-    raise RuntimeError(f"dsh headless 失败({last.returncode}):\n{last.stderr[-1500:]}")
+    raise RuntimeError(f"dsh headless 失败({last_rc}):\n{last_err[-1500:]}")
 
 
 _TOOL_BLOCK = re.compile(r"^@@CALL@@[ \t]*(\{[^\n]*\})[ \t]*$", re.MULTILINE)
@@ -364,6 +361,24 @@ def sse(payload: dict, chunks: Iterator[dict]) -> Iterator[bytes]:
 
 
 # ----------------------------------------------------------------- handler ---
+_MAX_PROXY_BODY = 8 * 1024 * 1024
+
+
+def _check_proxy_auth(handler: BaseHTTPRequestHandler) -> bool:
+    """当 CFG.token 非空时要求 X-Proxy-Token 或 Authorization: Bearer <token>。"""
+    tok = getattr(CFG, "token", "") or ""
+    if not tok:
+        return True
+    import secrets as _sec
+
+    got = (handler.headers.get("X-Proxy-Token") or "").strip()
+    if not got:
+        auth = (handler.headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            got = auth[7:].strip()
+    return bool(got) and _sec.compare_digest(got, tok)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -371,15 +386,26 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write(f"[proxy] {fmt % args}\n")
 
     def _json(self, code: int, obj: dict) -> None:
+        if 400 <= code < 500:
+            # 提前返回 4xx 时可能未读完请求体，主动关连接避免 keep-alive 上出现幽灵请求（R15）
+            self.close_connection = True
         raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(raw)
 
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?")[0].rstrip("/")
+        if path in ("", "/health"):
+            self._json(200, {"ok": True, "mock": CFG.mock, "upstream": CFG.upstream or None})
+            return
+        if not _check_proxy_auth(self):
+            self._json(401, {"error": {"message": "unauthorized", "type": "auth_error"}})
+            return
         if path in ("/v1/models", "/models"):
             self._json(
                 200,
@@ -391,9 +417,6 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
             return
-        if path in ("", "/health"):
-            self._json(200, {"ok": True, "mock": CFG.mock, "upstream": CFG.upstream or None})
-            return
         self._json(404, {"error": {"message": f"no route {path}", "type": "invalid_request_error"}})
 
     def do_POST(self) -> None:  # noqa: N802
@@ -401,8 +424,25 @@ class Handler(BaseHTTPRequestHandler):
         if path not in ("/v1/chat/completions", "/chat/completions"):
             self._json(404, {"error": {"message": f"no route {path}", "type": "invalid_request_error"}})
             return
-
-        n = int(self.headers.get("Content-Length") or 0)
+        if not _check_proxy_auth(self):
+            self._json(401, {"error": {"message": "unauthorized", "type": "auth_error"}})
+            return
+        te = (self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in [p.strip() for p in te.split(",")]:
+            self._json(411, {"error": {"message": "chunked not supported", "type": "invalid_request_error"}})
+            return
+        try:
+            n = int((self.headers.get("Content-Length") or "0").strip())
+        except ValueError:
+            self._json(400, {"error": {"message": "invalid Content-Length", "type": "invalid_request_error"}})
+            return
+        if n < 0 or n > _MAX_PROXY_BODY:
+            self._json(413 if n > _MAX_PROXY_BODY else 400, {"error": {"message": "invalid body size", "type": "invalid_request_error"}})
+            return
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            self._json(415, {"error": {"message": "Content-Type must be application/json", "type": "invalid_request_error"}})
+            return
         try:
             payload = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
         except json.JSONDecodeError as e:
@@ -468,7 +508,8 @@ class Handler(BaseHTTPRequestHandler):
                                 "finish_reason": "tool_calls" if calls else "stop",
                             }
                         ],
-                        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                        "usage": None,
+                        "usage_status": "unknown_dsh_mode" if CFG.dsh else "mock",
                     },
                 )
             return
@@ -522,10 +563,25 @@ def main() -> int:
     CFG.mock = args.mock
     CFG.dsh = args.dsh
     CFG.upstream = args.upstream
-    CFG.key = args.key
+    CFG.key = args.key or os.environ.get("PROXY_UPSTREAM_KEY", "")
     CFG.port = args.port
     CFG.host = args.host
     CFG.models = [m.strip() for m in args.models.split(",") if m.strip()]
+    CFG.token = (os.environ.get("PROXY_TOKEN") or "").strip()
+    if not CFG.token:
+        print(
+            "[proxy] 拒绝启动：必须设置环境变量 PROXY_TOKEN（客户端通过 X-Proxy-Token 携带；"
+            "run.bat 会自动生成并持久化至 out/proxy.token）",
+            file=sys.stderr,
+        )
+        return 2
+    if args.key:
+        print("[proxy] WARN: --key 会暴露在进程列表，建议改用环境变量 PROXY_UPSTREAM_KEY", file=sys.stderr)
+    if CFG.host not in ("127.0.0.1", "localhost", "::1") and not (os.environ.get("PROXY_ALLOW_REMOTE") == "1"):
+        print(f"[proxy] 拒绝启动：默认仅允许监听 127.0.0.1（当前 {CFG.host}；确需远程请显式设 PROXY_ALLOW_REMOTE=1）", file=sys.stderr)
+        return 2
+    if CFG.dsh:
+        print("[proxy] WARN: --dsh 模式需在 dsh profile 中禁用 shell/文件工具，否则提示词注入可能绕过 ToolBox", file=sys.stderr)
 
     if CFG.dsh:
         CFG.dsh_cli = args.dsh_cli or _find_dsh()

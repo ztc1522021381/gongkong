@@ -130,15 +130,18 @@ def toolchain_status() -> dict:
 
 
 def _run(cmd: list[str], cwd: Path, timeout: float, what: str) -> subprocess.CompletedProcess:
+    root = Path(__file__).resolve().parents[2]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import runtime as _rt
+
     try:
-        return subprocess.run(
-            cmd, cwd=str(cwd), capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as e:
-        raise EmbeddedError(f"{what} 超过 {timeout:.0f}s 未返回，已终止子进程") from e
+        res = _rt.exec_cmd(cmd, cwd=cwd, timeout=timeout, env=_rt.minimal_env())
     except FileNotFoundError as e:
         raise EmbeddedError(f"{what} 找不到可执行文件：{cmd[0]}（工具链没装好？）") from e
+    if res.timed_out:
+        raise EmbeddedError(f"{what} 超过 {timeout:.0f}s 未返回，已终止子进程")
+    return subprocess.CompletedProcess(cmd, res.returncode, res.stdout, res.stderr)
 
 
 def _diagnostics(text: str) -> list[dict]:
@@ -413,6 +416,15 @@ def test(project_dir: Path, env: str | None = None) -> ToolResult:
     if not st["ok"]:
         return ToolResult(False, f"工具链不完整，缺：{', '.join(st['blocking_missing'])}",
                           {"toolchain": st, "verdict": "undetermined"})
+    import os
+
+    if _project_uses_native(project_dir) and (os.environ.get("GK_ALLOW_NATIVE_PIO") or "").strip().lower() not in ("1", "true", "yes"):
+        return ToolResult(
+            False,
+            "安全限制：检测到 platform = native（会在宿主机直接执行模型生成的 C 代码）。"
+            "默认拒绝无容器隔离的 native 测试；请改用 Renode 目标平台或显式设置 GK_ALLOW_NATIVE_PIO=1。",
+            {"verdict": "undetermined", "verdict_reason": ["native_host_exec_blocked"], "toolchain": st},
+        )
     cmd = ["pio", "test"]
     if env:
         cmd += ["-e", env]
@@ -506,8 +518,29 @@ def test(project_dir: Path, env: str | None = None) -> ToolResult:
 V_CN = {"pass": "通过", "fail": "未通过", "undetermined": "未判定"}
 
 
+def _project_uses_native(project_dir: Path) -> bool:
+    ini = Path(project_dir) / "platformio.ini"
+    if not ini.is_file():
+        return False
+    try:
+        txt = ini.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(re.search(r"^\s*platform\s*=\s*native\b", txt, re.M | re.I))
+
+
 def renode_run(project_dir: Path, script: str) -> ToolResult:
-    """直接跑一段 Renode 脚本（调试用，不进验收判据）。"""
+    """默认禁用自由 Renode 脚本执行（Renode 支持 python 命令，等同主机任意代码执行）。"""
+    import os
+
+    if (os.environ.get("GK_ENABLE_RENODE_SCRIPT") or "").strip().lower() not in ("1", "true", "yes"):
+        return ToolResult(
+            False,
+            "安全限制：renode_run 默认禁用（自由 .resc 脚本支持 python 指令）。"
+            "如确需调试请显式设置 GK_ENABLE_RENODE_SCRIPT=1。",
+        )
+    if re.search(r"\bpython\b", script or "", re.I):
+        return ToolResult(False, "安全限制：renode_run 禁止包含 python 指令")
     st = toolchain_status()
     exe = st.get("renode")
     if not exe or not isinstance(exe, str):

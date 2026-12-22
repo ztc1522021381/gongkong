@@ -136,8 +136,8 @@ export function apply(ctx, config = {}) {
   }
 
   /** Run an engine command, mapping a bridge failure onto a thrown tool error. */
-  const call = async (command, payload, signal) => {
-    const outcome = await runEngine({ engineDir, python, command, payload, timeoutMs, signal })
+  const call = async (command, payload, signal, workspaceRoot) => {
+    const outcome = await runEngine({ engineDir, python, command, payload, timeoutMs, signal, workspaceRoot })
     if (!outcome.ok) throw new Error(outcome.error ?? 'engine failure')
     return outcome.result
   }
@@ -237,8 +237,9 @@ export function apply(ctx, config = {}) {
           : await ctx.workingDirectory.ensure(exec.agent, exec.signal)
         const relative = String(args.name ?? '').trim()
         if (relative.length === 0) throw new Error('name is required')
-        const target = assertInside(root, relative.endsWith('.st') ? relative : `${relative}.st`)
-        return await call('save', { path: target, source: cleanSource(args.source) }, exec.signal)
+        const relSt = relative.endsWith('.st') ? relative : `${relative}.st`
+        assertInside(root, relSt)
+        return await call('save', { path: relSt, source: cleanSource(args.source) }, exec.signal, root)
       },
     })),
   ]

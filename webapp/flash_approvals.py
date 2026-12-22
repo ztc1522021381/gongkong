@@ -1,24 +1,35 @@
-"""真机烧录服务端一次性审批单与探针并发锁。
+"""真机烧录 / 高危设备操作服务端审批单（SQLite 持久化 + 私有只读快照 + 职责分离 + 探针锁）。
 
-设计原则：
-  - 模型不得通过任何工具参数自行完成「二次确认」（旧 confirm_flash 布尔参数已移除）。
-  - 每次烧录请求必须绑定：(tenant_id, action, resolved_path, file_sha256, probe_serial, load_addr)。
-  - 审批单默认 pending，只能由管理员在服务端界面/接口明确批准（一次性、限时、绑定固件哈希）。
-  - 执行前原子消费审批单、复核文件 SHA-256 未变更，并持有探针互斥锁防止并发烧录。
+设计不变量：
+  1. 模型无权通过任何工具参数自确认（confirm_flash 已彻底移除）。
+  2. 每次烧录请求必须先将确切固件（.elf/.hex/.bin/.axf，拒绝 .uvprojx）复制到服务端私有只读快照目录，
+     对**快照文件**计算 SHA-256，审批与 CLI 执行**只读快照**，彻底根除 N2（绑错对象）与 N4（TOCTOU 竞态）。
+  3. 探针序列号强制通过 policy.PROBE_SERIAL_RE，拒绝任何空白与命令行选项注入（N1）。
+  4. 审批单持久化在 platform.db（重启不丢），绑定 tenant_id / requested_by / run_id / action /
+     snapshot_path / file_sha256 / probe_serial / load_addr / expected_chip_id（N10）。
+  5. DSH_AUTH=required 模式下强制职责分离（approved_by != requested_by）。
+  6. 全流程 5 个节点写入审计表：flash_request / flash_approve / flash_deny / flash_consume / flash_result。
 """
 from __future__ import annotations
 
 import hashlib
+import os
 import secrets
+import shutil
+import stat
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
-APPROVAL_TTL_S = 300.0  # 审批单 5 分钟有效
+import policy
 
-_LOCK = threading.Lock()
-_APPROVALS: dict[str, dict[str, Any]] = {}
+from . import identity as I
+
+APPROVAL_TTL_S = 300.0
+SNAPSHOT_ROOT = Path(__file__).resolve().parent.parent / "out" / "flash_snapshots"
+
+_MEM_LOCK = threading.Lock()
 _PROBE_LOCKS: dict[str, threading.Lock] = {}
 
 
@@ -30,9 +41,22 @@ def file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def validate_probe_serial(probe_serial: str | None) -> str:
+    ps = (probe_serial or "").strip()
+    if not ps:
+        return ""
+    if not policy.PROBE_SERIAL_RE.fullmatch(ps):
+        raise PermissionError(
+            f"非法的探针序列号：{ps!r}（仅允许字母/数字/下划线/短横线，禁止空格与选项前缀 '-'）"
+        )
+    return ps
+
+
 def probe_lock(probe_serial: str | None) -> threading.Lock:
-    key = (probe_serial or "default-swd").strip().lower() or "default-swd"
-    with _LOCK:
+    """统一探针互斥锁：未指定序列号时使用全局 SWD 串行锁，避免空串与真实序列号两把锁。"""
+    ps = (probe_serial or "").strip().lower()
+    key = ps if ps else "__global_swd__"
+    with _MEM_LOCK:
         lk = _PROBE_LOCKS.get(key)
         if lk is None:
             lk = threading.Lock()
@@ -40,41 +64,67 @@ def probe_lock(probe_serial: str | None) -> threading.Lock:
         return lk
 
 
-def _gc_locked(now: float) -> None:
-    stale = [tid for tid, rec in _APPROVALS.items() if rec["expires_at"] <= now and rec["status"] == "pending"]
-    for tid in stale:
-        rec = _APPROVALS[tid]
-        rec["status"] = "expired"
+def _ensure_table() -> None:
+    I.init_db()
+    with I._LOCK, I._db() as c:
+        c.execute("""
+        CREATE TABLE IF NOT EXISTS flash_approvals (
+            id              TEXT PRIMARY KEY,
+            tenant_id       TEXT NOT NULL,
+            action          TEXT NOT NULL,
+            source_path     TEXT NOT NULL,
+            snapshot_path   TEXT NOT NULL,
+            file_sha256     TEXT NOT NULL,
+            probe_serial    TEXT NOT NULL DEFAULT '',
+            load_addr       TEXT NOT NULL DEFAULT '',
+            expected_chip   TEXT NOT NULL DEFAULT '',
+            requested_by    TEXT NOT NULL DEFAULT '',
+            run_id          TEXT NOT NULL DEFAULT '',
+            status          TEXT NOT NULL,
+            created_at      REAL NOT NULL,
+            expires_at      REAL NOT NULL,
+            decided_by      TEXT,
+            decided_at      REAL,
+            consumed_at     REAL,
+            result_note     TEXT
+        )
+        """)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_flash_appr_tenant ON flash_approvals(tenant_id, created_at DESC)")
 
 
-def _match_approved_locked(
-    *,
-    tenant_id: str,
-    action: str,
-    resolved_path: str,
-    digest: str,
-    probe_serial: str,
-    load_addr: str,
-    now: float,
-) -> dict[str, Any] | None:
-    for rec in _APPROVALS.values():
-        if rec["status"] != "approved":
-            continue
-        if rec["expires_at"] <= now:
-            rec["status"] = "expired"
-            continue
-        if (
-            rec["tenant_id"] == tenant_id
-            and rec["action"] == action
-            and rec["path"] == resolved_path
-            and rec["file_sha256"] == digest
-            and rec["probe_serial"] == probe_serial
-            and rec["load_addr"] == load_addr
-        ):
-            rec["status"] = "consumed"
-            rec["consumed_at"] = now
-            return dict(rec)
-    return None
+def _expire_stale(c, now: float) -> None:
+    c.execute(
+        "UPDATE flash_approvals SET status='expired' WHERE status='pending' AND expires_at<=?",
+        (now,),
+    )
+
+
+def _create_readonly_snapshot(approval_id: str, tenant_id: str, target_path: Path) -> tuple[Path, str]:
+    src = Path(target_path).resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"待烧录文件不存在：{src}")
+    snap_dir = (SNAPSHOT_ROOT / tenant_id / approval_id).resolve()
+    if not snap_dir.is_relative_to(SNAPSHOT_ROOT.resolve()):
+        raise PermissionError(f"快照目录越界：{snap_dir}")
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    snap_file = snap_dir / src.name
+    shutil.copyfile(src, snap_file)
+    try:
+        os.chmod(snap_file, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+    except OSError:
+        pass
+    return snap_file, file_sha256(snap_file)
+
+
+def _row_to_dict(row) -> dict[str, Any]:
+    return dict(row) if row is not None else {}
+
+
+def _audit(tenant_id: str, user_id: str, action: str, target: str, detail: str) -> None:
+    try:
+        I.audit(I.Context(tenant_id, user_id or "system", "flash", role=I.ROLE_USER), action, target, detail)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def consume_or_request(
@@ -84,118 +134,253 @@ def consume_or_request(
     target_path: Path,
     probe_serial: str = "",
     load_addr: str = "",
+    expected_chip_id: str = "",
+    requested_by: str = "agent",
+    run_id: str = "",
 ) -> tuple[bool, dict[str, Any]]:
-    """检查是否已有匹配的人工审批单；有则原子消费并返回 (True, rec)，否则创建 pending 审批单。"""
-    resolved = str(Path(target_path).resolve())
-    digest = file_sha256(target_path)
-    ps = (probe_serial or "").strip()
+    """有匹配且未过期的人工审批单则原子消费并返回快照路径；否则创建快照并生成 pending 审批单。"""
+    ps = validate_probe_serial(probe_serial)
     la = (load_addr or "").strip()
-    now = time.time()
-
-    with _LOCK:
-        _gc_locked(now)
-        hit = _match_approved_locked(
-            tenant_id=tenant_id,
-            action=action,
-            resolved_path=resolved,
-            digest=digest,
-            probe_serial=ps,
-            load_addr=la,
-            now=now,
+    if la and not policy.HEX_ADDR_RE.fullmatch(la):
+        raise ValueError(f"非法的烧录地址：{la!r}")
+    src = Path(target_path).resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"待烧录文件不存在：{src}")
+    if src.suffix.lower() not in policy.FIRMWARE_EXTS:
+        raise PermissionError(
+            f"仅允许对确切固件文件 {sorted(policy.FIRMWARE_EXTS)} 创建烧录审批，拒绝：{src.name}"
         )
-        if hit is not None:
-            return True, hit
 
-        # 避免同一请求重复堆叠 pending 单
-        for rec in _APPROVALS.values():
-            if (
-                rec["status"] == "pending"
-                and rec["expires_at"] > now
-                and rec["tenant_id"] == tenant_id
-                and rec["action"] == action
-                and rec["path"] == resolved
-                and rec["file_sha256"] == digest
-                and rec["probe_serial"] == ps
-                and rec["load_addr"] == la
-            ):
-                return False, dict(rec)
+    cur_digest = file_sha256(src)
+    now = time.time()
+    _ensure_table()
 
-        tid = f"flash-{secrets.token_hex(6)}"
-        rec = {
-            "id": tid,
-            "tenant_id": tenant_id,
-            "action": action,
-            "path": resolved,
-            "file_sha256": digest,
-            "probe_serial": ps,
-            "load_addr": la,
-            "status": "pending",
-            "created_at": now,
-            "expires_at": now + APPROVAL_TTL_S,
-            "decided_by": None,
-            "decided_at": None,
-            "consumed_at": None,
-        }
-        _APPROVALS[tid] = rec
-        return False, dict(rec)
+    audit_ev: tuple[str, str, str, str] | None = None
+    raise_err: Exception | None = None
+    ret_tuple: tuple[bool, dict[str, Any]] | None = None
+
+    with I._LOCK, I._db() as c:
+        _expire_stale(c, now)
+        # 1. 查找精确匹配的已批准单（绑定租户、动作、源路径、哈希、探针、地址、芯片 ID）
+        row = c.execute(
+            "SELECT * FROM flash_approvals"
+            " WHERE tenant_id=? AND action=? AND source_path=? AND file_sha256=?"
+            "   AND probe_serial=? AND load_addr=? AND expected_chip=? AND status='approved' AND expires_at>?"
+            " ORDER BY decided_at DESC LIMIT 1",
+            (tenant_id, action, str(src), cur_digest, ps, la, (expected_chip_id or "").strip(), now),
+        ).fetchone()
+        if row is not None:
+            rec = _row_to_dict(row)
+            snap_p = Path(rec["snapshot_path"])
+            if not snap_p.is_file() or file_sha256(snap_p) != rec["file_sha256"]:
+                c.execute("UPDATE flash_approvals SET status='denied', result_note='快照缺失或哈希不符' WHERE id=?", (rec["id"],))
+                audit_ev = ("flash_deny", rec["id"], "snapshot_corrupted", requested_by)
+                raise_err = PermissionError("审批快照缺失或 SHA-256 校验失败，拒绝烧录")
+            else:
+                cur = c.execute(
+                    "UPDATE flash_approvals SET status='consumed', consumed_at=? WHERE id=? AND status='approved'",
+                    (now, rec["id"]),
+                )
+                if cur.rowcount == 1:
+                    rec["status"] = "consumed"
+                    rec["consumed_at"] = now
+                    audit_ev = ("flash_consume", rec["id"], f"{action} snap={snap_p.name} sha={cur_digest[:16]}", requested_by)
+                    ret_tuple = (True, rec)
+
+        if ret_tuple is None and raise_err is None:
+            # 2. 复用未过期的同内容 pending 审批单
+            pend = c.execute(
+                "SELECT * FROM flash_approvals"
+                " WHERE tenant_id=? AND action=? AND source_path=? AND file_sha256=?"
+                "   AND probe_serial=? AND load_addr=? AND expected_chip=? AND status='pending' AND expires_at>?"
+                " ORDER BY created_at DESC LIMIT 1",
+                (tenant_id, action, str(src), cur_digest, ps, la, (expected_chip_id or "").strip(), now),
+            ).fetchone()
+            if pend is not None:
+                ret_tuple = (False, _row_to_dict(pend))
+            else:
+                # 3. 创建私有只读快照并落库 pending 审批单
+                aid = f"flash-{secrets.token_hex(6)}"
+                snap_file, snap_sha = _create_readonly_snapshot(aid, tenant_id, src)
+                c.execute(
+                    "INSERT INTO flash_approvals"
+                    " (id,tenant_id,action,source_path,snapshot_path,file_sha256,probe_serial,load_addr,"
+                    "  expected_chip,requested_by,run_id,status,created_at,expires_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (aid, tenant_id, action, str(src), str(snap_file), snap_sha, ps, la,
+                     (expected_chip_id or "").strip(), requested_by or "agent", run_id or "",
+                     "pending", now, now + APPROVAL_TTL_S),
+                )
+                created = _row_to_dict(c.execute("SELECT * FROM flash_approvals WHERE id=?", (aid,)).fetchone())
+                audit_ev = ("flash_request", aid, f"{action} {src.name} sha={snap_sha[:16]} probe={ps or 'auto'}", requested_by)
+                ret_tuple = (False, created)
+
+    # 释放 I._LOCK 后再写审计链，避免不可重入锁死锁
+    if audit_ev is not None:
+        ev_action, ev_target, ev_detail, ev_user = audit_ev
+        _audit(tenant_id, ev_user, ev_action, ev_target, ev_detail)
+    if raise_err is not None:
+        raise raise_err
+    assert ret_tuple is not None
+    return ret_tuple
+
+
+def consume_or_request_action(
+    *,
+    tenant_id: str,
+    action: str,
+    payload_desc: str,
+    payload_obj: dict[str, Any] | None = None,
+    requested_by: str = "agent",
+    run_id: str = "",
+) -> tuple[bool, dict[str, Any]]:
+    """泛化高危操作审批（R3/S3）：用于 write_device / exec_host / desktop_control MCP 工具调用。"""
+    import json as _json
+
+    canon = _json.dumps(payload_obj or {}, ensure_ascii=False, sort_keys=True, default=str)
+    digest = hashlib.sha256(canon.encode("utf-8")).hexdigest()
+    now = time.time()
+    _ensure_table()
+    audit_ev: tuple[str, str, str, str] | None = None
+    ret_tuple: tuple[bool, dict[str, Any]] | None = None
+
+    with I._LOCK, I._db() as c:
+        _expire_stale(c, now)
+        row = c.execute(
+            "SELECT * FROM flash_approvals"
+            " WHERE tenant_id=? AND action=? AND source_path=? AND file_sha256=?"
+            "   AND status='approved' AND expires_at>? ORDER BY decided_at DESC LIMIT 1",
+            (tenant_id, action, payload_desc[:200], digest, now),
+        ).fetchone()
+        if row is not None:
+            rec = _row_to_dict(row)
+            cur = c.execute(
+                "UPDATE flash_approvals SET status='consumed', consumed_at=? WHERE id=? AND status='approved'",
+                (now, rec["id"]),
+            )
+            if cur.rowcount == 1:
+                rec["status"] = "consumed"
+                rec["consumed_at"] = now
+                audit_ev = ("action_consume", rec["id"], f"{action} sha={digest[:16]}", requested_by)
+                ret_tuple = (True, rec)
+        if ret_tuple is None:
+            pend = c.execute(
+                "SELECT * FROM flash_approvals"
+                " WHERE tenant_id=? AND action=? AND source_path=? AND file_sha256=?"
+                "   AND status='pending' AND expires_at>? ORDER BY created_at DESC LIMIT 1",
+                (tenant_id, action, payload_desc[:200], digest, now),
+            ).fetchone()
+            if pend is not None:
+                ret_tuple = (False, _row_to_dict(pend))
+            else:
+                aid = f"act-{secrets.token_hex(6)}"
+                c.execute(
+                    "INSERT INTO flash_approvals"
+                    " (id,tenant_id,action,source_path,snapshot_path,file_sha256,probe_serial,load_addr,"
+                    "  expected_chip,requested_by,run_id,status,created_at,expires_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (aid, tenant_id, action, payload_desc[:200], "", digest, "", "",
+                     "", requested_by or "agent", run_id or "", "pending", now, now + APPROVAL_TTL_S),
+                )
+                created = _row_to_dict(c.execute("SELECT * FROM flash_approvals WHERE id=?", (aid,)).fetchone())
+                audit_ev = ("action_request", aid, f"{action} sha={digest[:16]}", requested_by)
+                ret_tuple = (False, created)
+
+    if audit_ev is not None:
+        _audit(tenant_id, audit_ev[3], audit_ev[0], audit_ev[1], audit_ev[2])
+    assert ret_tuple is not None
+    return ret_tuple
+
+
+def record_result(approval_id: str, tenant_id: str, user_id: str, ok: bool, note: str = "") -> None:
+    _ensure_table()
+    with I._LOCK, I._db() as c:
+        c.execute("UPDATE flash_approvals SET result_note=? WHERE id=? AND tenant_id=?",
+                  ((note or "")[:500], approval_id, tenant_id))
+    _audit(tenant_id, user_id, "flash_result", approval_id, f"ok={ok} {(note or '')[:200]}")
 
 
 def list_approvals(tenant_id: str, *, include_closed: bool = False) -> list[dict[str, Any]]:
     now = time.time()
-    with _LOCK:
-        _gc_locked(now)
-        rows = [
-            dict(r)
-            for r in _APPROVALS.values()
-            if r["tenant_id"] == tenant_id and (include_closed or r["status"] in ("pending", "approved"))
-        ]
-    rows.sort(key=lambda r: r["created_at"], reverse=True)
-    return rows
+    _ensure_table()
+    with I._LOCK, I._db() as c:
+        _expire_stale(c, now)
+        if include_closed:
+            rows = c.execute(
+                "SELECT * FROM flash_approvals WHERE tenant_id=? ORDER BY created_at DESC LIMIT 100",
+                (tenant_id,),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT * FROM flash_approvals WHERE tenant_id=? AND status IN ('pending','approved')"
+                " ORDER BY created_at DESC LIMIT 100",
+                (tenant_id,),
+            ).fetchall()
+    return [_row_to_dict(r) for r in rows]
 
 
 def approve(approval_id: str, *, tenant_id: str, user_id: str) -> dict[str, Any]:
     now = time.time()
-    with _LOCK:
-        _gc_locked(now)
-        rec = _APPROVALS.get(approval_id)
-        if rec is None or rec["tenant_id"] != tenant_id:
+    _ensure_table()
+    with I._LOCK, I._db() as c:
+        _expire_stale(c, now)
+        row = c.execute("SELECT * FROM flash_approvals WHERE id=? AND tenant_id=?",
+                        (approval_id, tenant_id)).fetchone()
+        if row is None:
             raise FileNotFoundError(f"审批单不存在：{approval_id}")
+        rec = _row_to_dict(row)
         if rec["status"] != "pending":
             raise ValueError(f"审批单状态不可批准：{rec['status']}")
         if rec["expires_at"] <= now:
-            rec["status"] = "expired"
+            c.execute("UPDATE flash_approvals SET status='expired' WHERE id=?", (approval_id,))
             raise ValueError("审批单已过期，请重新发起烧录请求")
-        # 批准前复核固件哈希是否被篡改
-        p = Path(rec["path"])
-        if not p.is_file():
-            rec["status"] = "denied"
-            raise FileNotFoundError(f"待烧录文件不存在：{p}")
-        cur_sha = file_sha256(p)
-        if cur_sha != rec["file_sha256"]:
-            rec["status"] = "denied"
-            raise PermissionError("固件文件在申请后发生变更（SHA-256 不匹配），已拒绝该审批单")
-        rec["status"] = "approved"
-        rec["decided_by"] = user_id
-        rec["decided_at"] = now
-        return dict(rec)
+        # 强制认证模式下禁止申请人自批（职责分离）
+        if I.is_required() and rec.get("requested_by") and rec["requested_by"] == user_id:
+            raise PermissionError("职责分离：禁止申请人批准自己发起的烧录审批单")
+        snap_raw = str(rec.get("snapshot_path") or "").strip()
+        is_mcp_action = str(rec.get("action") or "").startswith("mcp:")
+        if not is_mcp_action or snap_raw:
+            snap_p = Path(snap_raw)
+            if not snap_raw or not snap_p.is_file():
+                c.execute("UPDATE flash_approvals SET status='denied' WHERE id=?", (approval_id,))
+                raise FileNotFoundError(f"审批快照文件缺失：{snap_raw or '(empty)'}")
+            if file_sha256(snap_p) != rec["file_sha256"]:
+                c.execute("UPDATE flash_approvals SET status='denied', result_note='快照哈希不匹配' WHERE id=?", (approval_id,))
+                raise PermissionError("固件快照 SHA-256 校验失败，已拒绝该审批单")
+        c.execute(
+            "UPDATE flash_approvals SET status='approved', decided_by=?, decided_at=? WHERE id=?",
+            (user_id, now, approval_id),
+        )
+        updated = _row_to_dict(c.execute("SELECT * FROM flash_approvals WHERE id=?", (approval_id,)).fetchone())
+    _audit(tenant_id, user_id, "flash_approve", approval_id,
+           f"{updated['action']} snap={Path(updated['snapshot_path']).name} sha={updated['file_sha256'][:16]}")
+    return updated
 
 
 def deny(approval_id: str, *, tenant_id: str, user_id: str) -> dict[str, Any]:
     now = time.time()
-    with _LOCK:
-        rec = _APPROVALS.get(approval_id)
-        if rec is None or rec["tenant_id"] != tenant_id:
+    _ensure_table()
+    with I._LOCK, I._db() as c:
+        row = c.execute("SELECT * FROM flash_approvals WHERE id=? AND tenant_id=?",
+                        (approval_id, tenant_id)).fetchone()
+        if row is None:
             raise FileNotFoundError(f"审批单不存在：{approval_id}")
+        rec = _row_to_dict(row)
         if rec["status"] not in ("pending", "approved"):
             raise ValueError(f"审批单状态不可拒绝：{rec['status']}")
-        rec["status"] = "denied"
-        rec["decided_by"] = user_id
-        rec["decided_at"] = now
-        return dict(rec)
+        c.execute(
+            "UPDATE flash_approvals SET status='denied', decided_by=?, decided_at=? WHERE id=?",
+            (user_id, now, approval_id),
+        )
+        updated = _row_to_dict(c.execute("SELECT * FROM flash_approvals WHERE id=?", (approval_id,)).fetchone())
+    _audit(tenant_id, user_id, "flash_deny", approval_id, f"{updated['action']} {updated['source_path']}")
+    return updated
 
 
 def clear_all() -> None:
     """仅供单元测试清理状态。"""
-    with _LOCK:
-        _APPROVALS.clear()
+    _ensure_table()
+    with I._LOCK, I._db() as c:
+        c.execute("DELETE FROM flash_approvals")
+    with _MEM_LOCK:
         _PROBE_LOCKS.clear()

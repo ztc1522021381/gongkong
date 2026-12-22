@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import traceback
@@ -99,17 +98,18 @@ def cmd_check(payload: dict) -> dict:
     plc = _need_plc()
     source = _clean(payload.get("source", ""))
     f = _tmp_st(source)
-    proc = subprocess.run(
+    import runtime as _rt
+
+    res = _rt.exec_cmd(
         [str(plc), str(f), "--check", "--error-format=clang"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=60,
+        timeout=60.0,
+        env=_rt.minimal_env(),
     )
-    raw = (proc.stdout or "") + (proc.stderr or "")
+    if res.timed_out:
+        raise RuntimeError("plc --check 超过 60s 未返回，已终止")
+    raw = (res.stdout or "") + (res.stderr or "")
     errors = _parse_diagnostics(raw)
-    ok = proc.returncode == 0
+    ok = res.returncode == 0
     return {
         "ok": ok,
         "passed": ok,
@@ -211,6 +211,7 @@ def cmd_simulate(payload: dict) -> dict:
     # 规则四态：绑定项目时按 spec.json 的联锁/安全规则求值；没绑定就是「无法判定规则」
     rules: list[dict] = []
     spec_note = "no spec bound: rule states unavailable"
+    expected_rule_count: int | None = None
     try:
         import points as _points
         import registry
@@ -218,6 +219,7 @@ def cmd_simulate(payload: dict) -> dict:
         pid = (payload.get("project") or os.environ.get("PLC_LAB_PROJECT") or "").strip()
         if pid:
             spec = registry.load_spec(pid)
+            expected_rule_count = len(spec.get("interlocks") or []) + len(spec.get("safety") or [])
             rules = _points.rule_records(trace, spec)
             spec_note = f"spec.json of {pid}"
     except Exception as e:  # noqa: BLE001 - 规则求值失败必须报未判定，不能当通过
@@ -237,10 +239,10 @@ def cmd_simulate(payload: dict) -> dict:
         rules=rules,
         scenes={"ran": False, "reason": "插件通道不跑场景用例与变异自检"},
         validate_ok=True,
-        consistency_ok=True,
+        consistency_ok=None if not rules else True,
         compiler=comp,
         agent_ok=True,
-        expected_rule_count=len(rules),
+        expected_rule_count=expected_rule_count,
     )
     if violations and dec["verdict"] != "fail":
         dec = {"verdict": "fail", "reasons": ["expect_violation:模型自己写的 expect 有违约"] + dec["reasons"]}
@@ -333,15 +335,12 @@ def _sim_summary(pou, cycles, violations: list[dict], trace: list[dict]) -> str:
 def cmd_explain(payload: dict) -> dict:
     plc = _need_plc()
     code = str(payload.get("code", "")).strip()
-    proc = subprocess.run(
-        [str(plc), "explain", code],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-    )
-    text = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    import runtime as _rt
+
+    res = _rt.exec_cmd([str(plc), "explain", code], timeout=30.0, env=_rt.minimal_env())
+    if res.timed_out:
+        return {"code": code, "explanation": f"plc explain {code} timed out"}
+    text = ((res.stdout or "") + (res.stderr or "")).strip()
     return {"code": code, "explanation": text or f"no explanation for {code}"}
 
 
@@ -458,11 +457,22 @@ def cmd_docs(payload: dict) -> dict:
 
 
 def cmd_save(payload: dict) -> dict:
-    path = Path(str(payload.get("path", ""))).resolve()
+    raw_path = str(payload.get("path", "")).strip()
+    if not raw_path:
+        raise ValueError("path 不能为空")
+    # 默认仅允许写到项目工作区（或显式 PLC_LAB_SAVE_ROOT）内的 .st 文件
+    root_env = (os.environ.get("PLC_LAB_SAVE_ROOT") or "").strip()
+    base_root = Path(root_env).expanduser().resolve() if root_env else (ROOT / "out" / "plugin_saves").resolve()
+    raw_p = Path(raw_path).expanduser()
+    path = (raw_p if raw_p.is_absolute() else (base_root / raw_p)).resolve()
+    if path != base_root and not path.is_relative_to(base_root):
+        raise PermissionError(f"bridge save 路径越界：{path}（仅允许写入 {base_root}）")
+    if path.suffix.lower() != ".st":
+        raise PermissionError(f"bridge save 仅允许写入 .st 文件，拒绝：{path.suffix!r}")
     source = _clean(payload.get("source", ""))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(source, encoding="utf-8")
-    return {"path": str(path), "bytes": len(source.encode('utf-8')), "lines": source.count("\n") + 1}
+    return {"path": str(path), "bytes": len(source.encode("utf-8")), "lines": source.count("\n") + 1}
 
 
 COMMANDS = {

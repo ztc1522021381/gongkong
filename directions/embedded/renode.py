@@ -20,7 +20,6 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -83,14 +82,17 @@ def renode_status() -> dict:
     exe = _renode_bin()
     if not exe:
         return {"ok": False, "reason": "missing", "path": None, "version": None}
+    import runtime as _rt
+
     try:
-        r = subprocess.run([exe, "--version"], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=60)
+        r = _rt.exec_cmd([exe, "--version"], timeout=60.0, env=_rt.minimal_env())
+        if r.timed_out:
+            return {"ok": False, "reason": "timeout", "path": exe, "version": None}
         out = (r.stdout or "") + (r.stderr or "")
         m = re.search(r"Renode\s+v?([\d.]+)", out)
         return {"ok": True, "reason": None, "path": exe,
                 "version": m.group(1) if m else "unknown"}
-    except (subprocess.TimeoutExpired, OSError) as e:
+    except OSError as e:
         return {"ok": False, "reason": f"unusable: {e}", "path": exe, "version": None}
 
 
@@ -128,12 +130,19 @@ def _run_script(exe: str, script: str, cwd: Path | None = None) -> str | None:
     with tempfile.NamedTemporaryFile("w", suffix=".resc", delete=False, encoding="utf-8") as f:
         f.write(script)
         path = Path(f.name)
+    import runtime as _rt
+
     try:
-        r = subprocess.run([exe, "--disable-xwt", "--console", "-e", f"include @{path}"],
-                           cwd=str(cwd) if cwd else None, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=RENODE_TIMEOUT)
+        r = _rt.exec_cmd(
+            [exe, "--disable-xwt", "--console", "-e", f"include @{path}"],
+            cwd=cwd,
+            timeout=float(RENODE_TIMEOUT),
+            env=_rt.minimal_env(),
+        )
+        if r.timed_out:
+            return None
         return (r.stdout or "") + (r.stderr or "")
-    except (subprocess.TimeoutExpired, OSError):
+    except OSError:
         return None
     finally:
         path.unlink(missing_ok=True)

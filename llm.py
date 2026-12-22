@@ -72,17 +72,29 @@ class LlmConfig:
         cfg_file = Path(root_dir) / "config" / "llm.json"
         if cfg_file.exists():
             try:
+                # 尽最大努力收紧已有密钥文件权限
+                if os.name != "nt":
+                    os.chmod(cfg_file, 0o600)
+            except OSError:
+                pass
+            try:
                 j = json.loads(cfg_file.read_text(encoding="utf-8"))
-                if j.get("base_url") and j.get("api_key"):
+                bu = str(j.get("base_url") or "").strip().rstrip("/")
+                if bu and j.get("api_key"):
+                    host = cls._host(bu)
+                    if bu.lower().startswith("http://") and host not in ("127.0.0.1", "localhost", "::1"):
+                        raise ValueError(f"config/llm.json 非本机地址必须使用 https：{bu!r}")
                     return cls(
                         api_key=str(j["api_key"]),
-                        base_url=str(j["base_url"]).rstrip("/"),
+                        base_url=bu,
                         model=str(j.get("model") or "deepseek-chat"),
                         temperature=float(j.get("temperature", 0.0)),
                         max_tokens=int(j.get("max_tokens", 4096)),
                         name=str(j.get("name") or ""),
                     )
-            except (OSError, ValueError, KeyError):
+            except ValueError:
+                raise
+            except (OSError, KeyError):
                 pass
         return cls.from_env(str(Path(root_dir) / ".env"))
 
@@ -203,6 +215,24 @@ StreamEvent = TextDelta | ThinkingDelta | ToolCallRequest | StreamDone
 
 
 # ---------------------------------------------------------------- streamFn ---
+def _proxy_headers(base_url: str) -> dict[str, str] | None:
+    """仅为本机回环 proxy.py 附带 X-Proxy-Token，严禁泄露给外部第三方 API。"""
+    host = LlmConfig._host(base_url)
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        return None
+    tok = (os.environ.get("PROXY_TOKEN") or "").strip()
+    if not tok:
+        from pathlib import Path
+
+        tok_file = Path(__file__).resolve().parent / "out" / "proxy.token"
+        if tok_file.is_file():
+            try:
+                tok = tok_file.read_text(encoding="utf-8").strip()
+            except OSError:
+                tok = ""
+    return {"X-Proxy-Token": tok} if tok else None
+
+
 class DeepSeekStream:
     """一个 turn 的流式请求。可迭代，末端 yield StreamDone。"""
 
@@ -217,6 +247,7 @@ class DeepSeekStream:
             base_url=cfg.base_url,
             timeout=500.0,   # 本地 proxy 上游是 dsh headless，单轮正常 40-90s
             max_retries=0,   # 重试交给 agent 层，避免 3×150s 吃掉一次演示
+            default_headers=_proxy_headers(cfg.base_url),
         )
 
     async def __aiter__(self) -> AsyncIterator[StreamEvent]:
@@ -241,15 +272,16 @@ class DeepSeekStream:
         # 上游是 dsh headless（单轮 40-300s，偶发卡死）；超时重试一次，
         # 免得一次抖动把整条演示打断。
         stream = None
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 stream = await self.client.chat.completions.create(**kwargs)
                 break
             except (APITimeoutError, APIConnectionError) as exc:
-                if attempt == 1:
+                if attempt == 2:
                     raise
-                sys.stderr.write(f"[llm] 上游超时，重试一次：{type(exc).__name__}\n")
-                await asyncio.sleep(2)
+                delay = 2 * (2 ** attempt)
+                sys.stderr.write(f"[llm] 上游超时，{delay}s 后重试（{attempt + 1}/2）：{type(exc).__name__}\n")
+                await asyncio.sleep(delay)
         if stream is None:
             raise RuntimeError("上游不可用")
         async for chunk in stream:
@@ -332,7 +364,13 @@ def complete(cfg: LlmConfig, messages: list[dict], max_tokens: int | None = None
     """一次性非流式补全（给"题面→spec 草案"这类结构化任务用）。同步阻塞，请在工作线程里调。"""
     if AsyncOpenAI is None:
         raise RuntimeError("需要安装 openai: uv pip install openai")
-    client = AsyncOpenAI(api_key=cfg.api_key, base_url=cfg.base_url, timeout=timeout, max_retries=0)
+    client = AsyncOpenAI(
+        api_key=cfg.api_key,
+        base_url=cfg.base_url,
+        timeout=timeout,
+        max_retries=0,
+        default_headers=_proxy_headers(cfg.base_url),
+    )
 
     async def go() -> str:
         # 上游偶发返回空正文（内容落在 reasoning_content 或直接为空）：空了就等 2 秒再试一次
@@ -362,7 +400,13 @@ def test_connection(cfg: LlmConfig, timeout: float = 20.0) -> dict:
 
     if AsyncOpenAI is None:
         return {"ok": False, "error": "没装 openai：uv pip install openai"}
-    client = AsyncOpenAI(api_key=cfg.api_key, base_url=cfg.base_url, timeout=timeout, max_retries=0)
+    client = AsyncOpenAI(
+        api_key=cfg.api_key,
+        base_url=cfg.base_url,
+        timeout=timeout,
+        max_retries=0,
+        default_headers=_proxy_headers(cfg.base_url),
+    )
     t0 = time.perf_counter()
 
     async def go():

@@ -56,9 +56,10 @@ export function resolvePython(configured, engineDir) {
  * @param {object} options.payload command payload
  * @param {number} options.timeoutMs
  * @param {AbortSignal} [options.signal]
+ * @param {string} [options.workspaceRoot] optional workspace root for PLC_LAB_SAVE_ROOT
  * @returns {Promise<{ok: boolean, result?: unknown, error?: string}>}
  */
-export function runEngine({ engineDir, python, command, payload, timeoutMs, signal }) {
+export function runEngine({ engineDir, python, command, payload, timeoutMs, signal, workspaceRoot }) {
   const script = join(engineDir, 'bridge.py')
   if (!existsSync(script)) {
     return Promise.resolve({ ok: false, error: `engine bridge not found: ${script}` })
@@ -67,8 +68,12 @@ export function runEngine({ engineDir, python, command, payload, timeoutMs, sign
   return new Promise((settle) => {
     let child
     try {
+      const env = workspaceRoot
+        ? { ...process.env, PLC_LAB_SAVE_ROOT: workspaceRoot }
+        : process.env
       child = spawn(python, [script, command], {
         cwd: engineDir,
+        env,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       })

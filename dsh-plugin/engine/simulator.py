@@ -15,7 +15,6 @@ from __future__ import annotations
 import ctypes
 import json
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -100,8 +99,11 @@ class JitProgram:
         self.backing = None
 
     def load(self, ir_path: Path, st_path: Path) -> None:
+        import run_plc as _rp
+
         _init_llvm()
         ir_text = ir_path.read_text(encoding="utf-8")
+        _rp.check_ir_safety(ir_text)
         mod = llvm.parse_assembly(ir_text)
         # RuSTy targets windows-msvc; MCJIT in llvmlite asserts on a datalayout
         # mismatch, so adopt the JIT's own triple and layout.
@@ -159,25 +161,21 @@ def _strip_private(state: dict) -> dict:
 
 def compile_to_ir(st_path: Path, ir_path: Path, plc_exe: Path | None = None) -> Path:
     import run_plc as _rp
+    import runtime as _rt
 
     _rp.check_st_safety(Path(st_path).read_text(encoding="utf-8-sig", errors="replace"))
     exe = plc_exe or _resolve_plc()
-    env = _rp._minimal_env()
-    try:
-        proc = subprocess.run(
-            [str(exe), str(st_path), "--ir", "--single-module", "-O", "none", "--fno-ident",
-             "-o", str(ir_path)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-            env=env,
-        )
-    except subprocess.TimeoutExpired as e:
-        raise RuntimeError("plc.exe --ir 超过 60s 未返回，已终止子进程") from e
-    if proc.returncode != 0 or not ir_path.exists():
-        raise RuntimeError(f"IR generation failed:\n{(proc.stdout or '') + (proc.stderr or '')}")
+    res = _rt.exec_cmd(
+        [str(exe), str(st_path), "--ir", "--single-module", "-O", "none", "--fno-ident",
+         "-o", str(ir_path)],
+        timeout=60.0,
+        env=_rt.minimal_env(),
+    )
+    if res.timed_out:
+        raise RuntimeError("plc.exe --ir 超过 60s 未返回，已终止子进程")
+    if res.returncode != 0 or not ir_path.exists():
+        raise RuntimeError(f"IR generation failed:\n{(res.stdout or '') + (res.stderr or '')}")
+    _rp.check_ir_safety(ir_path.read_text(encoding="utf-8", errors="replace"))
     return ir_path
 
 

@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -46,18 +45,124 @@ class UnsafeStError(ValueError):
 _ST_COMMENT_RE = re.compile(r"\(\*.*?\*\)|//[^\n]*", re.S)
 _ST_STRING_RE = re.compile(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"")
 _ST_FORBIDDEN_RE = re.compile(
-    r"\b(VAR_EXTERNAL|EXTERNAL|C_EXTERN|REF_TO|POINTER\s+TO|__SYSTEM)\b|\b(ADR|REF)\s*\(",
+    r"\b(VAR_EXTERNAL|EXTERNAL|C_EXTERN|REF_TO|REFERENCE\s+TO|POINTER\s+TO|"
+    r"__SYSTEM|__NEW|__DELETE|__TRY|__VARINFO|__CURRENTTASK|__POUNAME)\b|"
+    r"\b(ADR|REF)\s*\(",
     re.I,
 )
-_SAFE_ENV_KEYS = (
-    "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP",
-    "HOME", "USERPROFILE", "LANG", "LC_ALL", "PYTHONUTF8", "PYTHONIOENCODING",
+_IR_DECLARE_RE = re.compile(r"^\s*declare\b.*?@\"?([A-Za-z0-9_.$]+)\"?\s*\(", re.M)
+_IR_ASM_RE = re.compile(r"\bcall\b[^\n]*\basm\b", re.I)
+_ALLOWED_IR_INTRINSIC_PREFIXES = (
+    "llvm.memcpy.",
+    "llvm.memset.",
+    "llvm.memmove.",
+    "llvm.lifetime.",
+    "llvm.dbg.",
+    "llvm.assume",
+    "llvm.fabs.",
+    "llvm.sqrt.",
+    "llvm.floor.",
+    "llvm.ceil.",
+    "llvm.trunc.",
+    "llvm.round.",
+    "llvm.abs.",
+    "llvm.smin.",
+    "llvm.smax.",
+    "llvm.umin.",
+    "llvm.umax.",
+    "llvm.minnum.",
+    "llvm.maxnum.",
+    "llvm.bswap.",
+    "llvm.ctlz.",
+    "llvm.cttz.",
+    "llvm.ctpop.",
+    "llvm.fshl.",
+    "llvm.fshr.",
+    "llvm.sadd.with.overflow.",
+    "llvm.ssub.with.overflow.",
+    "llvm.smul.with.overflow.",
+    "llvm.uadd.with.overflow.",
+    "llvm.usub.with.overflow.",
+    "llvm.umul.with.overflow.",
 )
+
+
+def strip_st_comments_and_strings(st_text: str) -> str:
+    """单遍状态机 ST 词法剥离器（支持嵌套 (* (* *) *)、//、'...' 与 "..." 转义）。
+
+    替代易被 `'(*'` / `'//'` 绕过的正则剥离方案（N7）。
+    """
+    src = st_text or ""
+    n = len(src)
+    i = 0
+    out: list[str] = []
+    block_depth = 0
+    state = "CODE"  # CODE | SQ | DQ | LINE | BLOCK
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if state == "CODE":
+            if ch == "(" and nxt == "*":
+                state = "BLOCK"
+                block_depth = 1
+                out.append(" ")
+                i += 2
+            elif ch == "/" and nxt == "/":
+                state = "LINE"
+                out.append(" ")
+                i += 2
+            elif ch == "'":
+                state = "SQ"
+                out.append("''")
+                i += 1
+            elif ch == '"':
+                state = "DQ"
+                out.append('""')
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+        elif state == "BLOCK":
+            if ch == "(" and nxt == "*":
+                block_depth += 1
+                i += 2
+            elif ch == "*" and nxt == ")":
+                block_depth -= 1
+                if block_depth == 0:
+                    state = "CODE"
+                    out.append(" ")
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+        elif state == "LINE":
+            if ch == "\n":
+                state = "CODE"
+                out.append("\n")
+            i += 1
+        elif state == "SQ":
+            if ch == "'" and nxt == "'":
+                i += 2
+            elif ch == "'":
+                state = "CODE"
+                i += 1
+            else:
+                i += 1
+        elif state == "DQ":
+            if ch == '"' and nxt == '"':
+                i += 2
+            elif ch == '"':
+                state = "CODE"
+                i += 1
+            else:
+                i += 1
+    return "".join(out)
 
 
 def check_st_safety(st_text: str) -> None:
-    """编译/JIT 前拒绝外部符号、指针与系统调用原语（先去注释与字符串）。"""
-    stripped = _ST_STRING_RE.sub("''", _ST_COMMENT_RE.sub(" ", st_text or ""))
+    """编译/JIT 前拒绝外部符号、指针与系统调用原语（单遍状态机剥离注释与字符串）。"""
+    stripped = strip_st_comments_and_strings(st_text)
     m = _ST_FORBIDDEN_RE.search(stripped)
     if m:
         raise UnsafeStError(
@@ -65,40 +170,32 @@ def check_st_safety(st_text: str) -> None:
         )
 
 
+def check_ir_safety(ir_text: str) -> None:
+    """编译后 LLVM IR 外部符号白名单审计（防语法绕过直达 MCJIT）。"""
+    text = ir_text or ""
+    if _IR_ASM_RE.search(text):
+        raise UnsafeStError("LLVM IR 含内联汇编调用（asm），拒绝加载至 MCJIT")
+    for m in _IR_DECLARE_RE.finditer(text):
+        sym = m.group(1)
+        if not sym.startswith(_ALLOWED_IR_INTRINSIC_PREFIXES):
+            raise UnsafeStError(
+                f"LLVM IR 含未授权的外部声明 @{sym}，拒绝加载至 MCJIT"
+            )
+
+
 def _minimal_env() -> dict[str, str]:
-    env = {k: os.environ[k] for k in _SAFE_ENV_KEYS if k in os.environ}
-    env.setdefault("PYTHONUTF8", "1")
-    return env
+    import runtime as _rt
 
-
-def _posix_limits() -> None:
-    """Linux/macOS 子进程资源上限（CPU 与地址空间）。"""
-    try:
-        import resource
-
-        resource.setrlimit(resource.RLIMIT_CPU, (120, 120))
-        # 地址空间 2GB，防止恶意程序耗尽宿主机内存
-        resource.setrlimit(resource.RLIMIT_AS, (2 * 1024**3, 2 * 1024**3))
-    except (ImportError, OSError, ValueError):
-        pass
+    return _rt.minimal_env()
 
 
 def _run(cmd: list[str], timeout: float, what: str, *, apply_limits: bool = False) -> subprocess.CompletedProcess:
-    kw: dict = {
-        "capture_output": True,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-        "timeout": timeout,
-        "env": _minimal_env(),
-    }
-    if apply_limits and os.name == "posix":
-        kw["preexec_fn"] = _posix_limits
-    try:
-        return subprocess.run(cmd, **kw)
-    except subprocess.TimeoutExpired as e:
-        # subprocess.run 超时会 kill 子进程并回收，这里只需要把原因说清楚
-        raise PlcTimeout(f"{what} 超过 {timeout:.0f}s 未返回，已终止子进程") from e
+    import runtime as _rt
+
+    res = _rt.exec_cmd(cmd, timeout=timeout, env=_minimal_env(), apply_limits=apply_limits)
+    if res.timed_out:
+        raise PlcTimeout(f"{what} 超过 {timeout:.0f}s 未返回，已终止子进程")
+    return subprocess.CompletedProcess(cmd, res.returncode, res.stdout, res.stderr)
 
 
 # ---------------------------------------------------------------- compile ---
@@ -128,6 +225,7 @@ def compile_to_ir(src: Path, out: Path, plc_exe: Path = PLC_EXE, timeout: float 
     )
     if proc.returncode != 0 or not out.exists():
         raise RuntimeError(f"IR generation failed:\n{proc.stdout}\n{proc.stderr}")
+    check_ir_safety(out.read_text(encoding="utf-8", errors="replace"))
     return out
 
 
@@ -185,6 +283,7 @@ class JitRuntime:
         JitRuntime._live.clear()
 
         ir_text = ir_path.read_text(encoding="utf-8")
+        check_ir_safety(ir_text)
         mod = llvm.parse_assembly(ir_text)
         # RuSTy's datalayout/triple must be reconciled with the JIT target,
         # otherwise MCJIT asserts on a mismatch.

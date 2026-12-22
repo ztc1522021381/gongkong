@@ -178,6 +178,7 @@ class McpServerConfig:
     timeout_s: float = 60.0
     allowed_tools: list[str] = field(default_factory=list)
     blocked_tools: list[str] = field(default_factory=list)
+    required_env: list[str] = field(default_factory=list)
     description: str = ""
     repo: str = ""
 
@@ -199,6 +200,7 @@ class McpServerConfig:
             timeout_s=max(5.0, min(float(raw.get("timeout_s") or 60.0), 600.0)),
             allowed_tools=[str(x) for x in (raw.get("allowed_tools") or []) if str(x).strip()],
             blocked_tools=[str(x) for x in (raw.get("blocked_tools") or []) if str(x).strip()],
+            required_env=[str(x) for x in (raw.get("required_env") or []) if str(x).strip()],
             description=str(raw.get("description") or ""),
             repo=str(raw.get("repo") or ""),
         )
@@ -219,17 +221,40 @@ class McpServerConfig:
             "timeout_s": self.timeout_s,
             "allowed_tools": list(self.allowed_tools),
             "blocked_tools": list(self.blocked_tools),
+            "required_env": list(self.required_env),
             "description": self.description,
             "repo": self.repo,
         }
 
+    def tool_effects(self, tool_name: str, description: str = "") -> list[str]:
+        import policy as _pol
+
+        return _pol.classify_tool_effects(
+            tool_name,
+            description,
+            direction="comsol_builtin" if self.id.lower().startswith("comsol") else self.direction,
+        )
+
+    def tool_needs_approval(self, tool_name: str, description: str = "") -> bool:
+        import policy as _pol
+
+        return _pol.requires_approval(self.tool_effects(tool_name, description))
+
     def tool_permitted(self, tool_name: str, description: str = "") -> bool:
+        import policy as _pol
+
+        if _pol.is_forbidden_tool(tool_name):
+            return False
         if tool_name in self.blocked_tools:
+            return False
+        effects = self.tool_effects(tool_name, description)
+        # R3/S3：显式 allowed_tools 绝不能绕过 effects 审批拦截（高危/未知工具必须走审批单）
+        if _pol.requires_approval(effects):
             return False
         if self.allowed_tools:
             return tool_name in self.allowed_tools
-        # 未显式配置 allowed_tools 时：默认拒绝高危目标板/桌面/Shell 类工具
-        return classify_tool_risk(tool_name, description) not in ("write_target", "desktop_control", "shell")
+        # 未显式配置 allowed_tools 时：严格默认拒绝！仅自动放行纯只读工具（M12/N6）
+        return _pol.is_effect_auto_allowed(effects)
 
 
 # ---------------- 本机 STM32 / Keil / Cube 工具链探测 ----------------
@@ -427,7 +452,14 @@ _DESKTOP_TOOL_RE = re.compile(
     re.I,
 )
 _MAX_HTTP_RESPONSE_BYTES = 10 * 1024 * 1024
+_MAX_STDIO_LINE_BYTES = 4 * 1024 * 1024
 _MAX_STDERR_LINES = 40
+_METADATA_HOSTNAMES = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.com",
+    "instance-data",
+})
 
 
 def _safe_bool(v: Any, default: bool = False) -> bool:
@@ -440,29 +472,32 @@ def _safe_bool(v: Any, default: bool = False) -> bool:
 
 
 def classify_tool_risk(tool_name: str, description: str = "") -> str:
-    """按工具名与描述做风险分级：read / write_host / write_target / desktop_control / shell。"""
-    name = (tool_name or "").strip().lower()
-    if any(k in name for k in ("shell", "exec_cmd", "run_command", "bash", "powershell")):
+    """复用 policy.classify_tool_effects，保持兼容的粗粒度风险标签（未知一律 high_risk）。"""
+    import policy as _pol
+
+    effects = _pol.classify_tool_effects(tool_name, description)
+    if _pol.EFFECT_EXEC_HOST in effects:
         return "shell"
-    if _DESKTOP_TOOL_RE.search(name):
+    if _pol.EFFECT_DESKTOP in effects:
         return "desktop_control"
-    if _HIGH_RISK_TOOL_RE.search(name):
+    if _pol.EFFECT_WRITE_DEVICE in effects:
         return "write_target"
-    if any(k in name for k in ("write", "save", "delete", "remove", "modify", "build", "solve", "run", "export")):
+    if _pol.EFFECT_UNKNOWN in effects:
+        return "high_risk_unknown"
+    if _pol.EFFECT_WRITE_HOST in effects:
         return "write_host"
     return "read"
 
 
-def _build_safe_child_env(extra_env: dict[str, str] | None) -> dict[str, str]:
-    """构造最小子进程环境，防止模型 API Key 泄漏与 LD_PRELOAD/PYTHONPATH/UV_INDEX_URL 注入。"""
-    env = {k: os.environ[k] for k in _SAFE_CHILD_ENV_KEYS if k in os.environ}
-    env.setdefault("PYTHONUTF8", "1")
-    for k, v in (extra_env or {}).items():
-        ks = str(k).strip()
-        if not ks or ks.upper() in _BLOCKED_CHILD_ENV_KEYS:
-            continue
-        env[ks] = str(v)
-    return env
+def _build_safe_child_env(
+    extra_env: dict[str, str] | None,
+    *,
+    allowed_extra_keys: list[str] | tuple[str, ...] | set[str] | None = None,
+) -> dict[str, str]:
+    """委托 runtime.minimal_env 构造最小环境（extra_env 默认也走键名白名单，支持 required_env 声明）。"""
+    import runtime as _rt
+
+    return _rt.minimal_env(extra_env, allow_all_extra=False, allowed_extra_keys=allowed_extra_keys)
 
 
 def _tenant_config_dir(root: Path, tenant_id: str | None = None) -> Path:
@@ -519,11 +554,15 @@ def _is_python_command(cmd: str) -> bool:
     c = (cmd or "").strip()
     if not c:
         return False
-    name = Path(c).name.lower()
-    if name in ("python", "python3", "python.exe", "python3.exe"):
-        return True
     try:
-        return Path(c).resolve() == Path(sys.executable).resolve()
+        target = Path(sys.executable).resolve()
+        cp = Path(c)
+        if cp.is_absolute() or os.sep in c or "/" in c:
+            return cp.resolve() == target
+        found = shutil.which(c)
+        if found:
+            return Path(found).resolve() == target
+        return False
     except OSError:
         return False
 
@@ -773,6 +812,8 @@ class McpStdioClient:
         self.strict_allowlist = strict_allowlist
         self.root = root
         self.proc: subprocess.Popen[str] | None = None
+        self._job_pair: Any = None
+        self.limits_applied: bool = False
         self._seq = 0
         self._lock = threading.Lock()
         self._pending: dict[int, "queue.Queue[dict[str, Any]]"] = {}
@@ -793,23 +834,31 @@ class McpStdioClient:
                 _check_no_shell_injection(self.cfg)
         except PermissionError as e:
             raise McpError(str(e)) from e
-        env = _build_safe_child_env(self.cfg.env)
+        env = _build_safe_child_env(self.cfg.env, allowed_extra_keys=self.cfg.required_env)
         cwd = self.cfg.cwd or None
         if cwd and not Path(cwd).exists():
             raise McpError(f"MCP 服务 {self.cfg.id} 工作目录不存在：{cwd}")
         try:
-            self.proc = subprocess.Popen(
-                [self.cfg.command, *self.cfg.args],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                cwd=cwd,
-                env=env,
-            )
+            popen_kw: dict[str, Any] = {
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "bufsize": 1,
+                "cwd": cwd,
+                "env": env,
+            }
+            if os.name == "posix":
+                popen_kw["start_new_session"] = True
+            self.proc = subprocess.Popen([self.cfg.command, *self.cfg.args], **popen_kw)
+            if os.name == "nt":
+                import runtime as _rt
+
+                self._job_pair, self.limits_applied = _rt.attach_job(self.proc)
+            else:
+                self.limits_applied = True
         except FileNotFoundError as e:
             raise McpError(f"找不到 MCP 命令 {self.cfg.command!r}（请确认已安装或写绝对路径）") from e
         except OSError as e:
@@ -832,8 +881,19 @@ class McpStdioClient:
     def _read_stdout(self) -> None:
         assert self.proc and self.proc.stdout
         try:
-            for line in self.proc.stdout:
-                raw = (line or "").strip()
+            while True:
+                line = self.proc.stdout.readline(_MAX_STDIO_LINE_BYTES + 1)
+                if not line:
+                    break
+                if len(line) > _MAX_STDIO_LINE_BYTES:
+                    self._stderr_tail.append(f"[stdout] 单行超过上限 {_MAX_STDIO_LINE_BYTES} 字节，已丢弃")
+                    if len(self._stderr_tail) > _MAX_STDERR_LINES:
+                        self._stderr_tail.pop(0)
+                    # 丢弃该超长行的剩余内容直到换行符
+                    while line and not line.endswith("\n"):
+                        line = self.proc.stdout.readline(_MAX_STDIO_LINE_BYTES)
+                    continue
+                raw = line.strip()
                 if not raw:
                     continue
                 try:
@@ -937,14 +997,19 @@ class McpStdioClient:
         except OSError:
             pass
         if p.poll() is None:
+            import runtime as _rt
+
+            _rt.kill_tree(p, self._job_pair)
+            self._job_pair = None
             try:
-                p.terminate()
                 p.wait(timeout=2.0)
             except Exception:
-                try:
-                    p.kill()
-                except Exception:
-                    pass
+                pass
+        elif self._job_pair is not None:
+            import runtime as _rt
+
+            _rt._close_job_handle(self._job_pair)
+            self._job_pair = None
 
 
 class McpHttpClient:
@@ -972,13 +1037,23 @@ class McpHttpClient:
         return init
 
     def _post(self, body: dict[str, Any]) -> dict[str, Any] | None:
+        import ipaddress
         from urllib.parse import urlparse
 
         parsed = urlparse(self.cfg.url)
         scheme = (parsed.scheme or "").lower()
-        host = (parsed.hostname or "").lower()
+        host = (parsed.hostname or "").lower().rstrip(".")
         if scheme not in ("http", "https"):
             raise McpError(f"HTTP MCP {self.cfg.id} 仅允许 http/https 协议：{self.cfg.url!r}")
+        if host in _METADATA_HOSTNAMES:
+            raise McpError(f"HTTP MCP {self.cfg.id} 禁止访问云元数据主机：{host!r}")
+        if host:
+            try:
+                ip = ipaddress.ip_address(host)
+                if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+                    raise McpError(f"HTTP MCP {self.cfg.id} 禁止访问链路本地/未指定地址：{host!r}")
+            except ValueError:
+                pass
         if scheme == "http" and host not in ("127.0.0.1", "localhost", "::1") and self.cfg.headers:
             raise McpError(f"HTTP MCP {self.cfg.id} 禁止通过明文 HTTP 向非本机发送认证头：{host!r}")
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -989,9 +1064,17 @@ class McpHttpClient:
         }
         if self._session_id:
             headers["Mcp-Session-Id"] = self._session_id
+
+        class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, hdrs, newurl):  # noqa: ARG002
+                raise urllib.error.HTTPError(
+                    req.full_url, code, f"禁止 HTTP 重定向（防止凭据外泄或 SSRF）: {newurl}", hdrs, fp
+                )
+
+        opener = urllib.request.build_opener(_NoRedirectHandler())
         req = urllib.request.Request(self.cfg.url, data=raw, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=self.cfg.timeout_s) as resp:
+            with opener.open(req, timeout=self.cfg.timeout_s) as resp:
                 sid = resp.headers.get("Mcp-Session-Id")
                 if sid:
                     self._session_id = sid
@@ -1132,13 +1215,39 @@ class McpManager:
                 client.close()
         return out
 
-    def call(self, exposed_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def call(
+        self,
+        exposed_name: str,
+        arguments: dict[str, Any],
+        *,
+        tenant_id: str = "default",
+        requested_by: str = "agent",
+    ) -> dict[str, Any]:
         mt = self.mounted.get(exposed_name)
         if mt is None:
             return {"ok": False, "text": f"未知外部 MCP 工具 {exposed_name!r}", "raw": {}}
         client = self.clients.get(mt.server_id)
         if client is None:
             return {"ok": False, "text": f"MCP 服务 {mt.server_id} 未连接", "raw": {}}
+        if client.cfg.tool_needs_approval(mt.remote_name, mt.description):
+            from webapp import flash_approvals as _fa
+
+            approved, rec = _fa.consume_or_request_action(
+                tenant_id=tenant_id,
+                action=f"mcp:{mt.server_id}:{mt.remote_name}",
+                payload_desc=f"{mt.server_id}.{mt.remote_name}",
+                payload_obj=arguments or {},
+                requested_by=requested_by,
+            )
+            if not approved:
+                return {
+                    "ok": False,
+                    "text": (
+                        f"安全审批拦截：外部工具 {mt.server_id}.{mt.remote_name} 涉及高危/未知副作用，"
+                        f"已生成审批单 {rec['id']}（状态 {rec['status']}），须人工批准后方可调用。"
+                    ),
+                    "raw": {"approval": rec},
+                }
         return client.call_tool(mt.remote_name, arguments)
 
     def close_all(self) -> None:

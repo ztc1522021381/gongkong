@@ -20,7 +20,6 @@ import importlib.util
 import json
 import os
 import shutil
-import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -55,7 +54,9 @@ def _allowed_roots() -> list[Path]:
         except OSError:
             pass
     if not roots:
-        roots.append(Path.cwd().resolve())
+        # 绝不默认授权整个仓库根目录，改用独立子目录 out/comsol
+        default_dir = (Path(__file__).resolve().parent.parent / "out" / "comsol").resolve()
+        roots.append(default_dir)
     uniq: list[Path] = []
     seen: set[str] = set()
     for r in roots:
@@ -344,6 +345,8 @@ def _read_mph_archive(path: Path) -> dict[str, Any]:
         if "modelinfo.xml" in names:
             try:
                 raw_xml = zf.read("modelinfo.xml").decode("utf-8", errors="replace")
+                if "<!doctype" in raw_xml.lower() or "<!entity" in raw_xml.lower():
+                    raise ValueError("modelinfo.xml 含禁止的 DTD/ENTITY 声明")
                 root = ET.fromstring(raw_xml)
                 meta: dict[str, str] = {}
                 for k in ("title", "description", "author", "version", "lastModifiedBy", "dateModified", "dateCreated"):
@@ -587,6 +590,8 @@ def tool_set_parameters(args: dict[str, Any]) -> dict[str, Any]:
         model.parameter(str(k), expr)
         applied[str(k)] = expr
     if save_path is not None:
+        if save_path.suffix.lower() != ".mph":
+            raise PermissionError(f"model.save 仅允许 .mph 文件，拒绝：{save_path.suffix!r}")
         save_path.parent.mkdir(parents=True, exist_ok=True)
         model.save(str(save_path))
     return {"model_path": str(path), "applied": applied, "saved_to": str(save_path) if save_path else None}
@@ -677,6 +682,8 @@ def tool_set_physics_feature(args: dict[str, Any]) -> dict[str, Any]:
             applied_props[str(k)] = v
 
     if save_path is not None:
+        if save_path.suffix.lower() != ".mph":
+            raise PermissionError(f"model.save 仅允许 .mph 文件，拒绝：{save_path.suffix!r}")
         save_path.parent.mkdir(parents=True, exist_ok=True)
         model.save(str(save_path))
 
@@ -729,6 +736,8 @@ def tool_set_material(args: dict[str, Any]) -> dict[str, Any]:
             applied[str(k)] = v
 
     if save_path is not None:
+        if save_path.suffix.lower() != ".mph":
+            raise PermissionError(f"model.save 仅允许 .mph 文件，拒绝：{save_path.suffix!r}")
         save_path.parent.mkdir(parents=True, exist_ok=True)
         model.save(str(save_path))
 
@@ -846,6 +855,8 @@ def tool_configure_mesh(args: dict[str, Any]) -> dict[str, Any]:
     elapsed = round(time.time() - t0, 2)
 
     if save_path is not None:
+        if save_path.suffix.lower() != ".mph":
+            raise PermissionError(f"model.save 仅允许 .mph 文件，拒绝：{save_path.suffix!r}")
         save_path.parent.mkdir(parents=True, exist_ok=True)
         model.save(str(save_path))
 
@@ -863,25 +874,32 @@ def tool_configure_mesh(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _solve_via_batch(path: Path, study: str | None, out_path: Path | None) -> dict[str, Any]:
-    env = probe_comsol_environment()
-    batch = env.get("comsol_batch")
+    sys_root = str(Path(__file__).resolve().parent.parent)
+    if sys_root not in sys.path:
+        sys.path.insert(0, sys_root)
+    import runtime as _rt
+
+    env_info = probe_comsol_environment()
+    batch = env_info.get("comsol_batch")
     if not batch:
         raise RuntimeError("未找到 comsolbatch 可执行文件，无法使用 batch 模式求解")
     target = out_path or path
+    if target.suffix.lower() != ".mph":
+        raise PermissionError(f"COMSOL 求解输出仅允许 .mph 文件，拒绝：{target.suffix!r}")
     target.parent.mkdir(parents=True, exist_ok=True)
     cmd = [batch, "-inputfile", str(path), "-outputfile", str(target)]
     if study:
         cmd.extend(["-study", study])
-    t0 = time.time()
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    res = _rt.exec_cmd(cmd, cwd=target.parent, timeout=600.0, env=_rt.minimal_env())
     return {
         "mode": "batch",
-        "ok": proc.returncode == 0,
-        "returncode": proc.returncode,
-        "elapsed_s": round(time.time() - t0, 2),
+        "ok": (not res.timed_out) and res.returncode == 0,
+        "returncode": res.returncode,
+        "timed_out": res.timed_out,
+        "elapsed_s": round(res.duration_ms / 1000.0, 2),
         "output_path": str(target),
-        "stdout": (proc.stdout or "")[-2000:],
-        "stderr": (proc.stderr or "")[-2000:],
+        "stdout": (res.stdout or "")[-2000:],
+        "stderr": (res.stderr or "")[-2000:],
     }
 
 
@@ -908,39 +926,68 @@ def tool_solve(args: dict[str, Any]) -> dict[str, Any]:
     study = str(args.get("study") or "").strip() or None
     save_raw = str(args.get("save_path") or "").strip()
     save_path = _resolve_authorized_path(save_raw, must_exist=False) if save_raw else None
-    mode = str(args.get("mode") or "mph").strip().lower()
+    mode = str(args.get("mode") or "batch").strip().lower()
     if mode == "batch":
         res = _solve_via_batch(path, study, save_path)
         if not res["ok"]:
             raise RuntimeError(f"comsolbatch 求解失败（exit={res['returncode']}）：{res['stderr'] or res['stdout']}")
         return res
+    if os.environ.get("COMSOL_ALLOW_INPROCESS_SOLVE", "").strip().lower() not in ("1", "true", "yes"):
+        raise PermissionError(
+            "出于进程隔离与可硬终止考量，默认仅允许 mode='batch' 求解；"
+            "确需进程内 MPh 求解请显式设置 COMSOL_ALLOW_INPROCESS_SOLVE=1"
+        )
 
     t0 = time.time()
-    model = _SESSION.load_model(path, reload=bool(args.get("reload", False)))
-    if bool(args.get("build_geometry", True)) and hasattr(model, "build"):
-        model.build()
-    if bool(args.get("build_mesh", True)) and hasattr(model, "mesh"):
-        model.mesh()
-    if study:
-        model.solve(study)
-    else:
-        model.solve()
-    if save_path is not None:
-        save_path.parent.mkdir(parents=True, exist_ok=True)
-        model.save(str(save_path))
-    out: dict[str, Any] = {
-        "mode": "mph",
-        "ok": True,
-        "model_path": str(path),
-        "study": study or "(default)",
-        "elapsed_s": round(time.time() - t0, 2),
-        "saved_to": str(save_path) if save_path else None,
-        "studies": list(model.studies()) if hasattr(model, "studies") else [],
-    }
-    diag = _collect_solver_diagnostics(model)
-    if diag:
-        out["diagnostics"] = diag
-    return out
+    timeout_s = max(5.0, min(float(args.get("timeout_s") or 600.0), 600.0))
+
+    def _run_mph() -> dict[str, Any]:
+        model = _SESSION.load_model(path, reload=bool(args.get("reload", False)))
+        if bool(args.get("build_geometry", True)) and hasattr(model, "build"):
+            model.build()
+        if bool(args.get("build_mesh", True)) and hasattr(model, "mesh"):
+            model.mesh()
+        if study:
+            model.solve(study)
+        else:
+            model.solve()
+        if save_path is not None:
+            if save_path.suffix.lower() != ".mph":
+                raise PermissionError(f"model.save 仅允许 .mph 文件，拒绝：{save_path.suffix!r}")
+            save_path.parent.mkdir(parents=True, exist_ok=True)
+            model.save(str(save_path))
+        res_out: dict[str, Any] = {
+            "mode": "mph",
+            "ok": True,
+            "model_path": str(path),
+            "study": study or "(default)",
+            "elapsed_s": round(time.time() - t0, 2),
+            "saved_to": str(save_path) if save_path else None,
+            "studies": list(model.studies()) if hasattr(model, "studies") else [],
+        }
+        diag = _collect_solver_diagnostics(model)
+        if diag:
+            res_out["diagnostics"] = diag
+        return res_out
+
+    import threading as _threading
+
+    holder: dict[str, Any] = {}
+
+    def _worker() -> None:
+        try:
+            holder["result"] = _run_mph()
+        except Exception as exc:  # noqa: BLE001
+            holder["error"] = exc
+
+    th = _threading.Thread(target=_worker, daemon=True)
+    th.start()
+    th.join(timeout=timeout_s)
+    if th.is_alive():
+        raise TimeoutError(f"COMSOL MPh 求解超过 {timeout_s:.0f}s 未返回（建议改用 mode='batch' 以便硬杀进程）")
+    if "error" in holder:
+        raise holder["error"]
+    return holder["result"]
 
 
 def _summarize_values(val: Any) -> dict[str, Any]:
@@ -997,7 +1044,7 @@ def tool_evaluate(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-_EXPORT_EXTS = frozenset({".mph", ".csv", ".txt", ".json", ".png", ".svg", ".pdf", ".vtu", ".vtk", ".dat", ".xlsx"})
+_EXPORT_EXTS = frozenset({".mph", ".csv", ".txt", ".png", ".svg", ".pdf", ".vtu", ".vtk", ".dat", ".xlsx"})
 
 
 def tool_export(args: dict[str, Any]) -> dict[str, Any]:
@@ -1226,7 +1273,7 @@ TOOLS: list[dict[str, Any]] = [
                 "model_path": {"type": "string", "description": ".mph 文件路径"},
                 "study": {"type": "string", "description": "可选研究名称，如 'Study 1'"},
                 "save_path": {"type": "string", "description": "求解后可选保存路径"},
-                "mode": {"type": "string", "description": "'mph'（默认）或 'batch'"},
+                "mode": {"type": "string", "description": "'batch'（默认，可硬终止）或 'mph'（需 COMSOL_ALLOW_INPROCESS_SOLVE=1）"},
                 "build_geometry": {"type": "boolean", "description": "是否先构建几何，默认 true"},
                 "build_mesh": {"type": "boolean", "description": "是否先划分网格，默认 true"},
                 "reload": {"type": "boolean", "description": "是否强制重新加载模型"},
