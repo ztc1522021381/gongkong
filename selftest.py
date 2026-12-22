@@ -3,6 +3,7 @@
 每一项返回 {"name", "ok", "detail"}；调用方负责渲染和退出码 ——
 只要有一项失败，自检就必须算失败（以前是"打印失败但返回 0"）。
 """
+
 from __future__ import annotations
 
 import shutil
@@ -31,10 +32,18 @@ def run_checks() -> list[dict]:
 
     plc = compiler_probe.find_compiler(HERE)
     cst = compiler_probe.compiler_status(plc)
-    step(f"编译器 {plc.name}", cst["ok"],
-         f"sha256={cst.get('sha256')}" if cst["ok"] else f"不可用：{cst['reason']}"
-         + (f"（LFS 指针 oid={cst.get('pointer_oid')}，声明大小 {cst.get('pointer_declared_size')}）"
-            if cst.get("pointer") else ""))
+    step(
+        f"编译器 {plc.name}",
+        cst["ok"],
+        f"sha256={cst.get('sha256')}"
+        if cst["ok"]
+        else f"不可用：{cst['reason']}"
+        + (
+            f"（LFS 指针 oid={cst.get('pointer_oid')}，声明大小 {cst.get('pointer_declared_size')}）"
+            if cst.get("pointer")
+            else ""
+        ),
+    )
     if not cst["ok"]:
         # 编译器不可用时后面的项跑不了：明确说「跳过」，不要假装通过
         step("llvmlite", False, "编译器不可用，未检查")
@@ -95,9 +104,11 @@ def run_checks() -> list[dict]:
     step("独立判定接线", bool(pind.get("ran")), f"{pid}: {str(pind)[:160]}")
 
     # 规则四态：不给联锁激励时必须判未判定，工具文案不得出现「仿真通过」
-    step("无激励时必须未判定",
-         (ps.data or {}).get("verdict") == "undetermined" and "仿真通过" not in (ps.content or ""),
-         f"verdict={(ps.data or {}).get('verdict')} · {(ps.content or '').splitlines()[0][:70]}")
+    step(
+        "无激励时必须未判定",
+        (ps.data or {}).get("verdict") == "undetermined" and "仿真通过" not in (ps.content or ""),
+        f"verdict={(ps.data or {}).get('verdict')} · {(ps.content or '').splitlines()[0][:70]}",
+    )
 
     # 验收闸门：没有 pass 验收包时，接受候选版必须被拒
     import registry as _reg

@@ -2,6 +2,7 @@
 
 不需要编译器。
 """
+
 import json
 
 import pytest
@@ -44,14 +45,42 @@ def test_plc_has_prompt_and_judge():
 
 def test_public_shape_for_frontend():
     p = D.get("plc").public()
-    for k in ("id", "name", "icon", "theme", "welcome", "suggestions", "disclaimer",
-              "status", "available", "models", "renderers", "views", "tools", "has_judge"):
+    for k in (
+        "id",
+        "name",
+        "icon",
+        "theme",
+        "welcome",
+        "suggestions",
+        "disclaimer",
+        "status",
+        "available",
+        "models",
+        "renderers",
+        "views",
+        "tools",
+        "has_judge",
+    ):
         assert k in p, k
     assert p["has_judge"] is True
     # 嵌入式同样有验收器，公共字段齐全
     e = D.get("embedded").public()
-    for k in ("id", "name", "icon", "theme", "welcome", "suggestions", "disclaimer",
-              "status", "available", "models", "renderers", "views", "tools", "has_judge"):
+    for k in (
+        "id",
+        "name",
+        "icon",
+        "theme",
+        "welcome",
+        "suggestions",
+        "disclaimer",
+        "status",
+        "available",
+        "models",
+        "renderers",
+        "views",
+        "tools",
+        "has_judge",
+    ):
         assert k in e, k
     assert e["has_judge"] is True and e["available"] is True
     # 建设中的方向：前端显示占位，不允许运行
@@ -94,8 +123,7 @@ def test_available_without_prompt_is_rejected(tmp_path, monkeypatch):
 
 def test_building_direction_needs_no_judge(tmp_path, monkeypatch):
     """建设中的方向是占位，不需要验收器。"""
-    _mk_pack(tmp_path, "wip", {"id": "wip", "name": "建设中", "status": "building",
-                               "unavailable_reason": "尚未接入"})
+    _mk_pack(tmp_path, "wip", {"id": "wip", "name": "建设中", "status": "building", "unavailable_reason": "尚未接入"})
     monkeypatch.setattr(D, "DIRECTIONS_DIR", tmp_path)
     D._cache = None
     dirs = D.load_all(refresh=True)
@@ -114,8 +142,11 @@ def test_id_must_match_dirname(tmp_path, monkeypatch):
 
 def test_unknown_renderer_rejected(tmp_path, monkeypatch):
     """方向不能自带前端代码，只能声明平台已有的渲染器。"""
-    _mk_pack(tmp_path, "bad", {"id": "bad", "name": "坏渲染器", "status": "building",
-                               "renderers": ["code", "my-custom-widget"]})
+    _mk_pack(
+        tmp_path,
+        "bad",
+        {"id": "bad", "name": "坏渲染器", "status": "building", "renderers": ["code", "my-custom-widget"]},
+    )
     monkeypatch.setattr(D, "DIRECTIONS_DIR", tmp_path)
     D._cache = None
     with pytest.raises(D.DirectionError) as e:

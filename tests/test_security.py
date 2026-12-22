@@ -1,4 +1,5 @@
 """本地写接口的来源校验：令牌、Content-Type、Origin / Sec-Fetch-Site、Host 白名单、/api/run ticket。"""
+
 import pytest
 
 from webapp import security
@@ -20,32 +21,49 @@ def test_write_requires_token():
 
 def test_write_rejects_wrong_token():
     with pytest.raises(security.Forbidden):
-        security.check_write(Headers({"Content-Type": "application/json", "Origin": SAME, "X-CSRF-Token": "nope"}), HOST)
+        security.check_write(
+            Headers({"Content-Type": "application/json", "Origin": SAME, "X-CSRF-Token": "nope"}), HOST
+        )
 
 
 def test_write_requires_json():
     with pytest.raises(security.Forbidden):
-        security.check_write(Headers({"Content-Type": "text/plain", "Origin": SAME, "X-CSRF-Token": security.TOKEN}), HOST)
+        security.check_write(
+            Headers({"Content-Type": "text/plain", "Origin": SAME, "X-CSRF-Token": security.TOKEN}), HOST
+        )
 
 
 def test_write_rejects_cross_site_origin():
     with pytest.raises(security.Forbidden):
-        security.check_write(Headers({"Content-Type": "application/json", "Origin": "http://evil.example", "X-CSRF-Token": security.TOKEN}), HOST)
+        security.check_write(
+            Headers(
+                {"Content-Type": "application/json", "Origin": "http://evil.example", "X-CSRF-Token": security.TOKEN}
+            ),
+            HOST,
+        )
 
 
 def test_write_rejects_null_origin():
     with pytest.raises(security.Forbidden):
-        security.check_write(Headers({"Content-Type": "application/json", "Origin": "null", "X-CSRF-Token": security.TOKEN}), HOST)
+        security.check_write(
+            Headers({"Content-Type": "application/json", "Origin": "null", "X-CSRF-Token": security.TOKEN}), HOST
+        )
 
 
 def test_write_rejects_cross_site_fetch_header():
     with pytest.raises(security.Forbidden):
-        security.check_write(Headers({"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site", "X-CSRF-Token": security.TOKEN}), HOST)
+        security.check_write(
+            Headers(
+                {"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site", "X-CSRF-Token": security.TOKEN}
+            ),
+            HOST,
+        )
 
 
 def test_write_ok():
     security.check_write(
-        Headers({"Content-Type": "application/json; charset=utf-8", "Origin": SAME, "X-CSRF-Token": security.TOKEN}), HOST
+        Headers({"Content-Type": "application/json; charset=utf-8", "Origin": SAME, "X-CSRF-Token": security.TOKEN}),
+        HOST,
     )
 
 
@@ -54,8 +72,13 @@ def test_host_whitelist_blocks_dns_rebinding():
     """DNS rebinding：攻击者域名解析到 127.0.0.1，Host 是攻击者域名，Origin 与 Host 还相等。"""
     with pytest.raises(security.Forbidden):
         security.check_write(
-            Headers({"Content-Type": "application/json", "Origin": "http://evil.example:7860",
-                     "X-CSRF-Token": security.TOKEN}),
+            Headers(
+                {
+                    "Content-Type": "application/json",
+                    "Origin": "http://evil.example:7860",
+                    "X-CSRF-Token": security.TOKEN,
+                }
+            ),
             "evil.example:7860",
         )
 
@@ -90,7 +113,7 @@ def test_read_rejects_no_ticket():
 def test_ticket_single_use():
     t = security.issue_ticket()
     security.check_read(Headers({"Origin": SAME}), HOST, ticket=t)
-    with pytest.raises(security.Forbidden):   # 第二次用同一个 ticket 必须失败
+    with pytest.raises(security.Forbidden):  # 第二次用同一个 ticket 必须失败
         security.check_read(Headers({"Origin": SAME}), HOST, ticket=t)
 
 

@@ -13,6 +13,7 @@
      而且只改模板时训练分不变，一定被撤回，等于模板永远改不动。
   5. 记忆（Memory）：每轮的 修改 / 理由 / 预期 / 实际 都写进 out/tune_history.json；盲测分只记录，不反馈给模型。
 """
+
 from __future__ import annotations
 
 import json
@@ -31,8 +32,16 @@ _LOCK = threading.Lock()
 STATE = {"running": False, "rounds": 0, "done": 0, "message": "", "started": 0.0}
 HISTORY: list[dict] = []
 # 演示起点：一份"拍脑袋"的初版 harness（阈值偏松），让搜索有东西可改；基线 = 已验证的那套。
-NAIVE_HARNESS = {**trend.BASELINE_HARNESS, "rsi_n": 10, "rsi_hi": 60, "slope_hi": 0.3, "r2_hi": 0.7,
-                 "rise_confirm": 2, "ptp_noise": 2.0, "slope_flat": 0.3}
+NAIVE_HARNESS = {
+    **trend.BASELINE_HARNESS,
+    "rsi_n": 10,
+    "rsi_hi": 60,
+    "slope_hi": 0.3,
+    "r2_hi": 0.7,
+    "rise_confirm": 2,
+    "ptp_noise": 2.0,
+    "slope_flat": 0.3,
+}
 
 
 # ------------------------------------------------------------------ 评测 ---
@@ -42,8 +51,15 @@ def _eval_kind(kind: str) -> dict:
     red = [i + 1 for i, v in enumerate(seq) if v == "early"]
     first = red[0] if red else None
     eta = trend.analyze(kind, first)["eta_min"] if first else None
-    return {"kind": kind, "type": exp["type"], "fail_frame": exp["fail_frame"], "first_red": first, "red_frames": len(red),
-            "final": seq[-1], "eta": eta}
+    return {
+        "kind": kind,
+        "type": exp["type"],
+        "fail_frame": exp["fail_frame"],
+        "first_red": first,
+        "red_frames": len(red),
+        "final": seq[-1],
+        "eta": eta,
+    }
 
 
 def _score_one(r: dict) -> tuple[float, str]:
@@ -55,15 +71,18 @@ def _score_one(r: dict) -> tuple[float, str]:
         if r["first_red"] is None:
             why.append("全程未转红")
         else:
-            off = r["first_red"] - (f + 5)          # 目标：冷却失效后约 5 帧确认
+            off = r["first_red"] - (f + 5)  # 目标：冷却失效后约 5 帧确认
             if abs(off) <= 2:
-                s += 40; why.append(f"第 {r['first_red']} 帧转红（目标 {f + 5}±2）")
+                s += 40
+                why.append(f"第 {r['first_red']} 帧转红（目标 {f + 5}±2）")
             elif abs(off) <= 4:
-                s += 15; why.append(f"第 {r['first_red']} 帧转红，偏早/偏晚 {abs(off)} 帧")
+                s += 15
+                why.append(f"第 {r['first_red']} 帧转红，偏早/偏晚 {abs(off)} 帧")
             else:
                 why.append(f"第 {r['first_red']} 帧才转红，偏离 {abs(off)} 帧")
             if r["eta"] is not None and 6 <= r["eta"] <= 10:
-                s += 10; why.append(f"到限 {r['eta']} min")
+                s += 10
+                why.append(f"到限 {r['eta']} min")
             else:
                 why.append(f"到限 {r['eta']} min 不在 6–10")
         s -= 15 * early_false
@@ -74,7 +93,8 @@ def _score_one(r: dict) -> tuple[float, str]:
     why = "无红色" if not r["red_frames"] else f"误报 {r['red_frames']} 帧"
     want = {"slow": "slow", "noise": "noise", "normal": "normal"}.get(r["type"])
     if want and r["final"] == want:
-        s += 10; why += f"，末帧判“{r['final']}”正确"
+        s += 10
+        why += f"，末帧判“{r['final']}”正确"
     elif want:
         why += f"，末帧判“{r['final']}”应为“{want}”"
     return max(0.0, min(50.0, s)), why
@@ -105,7 +125,7 @@ def _harness_diff(a: dict, b: dict) -> list[str]:
 SYSTEM = (
     "你是工业信号分析 harness 的阈值搜索器。模型（你自己）不变，你每轮只能修改 harness：几个判定阈值和结论句模板。"
     "目标是让“早期热故障识别”在训练段上得分更高，同时不要对训练段过拟合（盲测段你看不到，但保留条件会看）。"
-    "只输出一个 JSON 对象，不要解释：{\"edits\": {...}, \"rationale\": \"...\", \"expect\": \"...\"}"
+    '只输出一个 JSON 对象，不要解释：{"edits": {...}, "rationale": "...", "expect": "..."}'
 )
 
 
@@ -113,29 +133,64 @@ def _propose(cfg, cur: dict, train_rows: list[dict], history: list[dict]) -> dic
     import llm  # noqa: PLC0415
 
     # 盲测分故意不进 memory：模型不能对着盲测调参
-    mem = [{k: h.get(k) for k in ("round", "edits", "rationale", "expect", "train_before", "train_after", "kept", "pruned")} for h in history[-8:]]
-    user = json.dumps({
-        "current_harness": {k: v for k, v in cur.items() if k != "templates"},
-        "templates": cur.get("templates"),
-        "editable_keys_and_ranges": trend.HARNESS_RANGE,
-        "rules": [f"edits 最多 {MAX_EDITS} 项，key 只能是 editable_keys 之一或 \"templates\"", "templates 只能改已有档位的句子，保留 {phase}{value}{rsi}{slope}{r2}{ptp}{eta}{trip}{action}{rise}{confirm}{cursor} 占位符",
-                  "训练段目标：失效段在冷却失效后约 5 帧转红（±2）、到限 6–10 min、失效前不误报；正常/缓慢/噪声段全程不红，缓慢段末帧判 slow、噪声段末帧判 noise"],
-        "train_eval": [{"kind": r["kind"], "type": r["type"], "fail_frame": r["fail_frame"], "first_red": r["first_red"], "red_frames": r["red_frames"], "final": r["final"], "eta": r["eta"], "score": r["score"], "why": r["why"]} for r in train_rows],
-        "memory": mem,
-        "task": "提出下一轮修改。若训练分已接近满分，可以只改结论句模板让措辞更准确。",
-    }, ensure_ascii=False)
-    text = llm.complete(cfg, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}], max_tokens=1200, timeout=150)
-    if not re.search(r"\{.*\}", text, re.S):        # 模型写成分析文字 → 追加一句"只输出 JSON"再要一次
-        text = llm.complete(cfg, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user},
-                                   {"role": "assistant", "content": text[:2000]},
-                                   {"role": "user", "content": "不要分析，只输出那个 JSON 对象。"}], max_tokens=800, timeout=150)
+    mem = [
+        {
+            k: h.get(k)
+            for k in ("round", "edits", "rationale", "expect", "train_before", "train_after", "kept", "pruned")
+        }
+        for h in history[-8:]
+    ]
+    user = json.dumps(
+        {
+            "current_harness": {k: v for k, v in cur.items() if k != "templates"},
+            "templates": cur.get("templates"),
+            "editable_keys_and_ranges": trend.HARNESS_RANGE,
+            "rules": [
+                f'edits 最多 {MAX_EDITS} 项，key 只能是 editable_keys 之一或 "templates"',
+                "templates 只能改已有档位的句子，保留 {phase}{value}{rsi}{slope}{r2}{ptp}{eta}{trip}{action}{rise}{confirm}{cursor} 占位符",
+                "训练段目标：失效段在冷却失效后约 5 帧转红（±2）、到限 6–10 min、失效前不误报；正常/缓慢/噪声段全程不红，缓慢段末帧判 slow、噪声段末帧判 noise",
+            ],
+            "train_eval": [
+                {
+                    "kind": r["kind"],
+                    "type": r["type"],
+                    "fail_frame": r["fail_frame"],
+                    "first_red": r["first_red"],
+                    "red_frames": r["red_frames"],
+                    "final": r["final"],
+                    "eta": r["eta"],
+                    "score": r["score"],
+                    "why": r["why"],
+                }
+                for r in train_rows
+            ],
+            "memory": mem,
+            "task": "提出下一轮修改。若训练分已接近满分，可以只改结论句模板让措辞更准确。",
+        },
+        ensure_ascii=False,
+    )
+    text = llm.complete(
+        cfg, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}], max_tokens=1200, timeout=150
+    )
+    if not re.search(r"\{.*\}", text, re.S):  # 模型写成分析文字 → 追加一句"只输出 JSON"再要一次
+        text = llm.complete(
+            cfg,
+            [
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": user},
+                {"role": "assistant", "content": text[:2000]},
+                {"role": "user", "content": "不要分析，只输出那个 JSON 对象。"},
+            ],
+            max_tokens=800,
+            timeout=150,
+        )
     m = re.search(r"\{.*\}", text, re.S)
     if not m:
         raise ValueError("模型没有返回 JSON：" + text[:120].replace("\n", " "))
     try:
         return json.loads(m.group(0))
     except json.JSONDecodeError:
-        fixed = re.sub(r",\s*([}\]])", r"\1", m.group(0))      # 容忍尾逗号
+        fixed = re.sub(r",\s*([}\]])", r"\1", m.group(0))  # 容忍尾逗号
         return json.loads(fixed)
 
 
@@ -177,7 +232,10 @@ def _prune(prop: dict, cur: dict) -> tuple[dict | None, str]:
     if "templates" in edits:
         if not isinstance(edits["templates"], dict):
             return None, "templates 不是对象"
-        new["templates"] = {**(cur.get("templates") or {}), **{c: t for c, t in edits["templates"].items() if c in trend.TEMPLATES}}
+        new["templates"] = {
+            **(cur.get("templates") or {}),
+            **{c: t for c, t in edits["templates"].items() if c in trend.TEMPLATES},
+        }
         for c, t in edits["templates"].items():
             if c in trend.TEMPLATES and (not isinstance(t, str) or not t.strip()):
                 return None, f"模板[{c}] 为空"
@@ -197,7 +255,11 @@ def _load() -> None:
         except json.JSONDecodeError:
             HISTORY = []
     if HISTORY:
-        trend.apply_harness(HISTORY[-1]["harness_after"] if HISTORY[-1].get("kept") else HISTORY[-1].get("harness_before", trend.BASELINE_HARNESS))
+        trend.apply_harness(
+            HISTORY[-1]["harness_after"]
+            if HISTORY[-1].get("kept")
+            else HISTORY[-1].get("harness_before", trend.BASELINE_HARNESS)
+        )
 
 
 def _save() -> None:
@@ -220,7 +282,9 @@ def reset() -> dict:
         return {"ok": True, "harness": trend.current_harness(), "train": _baseline_train()["total"]}
 
 
-def decide_keep(train_before: float, train_after: float, blind_before: float, blind_after: float, tpl_only: bool) -> tuple[bool, str]:
+def decide_keep(
+    train_before: float, train_after: float, blind_before: float, blind_after: float, tpl_only: bool
+) -> tuple[bool, str]:
     """这一轮改不改保留。纯函数，方便单测。
 
     规则：训练分不下降 且 盲测分不下降，且（训练分提高 或 这一轮只改了结论句模板）。
@@ -253,17 +317,30 @@ def run(rounds: int = 6) -> None:
             if not STATE["running"]:
                 break
             t0 = time.time()
-            row = {"round": len(HISTORY) + 1, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "harness_before": cur, "train_before": train["total"]}
+            row = {
+                "round": len(HISTORY) + 1,
+                "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "harness_before": cur,
+                "train_before": train["total"],
+            }
             try:
                 prop = _propose(cfg, cur, train["rows"], HISTORY)
                 new, why = _prune(prop, cur)
-                row.update({"raw": prop, "edits": _harness_diff(cur, new) if new else [json.dumps(prop.get("edits"), ensure_ascii=False)[:200]],
-                            "rationale": str(prop.get("rationale", ""))[:300], "expect": str(prop.get("expect", ""))[:300]})
+                row.update(
+                    {
+                        "raw": prop,
+                        "edits": _harness_diff(cur, new)
+                        if new
+                        else [json.dumps(prop.get("edits"), ensure_ascii=False)[:200]],
+                        "rationale": str(prop.get("rationale", ""))[:300],
+                        "expect": str(prop.get("expect", ""))[:300],
+                    }
+                )
                 if new is None:
                     row.update({"kept": False, "pruned": why, "train_after": train["total"], "harness_after": cur})
                     STATE["message"] = f"第 {row['round']} 轮被剪枝：{why}"
                 else:
-                    blind_before = evaluate(trend.BLIND_KINDS)["total"]   # 改之前的盲测分
+                    blind_before = evaluate(trend.BLIND_KINDS)["total"]  # 改之前的盲测分
                     trend.apply_harness(new)
                     t2 = evaluate(trend.TRAIN_KINDS)
                     ood = evaluate(trend.BLIND_KINDS)
@@ -271,16 +348,34 @@ def run(rounds: int = 6) -> None:
                     tpl_only = all(e.startswith("模板[") for e in row["edits"])
                     keep, reason = decide_keep(train["total"], t2["total"], blind_before, ood["total"], tpl_only)
                     if keep:
-                        row.update({"kept": True, "pruned": "", "ood_rows": ood["rows"], "train_rows": t2["rows"], "harness_after": new})
+                        row.update(
+                            {
+                                "kept": True,
+                                "pruned": "",
+                                "ood_rows": ood["rows"],
+                                "train_rows": t2["rows"],
+                                "harness_after": new,
+                            }
+                        )
                         cur, train = new, t2
-                        STATE["message"] = (f"第 {row['round']} 轮保留：训练分 {row['train_before']} → {t2['total']}，"
-                                            f"盲测 {blind_before} → {ood['total']}" + ("（只改措辞）" if tpl_only and t2["total"] == row["train_before"] else ""))
+                        STATE["message"] = (
+                            f"第 {row['round']} 轮保留：训练分 {row['train_before']} → {t2['total']}，"
+                            f"盲测 {blind_before} → {ood['total']}"
+                            + ("（只改措辞）" if tpl_only and t2["total"] == row["train_before"] else "")
+                        )
                     else:
                         trend.apply_harness(cur)
                         row.update({"kept": False, "pruned": reason, "harness_after": cur})
                         STATE["message"] = f"第 {row['round']} 轮撤回：{reason}"
             except Exception as exc:  # noqa: BLE001 - 模型输出坏了不能把循环带崩
-                row.update({"kept": False, "pruned": f"异常 {type(exc).__name__}: {str(exc)[:160]}", "train_after": train["total"], "harness_after": cur})
+                row.update(
+                    {
+                        "kept": False,
+                        "pruned": f"异常 {type(exc).__name__}: {str(exc)[:160]}",
+                        "train_after": train["total"],
+                        "harness_after": cur,
+                    }
+                )
                 STATE["message"] = row["pruned"]
             row["seconds"] = round(time.time() - t0, 1)
             HISTORY.append(row)
@@ -314,16 +409,30 @@ def public_state() -> dict:
     cur = trend.current_harness()
     base_rows = []
     for k in trend.HARNESS_KEYS:
-        base_rows.append({"key": k, "base": trend.BASELINE_HARNESS[k], "cur": cur[k], "changed": cur[k] != trend.BASELINE_HARNESS[k]})
+        base_rows.append(
+            {"key": k, "base": trend.BASELINE_HARNESS[k], "cur": cur[k], "changed": cur[k] != trend.BASELINE_HARNESS[k]}
+        )
     tpl_changed = [c for c in trend.TEMPLATES if cur["templates"].get(c) != trend.BASELINE_HARNESS["templates"].get(c)]
-    hist = [{k: v for k, v in h.items() if k not in ("harness_before", "harness_after", "ood_rows", "train_rows", "raw")} for h in HISTORY]
+    hist = [
+        {k: v for k, v in h.items() if k not in ("harness_before", "harness_after", "ood_rows", "train_rows", "raw")}
+        for h in HISTORY
+    ]
     last = HISTORY[-1] if HISTORY else {}
-    return {"running": STATE["running"], "rounds": STATE["rounds"], "done": STATE["done"], "message": STATE["message"],
-            "history": hist, "params": base_rows, "templates_changed": tpl_changed, "templates": cur["templates"],
-            "kept_rounds": [h["round"] for h in HISTORY if h.get("kept")],
-            "ood_rows": last.get("ood_rows") or [], "train_rows": last.get("train_rows") or [],
-            "blind_now": evaluate(trend.BLIND_KINDS)["total"] if not STATE["running"] else None,
-            "train_now": evaluate(trend.TRAIN_KINDS)["total"] if not STATE["running"] else None}
+    return {
+        "running": STATE["running"],
+        "rounds": STATE["rounds"],
+        "done": STATE["done"],
+        "message": STATE["message"],
+        "history": hist,
+        "params": base_rows,
+        "templates_changed": tpl_changed,
+        "templates": cur["templates"],
+        "kept_rounds": [h["round"] for h in HISTORY if h.get("kept")],
+        "ood_rows": last.get("ood_rows") or [],
+        "train_rows": last.get("train_rows") or [],
+        "blind_now": evaluate(trend.BLIND_KINDS)["total"] if not STATE["running"] else None,
+        "train_now": evaluate(trend.TRAIN_KINDS)["total"] if not STATE["running"] else None,
+    }
 
 
 if __name__ == "__main__":

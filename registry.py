@@ -11,6 +11,7 @@
 - 任何新建项目都先落盘再返回，网页刷新后仍在。
 - 推断出来的 spec 不写回磁盘，直到用户点「保存到项目」；这样例题不会被误覆盖。
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -30,6 +31,7 @@ ST_EXTS = {".st", ".txt", ".iec", ".stl"}
 class SpecRuleError(ValueError):
     """规格里的规则不合法（结构化字段缺失/非法），保存被拒绝。"""
 
+
 # 项目 id 白名单：只允许字母/数字/下划线/中文，1–40 个字符；不允许点、斜杠、空格，
 # 也不允许以 . 或 _ 开头（这类目录 list_projects 本来就不展示）。
 PROJECT_ID_RE = re.compile(r"^[\w\u4e00-\u9fff]{1,40}$", re.U)
@@ -48,6 +50,7 @@ def project_dir(pid: str) -> Path:
     if d.parent != root:
         raise ValueError(f"非法项目名：{pid!r}（解析后不在 projects/ 内）")
     return d
+
 
 # 推断结果缓存：{id: spec}，只对"没有 spec.json 的项目"生效，保存后失效
 _draft_cache: dict[str, dict] = {}
@@ -93,13 +96,15 @@ def list_projects() -> list[dict]:
                     spec.update(json.loads(_read(d / "meta.json")))
                 except json.JSONDecodeError:
                     pass
-        out.append({
-            "id": d.name,
-            "title": spec.get("title") or d.name,
-            "builtin": bool(spec.get("builtin", False)),
-            "inferred": not has_spec,
-            "files": sorted(p.name for p in d.iterdir() if p.is_file()),
-        })
+        out.append(
+            {
+                "id": d.name,
+                "title": spec.get("title") or d.name,
+                "builtin": bool(spec.get("builtin", False)),
+                "inferred": not has_spec,
+                "files": sorted(p.name for p in d.iterdir() if p.is_file()),
+            }
+        )
     return out
 
 
@@ -405,12 +410,17 @@ def create_project(name: str | None = None, filename: str | None = None, content
     base = Path(filename).stem if filename else (name or "proj")
     pid = _slug(base)
     if project_dir(pid).exists():
-        pid = f"{pid[:31]}_{time.strftime('%m%d%H%M%S')}"   # 截断后再加时间戳，保证仍在 40 字符白名单内
+        pid = f"{pid[:31]}_{time.strftime('%m%d%H%M%S')}"  # 截断后再加时间戳，保证仍在 40 字符白名单内
     d = project_dir(pid)
     d.mkdir(parents=True)
     (d / "main.st").write_text(content, encoding="utf-8")
     title = (name or "").strip() or base
-    (d / "meta.json").write_text(json.dumps({"title": title, "imported": time.strftime("%Y-%m-%d %H:%M:%S"), "file": filename or ""}, ensure_ascii=False), encoding="utf-8")
+    (d / "meta.json").write_text(
+        json.dumps(
+            {"title": title, "imported": time.strftime("%Y-%m-%d %H:%M:%S"), "file": filename or ""}, ensure_ascii=False
+        ),
+        encoding="utf-8",
+    )
     _draft_cache.pop(pid, None)
     spec = load_spec(pid)  # 生成草案并缓存
     return {"id": pid, "title": spec["title"], "inferred": bool(spec.get("inferred"))}
@@ -499,12 +509,18 @@ def spec_hash(spec: dict) -> str:
     ).hexdigest()[:10]
 
 
-def save_test_results(pid: str, results: list[dict], coverage: dict, code_source: str = "project", spec: dict | None = None) -> dict:
-    rec = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "code_source": code_source,
-           "code_hash": hashlib.md5(load_source(pid).encode("utf-8"), usedforsecurity=False).hexdigest()[:10],
-           "code_is_candidate": code_source == "agent",
-           "spec_hash": spec_hash(spec) if spec else None,
-           "results": results, "coverage": coverage}
+def save_test_results(
+    pid: str, results: list[dict], coverage: dict, code_source: str = "project", spec: dict | None = None
+) -> dict:
+    rec = {
+        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "code_source": code_source,
+        "code_hash": hashlib.md5(load_source(pid).encode("utf-8"), usedforsecurity=False).hexdigest()[:10],
+        "code_is_candidate": code_source == "agent",
+        "spec_hash": spec_hash(spec) if spec else None,
+        "results": results,
+        "coverage": coverage,
+    }
     (project_dir(pid) / "tests.last.json").write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
     return rec
 

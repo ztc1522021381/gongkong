@@ -11,6 +11,7 @@
   warn  黄字 = 能用但有疑问（步序号对不上、演示表触发不到、alarm 被清掉）
   note  灰字 = 模型自己的备注
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -63,7 +64,9 @@ SCHEMA_DOC = """只输出一个 JSON 对象，不要解释、不要 markdown 代
 
 SYSTEM = "你是 IEC 61131-3 顺控程序的点表工程师。你只做一件事：把题面整理成结构化点表/步序/联锁/用例 JSON，严格遵守给定格式。"
 
-PROCESS_RE = re.compile(r"Btn|Button|Start|Stop|Reset|Level|Limit|Switch|Sensor|High|Low|Ready|Done|Pos|Open|Close|Run|Enable", re.I)
+PROCESS_RE = re.compile(
+    r"Btn|Button|Start|Stop|Reset|Level|Limit|Switch|Sensor|High|Low|Ready|Done|Pos|Open|Close|Run|Enable", re.I
+)
 ALARM_RE = re.compile(r"Fault|Over|EStop|Emergency|Trip|Alarm|Err|Leak|Break|Protect|Safe", re.I)
 
 
@@ -143,9 +146,16 @@ def validate(draft: dict, source: str) -> list[dict]:
         ty = stvars[t]["type"].upper()
         if ty in ("REAL", "LREAL") and p.get("dir") != "AI":
             issues.append(_iss("warn", f"{t} 是 REAL，已改为 AI", "points", [t]))
-            p["dir"] = "AI"; p["type"] = "REAL"
+            p["dir"] = "AI"
+            p["type"] = "REAL"
         if ty not in ("REAL", "LREAL") and p.get("dir") == "AI":
-            p["dir"] = "DI" if re.search(r"Btn|Start|Stop|Level|Door|Sensor|Limit|Switch|High|Low|Fault|Ready|Done|Lock|Safe|EStop", t, re.I) else "DO"
+            p["dir"] = (
+                "DI"
+                if re.search(
+                    r"Btn|Start|Stop|Level|Door|Sensor|Limit|Switch|High|Low|Fault|Ready|Done|Lock|Safe|EStop", t, re.I
+                )
+                else "DO"
+            )
             p["type"] = "BOOL"
             issues.append(_iss("warn", f"{t} 不是 REAL，不能作 AI，已改为 {p['dir']}", "points", [t]))
         # 正常工艺信号不该带 alarm：带了就会在每次到位时往故障台账写一条
@@ -154,14 +164,34 @@ def validate(draft: dict, source: str) -> list[dict]:
                 p["signal"] = "process"
                 old = p["alarm"]
                 p["alarm"] = ""
-                issues.append(_iss("warn", f"{t}（{p.get('cn', t)}）是正常工艺信号，草案却给它填了告警「{old}」；已清掉，否则每次到位都会记成故障", "points", [t]))
+                issues.append(
+                    _iss(
+                        "warn",
+                        f"{t}（{p.get('cn', t)}）是正常工艺信号，草案却给它填了告警「{old}」；已清掉，否则每次到位都会记成故障",
+                        "points",
+                        [t],
+                    )
+                )
         p.setdefault("signal", "alarm" if p.get("alarm") else "process")
         kept.append(p)
     draft["points"] = kept
-    missing = [n for n, v in stvars.items() if v["type"].upper() in ("BOOL", "REAL", "LREAL") and n not in tags and n != draft.get("state_var")
-               and not re.search(r"^(t[A-Z_]|Prev|Prev_|state|Fault$)", n)]
+    missing = [
+        n
+        for n, v in stvars.items()
+        if v["type"].upper() in ("BOOL", "REAL", "LREAL")
+        and n not in tags
+        and n != draft.get("state_var")
+        and not re.search(r"^(t[A-Z_]|Prev|Prev_|state|Fault$)", n)
+    ]
     if missing:
-        issues.append(_iss("note", "ST 里有但草案没列的变量：" + "、".join(missing) + "（可能是内部变量，请确认）", "points", missing))
+        issues.append(
+            _iss(
+                "note",
+                "ST 里有但草案没列的变量：" + "、".join(missing) + "（可能是内部变量，请确认）",
+                "points",
+                missing,
+            )
+        )
 
     # ---- 联锁 ----
     unknown_vars: dict[str, list[str]] = {}
@@ -177,7 +207,14 @@ def validate(draft: dict, source: str) -> list[dict]:
             continue
         if re.search(r"\bAND\b|\bOR\b|&&|\|\||且|并且|同时", cond_part):
             r["_invalid"] = "双条件"
-            issues.append(_iss("error", f"联锁「{name}」写了两个条件（{cond_part.strip()}）；规则只支持单条件，请拆成两条或只留一个", "interlocks", [r["_key"]]))
+            issues.append(
+                _iss(
+                    "error",
+                    f"联锁「{name}」写了两个条件（{cond_part.strip()}）；规则只支持单条件，请拆成两条或只留一个",
+                    "interlocks",
+                    [r["_key"]],
+                )
+            )
         cvar, _op, _val, hold_s, exps = parsed
         for v in [cvar] + [e[0] for e in exps]:
             if v not in stvars:
@@ -187,27 +224,47 @@ def validate(draft: dict, source: str) -> list[dict]:
             r["_invalid"] = r.get("_invalid") or "箭头右侧没有 TAG=0/1"
             issues.append(_iss("error", f"联锁「{name}」箭头右侧没有 TAG=0/1 形式的期望", "interlocks", [r["_key"]]))
         if cvar in stvars and cvar not in tags and parsed:
-            issues.append(_iss("note", f"联锁「{name}」条件变量 {cvar} 不在点表（按 ST 变量仍可判定）", "interlocks", [r["_key"]]))
+            issues.append(
+                _iss("note", f"联锁「{name}」条件变量 {cvar} 不在点表（按 ST 变量仍可判定）", "interlocks", [r["_key"]])
+            )
         r.setdefault("when", "any")
         r.setdefault("action", "现场排查后复位")
         # 持续型联锁在演示表里够不够时间触发
         demo = draft.get("demo") or {}
         if hold_s and demo.get("cycles") and int(demo["cycles"]) < hold_cycles(hold_s, scan_ms):
             r["_unreachable"] = f"需 ≥{hold_cycles(hold_s, scan_ms)} 周期，演示表只有 {demo['cycles']}"
-            issues.append(_iss("warn", f"联锁「{name}」要求持续 {hold_s}s（≥{hold_cycles(hold_s, scan_ms)} 周期），演示表只有 {demo['cycles']} 周期，回放里触发不到；应用时会自动把演示表拉长", "interlocks", [r["_key"]]))
+            issues.append(
+                _iss(
+                    "warn",
+                    f"联锁「{name}」要求持续 {hold_s}s（≥{hold_cycles(hold_s, scan_ms)} 周期），演示表只有 {demo['cycles']} 周期，回放里触发不到；应用时会自动把演示表拉长",
+                    "interlocks",
+                    [r["_key"]],
+                )
+            )
     for v, names in unknown_vars.items():
-        issues.append(_iss("error", f"{v} 点不在程序（ST）里：影响 {len(names)} 条联锁（{'、'.join(names)}）。要先在 ST 里新增 {v} 并让 agent 改代码，或不要勾这些联锁", "interlocks"))
+        issues.append(
+            _iss(
+                "error",
+                f"{v} 点不在程序（ST）里：影响 {len(names)} 条联锁（{'、'.join(names)}）。要先在 ST 里新增 {v} 并让 agent 改代码，或不要勾这些联锁",
+                "interlocks",
+            )
+        )
 
     # ---- 步序 ----
-    case_labels = {int(x) for x in re.findall(r"^\s*(\d+)\s*:", source, re.M)} if re.search(r"\bCASE\b", source, re.I) else set()
+    case_labels = (
+        {int(x) for x in re.findall(r"^\s*(\d+)\s*:", source, re.M)} if re.search(r"\bCASE\b", source, re.I) else set()
+    )
     ns = []
     for s in draft.get("steps", []):
         try:
-            s["n"] = int(s.get("n")); ns.append(s["n"])
+            s["n"] = int(s.get("n"))
+            ns.append(s["n"])
         except (TypeError, ValueError):
             issues.append(_iss("error", f"步序里有非整数步序号：{s.get('n')}", "steps"))
     if case_labels and ns and set(ns) != case_labels:
-        issues.append(_iss("warn", f"步序号 {sorted(ns)} 与代码 CASE 标签 {sorted(case_labels)} 不一致，请确认", "steps"))
+        issues.append(
+            _iss("warn", f"步序号 {sorted(ns)} 与代码 CASE 标签 {sorted(case_labels)} 不一致，请确认", "steps")
+        )
 
     # ---- 演示表 ----
     demo = draft.get("demo") or {}
@@ -219,7 +276,9 @@ def validate(draft: dict, source: str) -> list[dict]:
         issues.append(_iss("error", f"演示注入表周期号不是整数：{bad_inj}", "demo"))
     unknown = {v for cyc in inj.values() if isinstance(cyc, dict) for v in cyc if v not in stvars}
     if unknown:
-        issues.append(_iss("error", f"演示注入表里有 ST 不存在的变量：{sorted(unknown)}，注入这些周期的仿真会直接报错", "demo"))
+        issues.append(
+            _iss("error", f"演示注入表里有 ST 不存在的变量：{sorted(unknown)}，注入这些周期的仿真会直接报错", "demo")
+        )
 
     # ---- 安全规则 ----
     for i, r in enumerate(draft.get("safety") or []):
@@ -227,12 +286,26 @@ def validate(draft: dict, source: str) -> list[dict]:
         parsed = points.parse_safety(r.get("rule", ""))
         if not parsed:
             r["_invalid"] = "写法不对"
-            issues.append(_iss("error", f"安全规则「{r.get('name', i + 1)}」写法不对：{r.get('rule')}（只能写 A=1 AND B=1 或 A=1 when state=N）", "safety", [r["_key"]]))
+            issues.append(
+                _iss(
+                    "error",
+                    f"安全规则「{r.get('name', i + 1)}」写法不对：{r.get('rule')}（只能写 A=1 AND B=1 或 A=1 when state=N）",
+                    "safety",
+                    [r["_key"]],
+                )
+            )
             continue
         bad = [v for v, _ in parsed[0] if v not in stvars]
         if bad:
             r["_invalid"] = f"变量 {', '.join(bad)} 不在 ST 里"
-            issues.append(_iss("error", f"安全规则「{r.get('name', i + 1)}」引用了 ST 里不存在的变量 {', '.join(bad)}", "safety", [r["_key"]]))
+            issues.append(
+                _iss(
+                    "error",
+                    f"安全规则「{r.get('name', i + 1)}」引用了 ST 里不存在的变量 {', '.join(bad)}",
+                    "safety",
+                    [r["_key"]],
+                )
+            )
         r.setdefault("action", "立即排查")
 
     # ---- 用例 ----
@@ -247,7 +320,14 @@ def validate(draft: dict, source: str) -> list[dict]:
                 bad |= {v for v in cyc if v not in stvars}
         if bad:
             t["_invalid"] = f"引用了不存在的变量 {', '.join(sorted(bad))}"
-            issues.append(_iss("error", f"用例「{t.get('name', i + 1)}」引用了 ST 里不存在的变量 {', '.join(sorted(bad))}，这条永远跑不对；已标为不可执行", "tests", [t["_key"]]))
+            issues.append(
+                _iss(
+                    "error",
+                    f"用例「{t.get('name', i + 1)}」引用了 ST 里不存在的变量 {', '.join(sorted(bad))}，这条永远跑不对；已标为不可执行",
+                    "tests",
+                    [t["_key"]],
+                )
+            )
         elif not (t.get("expect") or {}):
             t["_invalid"] = "没有 expect"
             issues.append(_iss("error", f"用例「{t.get('name', i + 1)}」没有期望值", "tests", [t["_key"]]))
@@ -275,12 +355,28 @@ def draft_from_task(task_text: str, source: str, current: dict, cfg=None) -> dic
 
 def diff_sections(cur: dict, draft: dict) -> dict:
     """给界面逐项确认用：按 tag / 步序号 / 规则名对齐，标出 新增 / 修改 / 相同 / 移除。每行带 key 供勾选。"""
-    out: dict = {"points": [], "steps": [], "interlocks": [], "demo": None, "tests": [], "title": None, "fault_vars": None}
+    out: dict = {
+        "points": [],
+        "steps": [],
+        "interlocks": [],
+        "demo": None,
+        "tests": [],
+        "title": None,
+        "fault_vars": None,
+    }
     cmap = {p["tag"]: p for p in cur.get("points", [])}
     for i, p in enumerate(draft.get("points", [])):
         old = cmap.get(p["tag"])
         key = lambda x: (x.get("dir"), x.get("addr"), x.get("cn"), x.get("type"), x.get("unit"), x.get("alarm", ""))
-        out["points"].append({"key": f"add:{i}", "tag": p["tag"], "old": old, "new": p, "change": "same" if old and key(old) == key(p) else ("mod" if old else "add")})
+        out["points"].append(
+            {
+                "key": f"add:{i}",
+                "tag": p["tag"],
+                "old": old,
+                "new": p,
+                "change": "same" if old and key(old) == key(p) else ("mod" if old else "add"),
+            }
+        )
     for j, t in enumerate(cmap):
         if t not in {p["tag"] for p in draft.get("points", [])}:
             out["points"].append({"key": f"del:{j}", "tag": t, "old": cmap[t], "new": None, "change": "del"})
@@ -291,14 +387,31 @@ def diff_sections(cur: dict, draft: dict) -> dict:
         except (TypeError, ValueError):
             continue
         old = smap.get(n)
-        out["steps"].append({"key": f"add:{i}", "n": n, "old": old, "new": s, "change": "same" if old and (old.get("name"), old.get("act"), old.get("cond")) == (s.get("name"), s.get("act"), s.get("cond")) else ("mod" if old else "add")})
+        out["steps"].append(
+            {
+                "key": f"add:{i}",
+                "n": n,
+                "old": old,
+                "new": s,
+                "change": "same"
+                if old
+                and (old.get("name"), old.get("act"), old.get("cond")) == (s.get("name"), s.get("act"), s.get("cond"))
+                else ("mod" if old else "add"),
+            }
+        )
     for j, (n, s) in enumerate(smap.items()):
         if n not in {x["n"] for x in out["steps"]}:
             out["steps"].append({"key": f"del:{j}", "n": n, "old": s, "new": None, "change": "del"})
     rmap = {r.get("rule"): r for r in cur.get("interlocks", [])}
     for i, r in enumerate(draft.get("interlocks", [])):
         old = rmap.get(r.get("rule"))
-        row = {"key": r.get("_key") or f"add:{i}", "rule": r.get("rule"), "old": old, "new": r, "change": "same" if old else "add"}
+        row = {
+            "key": r.get("_key") or f"add:{i}",
+            "rule": r.get("rule"),
+            "old": old,
+            "new": r,
+            "change": "same" if old else "add",
+        }
         if r.get("_invalid"):
             row["invalid"] = r["_invalid"]
         if r.get("_unreachable"):
@@ -308,12 +421,24 @@ def diff_sections(cur: dict, draft: dict) -> dict:
         if r.get("rule") not in {x.get("rule") for x in draft.get("interlocks", [])}:
             out["interlocks"].append({"key": f"del:{j}", "rule": r.get("rule"), "old": r, "new": None, "change": "del"})
     out["demo"] = draft.get("demo")
-    out["tests"] = [{**t, "key": t.get("_key") or f"add:{i}", "invalid": t.get("_invalid")} for i, t in enumerate(draft.get("tests", []))]
+    out["tests"] = [
+        {**t, "key": t.get("_key") or f"add:{i}", "invalid": t.get("_invalid")}
+        for i, t in enumerate(draft.get("tests", []))
+    ]
     out["safety"] = []
     smap_ = {x.get("rule"): x for x in cur.get("safety", [])}
     for i, r in enumerate(draft.get("safety") or []):
         old = smap_.get(r.get("rule"))
-        out["safety"].append({"key": r.get("_key") or f"add:{i}", "rule": r.get("rule"), "old": old, "new": r, "change": "same" if old else "add", "invalid": r.get("_invalid")})
+        out["safety"].append(
+            {
+                "key": r.get("_key") or f"add:{i}",
+                "rule": r.get("rule"),
+                "old": old,
+                "new": r,
+                "change": "same" if old else "add",
+                "invalid": r.get("_invalid"),
+            }
+        )
     for j, r in enumerate(cur.get("safety", [])):
         if r.get("rule") not in {x.get("rule") for x in draft.get("safety") or []}:
             out["safety"].append({"key": f"del:{j}", "rule": r.get("rule"), "old": r, "new": None, "change": "del"})
@@ -365,16 +490,26 @@ def apply_sections(cur: dict, draft: dict, accept: dict) -> dict:
     if sel:
         steps = [_clean(row["new"]) for row in d["steps"] if row["key"] in sel and row["change"] != "del"]
         removed = {row["n"] for row in d["steps"] if row["change"] == "del" and row["key"] in sel}
-        steps += [s for s in new.get("steps", []) if int(s.get("n", -1)) not in {x["n"] for x in steps} and int(s.get("n", -1)) not in removed]
+        steps += [
+            s
+            for s in new.get("steps", [])
+            if int(s.get("n", -1)) not in {x["n"] for x in steps} and int(s.get("n", -1)) not in removed
+        ]
         new["steps"] = sorted(steps, key=lambda s: int(s.get("n", 0)))
     sel = _pick(accept, "interlocks", d["interlocks"])
     if sel:
         bad = [row for row in d["interlocks"] if row["key"] in sel and row.get("invalid")]
         if bad:
-            raise ValueError("勾选的联锁里有不能用的：" + "；".join(f"「{(r['new'] or {}).get('name')}」{r['invalid']}" for r in bad))
+            raise ValueError(
+                "勾选的联锁里有不能用的：" + "；".join(f"「{(r['new'] or {}).get('name')}」{r['invalid']}" for r in bad)
+            )
         rules = [_clean(row["new"]) for row in d["interlocks"] if row["key"] in sel and row["change"] != "del"]
         removed = {row["rule"] for row in d["interlocks"] if row["change"] == "del" and row["key"] in sel}
-        rules += [r for r in new.get("interlocks", []) if r.get("rule") not in {x["rule"] for x in rules} and r.get("rule") not in removed]
+        rules += [
+            r
+            for r in new.get("interlocks", [])
+            if r.get("rule") not in {x["rule"] for x in rules} and r.get("rule") not in removed
+        ]
         new["interlocks"] = rules
     if accept.get("demo") and draft.get("demo"):
         demo = json.loads(json.dumps(draft["demo"]))
@@ -389,10 +524,17 @@ def apply_sections(cur: dict, draft: dict, accept: dict) -> dict:
     if sel_s:
         bad = [row for row in d["safety"] if row["key"] in sel_s and row.get("invalid")]
         if bad:
-            raise ValueError("勾选的安全规则里有不能用的：" + "；".join(f"「{(r['new'] or {}).get('name')}」{r['invalid']}" for r in bad))
+            raise ValueError(
+                "勾选的安全规则里有不能用的："
+                + "；".join(f"「{(r['new'] or {}).get('name')}」{r['invalid']}" for r in bad)
+            )
         rules = [_clean(row["new"]) for row in d["safety"] if row["key"] in sel_s and row["change"] != "del"]
         removed = {row["rule"] for row in d["safety"] if row["change"] == "del" and row["key"] in sel_s}
-        rules += [r for r in new.get("safety", []) if r.get("rule") not in {x["rule"] for x in rules} and r.get("rule") not in removed]
+        rules += [
+            r
+            for r in new.get("safety", [])
+            if r.get("rule") not in {x["rule"] for x in rules} and r.get("rule") not in removed
+        ]
         new["safety"] = rules
     if accept.get("tests"):
         sel_t = _pick(accept, "tests", d["tests"])
@@ -405,6 +547,7 @@ def apply_sections(cur: dict, draft: dict, accept: dict) -> dict:
 
 
 # ---- 用例执行 + 变异自检 ----
+
 
 def _run(source: str, cycles: int, inj: dict) -> list[dict]:
     import run_plc
@@ -422,7 +565,8 @@ def _check(trace: list[dict], expect: dict) -> tuple[bool, str]:
     for cyc, pairs in (expect or {}).items():
         st = by.get(int(cyc))
         if st is None:
-            bad.append(f"c{cyc} 不在回放范围内"); continue
+            bad.append(f"c{cyc} 不在回放范围内")
+            continue
         for var, want in pairs.items():
             got = st.get(var)
             got_i = int(got) if isinstance(got, (int, float)) else (1 if got else 0)
@@ -488,7 +632,9 @@ def scenario_ok(trace: list[dict], rule, *, scan_ms: float | None = None) -> boo
     return False
 
 
-def _mutants(source: str, tags: list[str], limit: int = 10, extra_tags: list[str] | None = None) -> list[tuple[str, str]]:
+def _mutants(
+    source: str, tags: list[str], limit: int = 10, extra_tags: list[str] | None = None
+) -> list[tuple[str, str]]:
     """定向变异：每个变异只破坏一处，报 killed/total。
       IF <cond> THEN        → IF NOT (<cond>) THEN   改一个判断
       state := N            → (* state := N *)       删一条跳转
@@ -505,22 +651,26 @@ def _mutants(source: str, tags: list[str], limit: int = 10, extra_tags: list[str
             continue
         m = re.search(r"\bIF\s+(.+?)\s+THEN\b", ln)
         if m and "NOT (" not in ln:
-            new = lines[:]; new[i] = ln[:m.start()] + f"IF NOT ({m.group(1)}) THEN" + ln[m.end():]
+            new = lines[:]
+            new[i] = ln[: m.start()] + f"IF NOT ({m.group(1)}) THEN" + ln[m.end() :]
             out.append(("改判断: " + m.group(1).strip()[:40], "\n".join(new)))
         for tg in want:
             m = re.search(rf"\b{re.escape(tg)}\s*:=\s*(TRUE|FALSE|1|0)\b", ln, re.I)
             if m:
                 flip = "FALSE" if m.group(1).upper() in ("TRUE", "1") else "TRUE"
-                new = lines[:]; new[i] = ln[:m.start()] + f"{tg} := {flip}" + ln[m.end():]
+                new = lines[:]
+                new[i] = ln[: m.start()] + f"{tg} := {flip}" + ln[m.end() :]
                 out.append((f"置反输出: {tg}", "\n".join(new)))
             # 表达式赋值（AlarmHorn := (H2N2 < 2.0) OR ...）取反整个右值
             m = re.search(rf"\b{re.escape(tg)}\s*:=\s*(.+?);\s*$", ln)
             if m and not re.match(r"^(TRUE|FALSE|1|0)$", m.group(1).strip(), re.I):
-                new = lines[:]; new[i] = ln[:m.start()] + f"{tg} := NOT ({m.group(1)});" + ln[m.end():]
+                new = lines[:]
+                new[i] = ln[: m.start()] + f"{tg} := NOT ({m.group(1)});" + ln[m.end() :]
                 out.append((f"取反表达式: {tg}", "\n".join(new)))
         m = re.search(r"\bstate\s*:=\s*\d+\b", ln)
         if m:
-            new = lines[:]; new[i] = ln[:m.start()] + "(* " + m.group(0) + " *)" + ln[m.end():]
+            new = lines[:]
+            new[i] = ln[: m.start()] + "(* " + m.group(0) + " *)" + ln[m.end() :]
             out.append(("删跳转: " + m.group(0), "\n".join(new)))
     # 期望点相关的排前面，保证 limit 截断时先留有用的
     out.sort(key=lambda x: 0 if any(t in x[0] for t in want) else 1)
@@ -545,12 +695,23 @@ def run_tests(source: str, tests: list[dict], spec: dict | None = None) -> list[
             "test_id": t.get("id") or name,
             "name": name,
             "targets": list(t.get("targets") or []),
-            "states": [], "interlocks": [], "safety": [],
+            "states": [],
+            "interlocks": [],
+            "safety": [],
         }
-        bad = {v for d in list((t.get("injections") or {}).values()) + list((t.get("expect") or {}).values()) if isinstance(d, dict) for v in d if v not in stvars}
+        bad = {
+            v
+            for d in list((t.get("injections") or {}).values()) + list((t.get("expect") or {}).values())
+            if isinstance(d, dict)
+            for v in d
+            if v not in stvars
+        }
         if bad or not (t.get("expect") or {}):
-            row.update(verdict="invalid", detail="引用了 ST 里不存在的变量：" + "、".join(sorted(bad)) if bad else "没有期望值")
-            out.append(row); continue
+            row.update(
+                verdict="invalid", detail="引用了 ST 里不存在的变量：" + "、".join(sorted(bad)) if bad else "没有期望值"
+            )
+            out.append(row)
+            continue
         cycles = int(t.get("cycles") or 300)
         try:
             tr = _run(source, cycles, t.get("injections") or {})
@@ -566,18 +727,28 @@ def run_tests(source: str, tests: list[dict], spec: dict | None = None) -> list[
                 row["states"] = seen
                 recs = points.rule_records(tr, spec)
                 row["rule_records"] = recs
-                row["interlocks"] = [e["name"] for e in points._events_from_records(recs, "interlock")
-                                     if e.get("severity") in ("violation", "action")]
+                row["interlocks"] = [
+                    e["name"]
+                    for e in points._events_from_records(recs, "interlock")
+                    if e.get("severity") in ("violation", "action")
+                ]
                 sf = points._events_from_records(recs, "safety")
                 row["safety"] = [e["name"] for e in sf if e.get("severity") == "violation"]
                 # 场景校验：针对的联锁触发条件没成立过 → 不算程序失败
                 if not ok:
                     tg = _targets_for(t, spec)
-                    unmet = [n for n in tg if n in il_by_name and not scenario_ok(tr, il_by_name[n], scan_ms=spec.get("scan_ms"))]
+                    unmet = [
+                        n
+                        for n in tg
+                        if n in il_by_name and not scenario_ok(tr, il_by_name[n], scan_ms=spec.get("scan_ms"))
+                    ]
                     if tg and unmet and len(unmet) == len(tg):
                         row["verdict"] = "noscn"
-                        row["detail"] = f"场景未建立：用例针对「{'、'.join(unmet)}」，但轨迹里触发条件从未成立（没注入触发信号）——这是用例要改，不是程序错。原期望：{detail}"
-                        out.append(row); continue
+                        row["detail"] = (
+                            f"场景未建立：用例针对「{'、'.join(unmet)}」，但轨迹里触发条件从未成立（没注入触发信号）——这是用例要改，不是程序错。原期望：{detail}"
+                        )
+                        out.append(row)
+                        continue
             if not ok:
                 row["verdict"] = "fail"
             else:
@@ -586,11 +757,12 @@ def run_tests(source: str, tests: list[dict], spec: dict | None = None) -> list[
                 extra: list[str] = []
                 for n in _targets_for(t, spec):
                     r = il_by_name.get(n) or {}
-                    for c in ((r.get("expect") or {}).get("all_of") or []):
+                    for c in (r.get("expect") or {}).get("all_of") or []:
                         if c.get("tag"):
                             extra.append(c["tag"])
                 muts = _mutants(source, tags, extra_tags=extra)
-                killed = 0; tried = 0
+                killed = 0
+                tried = 0
                 for _label, msrc in muts:
                     try:
                         tr2 = _run(msrc, cycles, t.get("injections") or {})
@@ -602,7 +774,9 @@ def run_tests(source: str, tests: list[dict], spec: dict | None = None) -> list[
                         killed += 1
                 row["killed"], row["mutants"] = killed, tried
                 row["verdict"] = "pass" if killed else "weak"
-                row["detail"] += f" · 变异自检：抓住 {killed}/{tried}" + ("" if killed else "（一个都抓不住，这条用例没有判别力）")
+                row["detail"] += f" · 变异自检：抓住 {killed}/{tried}" + (
+                    "" if killed else "（一个都抓不住，这条用例没有判别力）"
+                )
         except Exception as e:  # noqa: BLE001
             row.update(verdict="error", detail=str(e)[:200])
         out.append(row)
@@ -653,20 +827,42 @@ def coverage(results: list[dict], spec: dict) -> dict:
         if not r_ids and not stim.get(rname):
             no_stim.append(rname)
     return {
-        "interlocks": {"total": len(valid_il), "hit": len([n for n in valid_il if n in fired]),
-                       "missed": [n for n in valid_il if n not in fired], "invalid": invalid_il,
-                       "no_stimulus": no_stim},
-        "steps": {"total": len(steps), "hit": len([s for s in steps if s in seen]), "missed": [s for s in steps if s not in seen]},
+        "interlocks": {
+            "total": len(valid_il),
+            "hit": len([n for n in valid_il if n in fired]),
+            "missed": [n for n in valid_il if n not in fired],
+            "invalid": invalid_il,
+            "no_stimulus": no_stim,
+        },
+        "steps": {
+            "total": len(steps),
+            "hit": len([s for s in steps if s in seen]),
+            "missed": [s for s in steps if s not in seen],
+        },
         "safety": {"total": len(spec.get("safety") or []), "violated": sum(1 for r in results if r.get("safety"))},
-        "pass": cnt("pass"), "fail": cnt("fail"), "weak": cnt("weak"), "invalid": cnt("invalid") + cnt("error"), "noscn": cnt("noscn"),
-        "killed": sum(r.get("killed", 0) for r in results), "mutants": sum(r.get("mutants", 0) for r in results),
+        "pass": cnt("pass"),
+        "fail": cnt("fail"),
+        "weak": cnt("weak"),
+        "invalid": cnt("invalid") + cnt("error"),
+        "noscn": cnt("noscn"),
+        "killed": sum(r.get("killed", 0) for r in results),
+        "mutants": sum(r.get("mutants", 0) for r in results),
         "total": len(results),
     }
+
+
 def rebuild_manual(pts: list[dict]) -> list[dict]:
     out = []
     for p in pts:
         if p["dir"] == "DI":
-            out.append({"tag": p["tag"], "label": p["cn"] or p["tag"], "mode": "pulse" if re.search(r"Btn|Button|^Start|^Stop|Reset", p["tag"], re.I) else "toggle", "width": 3})
+            out.append(
+                {
+                    "tag": p["tag"],
+                    "label": p["cn"] or p["tag"],
+                    "mode": "pulse" if re.search(r"Btn|Button|^Start|^Stop|Reset", p["tag"], re.I) else "toggle",
+                    "width": 3,
+                }
+            )
         elif p["dir"] == "AI":
             out.append({"tag": p["tag"], "label": p["cn"] or p["tag"], "mode": "analog"})
     return out

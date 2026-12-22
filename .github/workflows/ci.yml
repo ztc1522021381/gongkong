@@ -34,8 +34,10 @@ jobs:
           pip install --require-hashes -r requirements.lock
           pip install pytest ruff pip-audit cyclonedx-bom
 
-      - name: Lint (syntax & critical security/bug rules)
-        run: ruff check .
+      - name: Lint & format (syntax, formatting & critical security/bug rules)
+        run: |
+          ruff check .
+          ruff format --check .
 
       - name: Dependency audit (blocking) & SBOM generation
         run: |
@@ -125,6 +127,7 @@ jobs:
       - name: Lint & governance (Windows)
         run: |
           ruff check .
+          ruff format --check .
           python tools/check_governance.py
 
       - name: Verify plc.exe is a real file with pinned SHA-256

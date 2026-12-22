@@ -3,6 +3,7 @@
 用户需求：自用模型不需要登录/余额；只有调用其他模型（自己配 key 或反代）时才需要。
 判据是「config/llm.json 存不存在」，不是「地址是不是本机」。
 """
+
 from __future__ import annotations
 
 import json
@@ -47,8 +48,7 @@ def test_describe_self_has_no_login_ui(root):
 # ---------------------------------------------- 配了 key/反代 = 其他模型 ----
 def test_config_with_key_is_external(root):
     """配了 API key → 其他模型 → 要登录与余额。"""
-    _write_cfg(root, base_url="https://api.deepseek.com",
-               api_key="sk-xxx", model="deepseek-chat")
+    _write_cfg(root, base_url="https://api.deepseek.com", api_key="sk-xxx", model="deepseek-chat")
     assert L.has_custom_model(root) is True
     assert L.scope_for(root) == L.SCOPE_EXTERNAL
     assert L.needs_identity(root) is True
@@ -59,21 +59,18 @@ def test_local_reverse_proxy_is_still_external(root):
 
     早期版本按 127.0.0.1 判断，会把本机反代误当自用从而绕过登录与额度。
     """
-    _write_cfg(root, base_url="http://127.0.0.1:18080",
-               api_key="sk-through-proxy", model="deepseek-chat")
+    _write_cfg(root, base_url="http://127.0.0.1:18080", api_key="sk-through-proxy", model="deepseek-chat")
     assert L.scope_for(root) == L.SCOPE_EXTERNAL
     assert L.needs_identity(root) is True
 
 
 def test_remote_reverse_proxy_is_external(root):
-    _write_cfg(root, base_url="https://my-proxy.example.com/v1",
-               api_key="sk-xxx", model="gpt-4o-mini")
+    _write_cfg(root, base_url="https://my-proxy.example.com/v1", api_key="sk-xxx", model="gpt-4o-mini")
     assert L.needs_identity(root) is True
 
 
 def test_describe_external_has_login_ui(root):
-    _write_cfg(root, base_url="https://api.deepseek.com", api_key="sk-xxx",
-               model="deepseek-chat", name="DeepSeek 官方")
+    _write_cfg(root, base_url="https://api.deepseek.com", api_key="sk-xxx", model="deepseek-chat", name="DeepSeek 官方")
     d = L.describe(root)
     assert d["scope"] == L.SCOPE_EXTERNAL
     assert d["needs_login_ui"] is True
@@ -130,7 +127,7 @@ def test_force_external(monkeypatch, root):
 
 def test_invalid_override_falls_back_to_auto(monkeypatch, root):
     monkeypatch.setenv("DSH_LLM_SCOPE", "garbage")
-    assert L.scope_for(root) == L.SCOPE_SELF      # 没配置 → 自用
+    assert L.scope_for(root) == L.SCOPE_SELF  # 没配置 → 自用
     _write_cfg(root, base_url="https://x", api_key="k")
     assert L.scope_for(root) == L.SCOPE_EXTERNAL  # 配了 → 其他模型
 
@@ -153,6 +150,15 @@ def test_describe_fields_complete(root):
     for setup in (lambda: None, lambda: _write_cfg(root, base_url="https://x", api_key="k")):
         setup()
         d = L.describe(root)
-        for k in ("scope", "needs_identity", "needs_login_ui", "needs_balance_ui",
-                  "has_custom_model", "base_url", "model", "name", "label"):
+        for k in (
+            "scope",
+            "needs_identity",
+            "needs_login_ui",
+            "needs_balance_ui",
+            "has_custom_model",
+            "base_url",
+            "model",
+            "name",
+            "label",
+        ):
             assert k in d, f"缺 {k}"

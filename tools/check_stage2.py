@@ -6,6 +6,7 @@
   3. 方向下拉、模型下拉、结果面板骨架都在
   4. 一次 mock 运行后产物落盘，面板页签与渲染器可用
 """
+
 from __future__ import annotations
 
 import json
@@ -29,7 +30,11 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 def free_port() -> int:
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
 
 
 def get(base: str, path: str):
@@ -48,8 +53,12 @@ def main() -> int:
     log = ROOT / "out" / "stage2.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     lf = log.open("w", encoding="utf-8", buffering=1)
-    proc = subprocess.Popen([sys.executable, "-u", str(ROOT / "web.py"), f"--port={port}"],
-                            cwd=str(ROOT), stdout=lf, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen(
+        [sys.executable, "-u", str(ROOT / "web.py"), f"--port={port}"],
+        cwd=str(ROOT),
+        stdout=lf,
+        stderr=subprocess.STDOUT,
+    )
     try:
         t0 = time.time()
         token = None
@@ -83,22 +92,24 @@ def main() -> int:
 
         # 3. index.html 引用了全部模块
         st, html = get(base, "/")
-        need = ["/js/core.js", "/js/state.js", "/js/renderers.js", "/js/panel.js",
-                "/js/directions.js", "/app.js"]
+        need = ["/js/core.js", "/js/state.js", "/js/renderers.js", "/js/panel.js", "/js/directions.js", "/app.js"]
         missing = [n for n in need if n not in html]
         check("index.html 引用全部模块", not missing, f"缺 {missing}")
-        check("index.html 有结果面板骨架",
-              'id="resultPanel"' in html and 'id="panelTabs"' in html and 'id="panelBody"' in html)
-        check("index.html 有方向下拉与模型下拉",
-              'id="dirSel"' in html and 'id="modelSel"' in html)
+        check(
+            "index.html 有结果面板骨架",
+            'id="resultPanel"' in html and 'id="panelTabs"' in html and 'id="panelBody"' in html,
+        )
+        check("index.html 有方向下拉与模型下拉", 'id="dirSel"' in html and 'id="modelSel"' in html)
         check("index.html 有会话历史容器", 'id="runList"' in html)
 
         # 4. 方向接口
         st, body = get(base, "/api/directions")
         d = json.loads(body) if st == 200 else {}
-        check("/api/directions 返回三个方向",
-              st == 200 and len(d.get("directions", [])) == 3,
-              f"{st} {[x.get('id') for x in d.get('directions', [])]}")
+        check(
+            "/api/directions 返回三个方向",
+            st == 200 and len(d.get("directions", [])) == 3,
+            f"{st} {[x.get('id') for x in d.get('directions', [])]}",
+        )
 
         # 5. 产物接口（先造一份产物）
         # 阶段 5 之后产物按租户隔离（webapp/store.py），不再走 results.py 的
@@ -111,27 +122,26 @@ def main() -> int:
         S.ROOT = ROOT
         ctx = I.anonymous_context("stage2-probe")
         run_id = "stage2-run"
-        S.write_artifact(ctx, run_id,
-                         R.make("code", "ST 源码", language="iecst",
-                                content="PROGRAM Main\nEND_PROGRAM"))
-        S.write_artifact(ctx, run_id,
-                         R.make("verdict", "结论", verdict="undetermined",
-                                reasons=["rule_uncovered:安全门"],
-                                rules=[{"name": "安全门", "state": "uncovered",
-                                        "trigger_seen_cycles": []}]))
-        S.write_artifact(ctx, run_id,
-                         R.make("table", "点表", columns=["tag", "addr"],
-                                rows=[["Start", "I0.0"]]))
+        S.write_artifact(ctx, run_id, R.make("code", "ST 源码", language="iecst", content="PROGRAM Main\nEND_PROGRAM"))
+        S.write_artifact(
+            ctx,
+            run_id,
+            R.make(
+                "verdict",
+                "结论",
+                verdict="undetermined",
+                reasons=["rule_uncovered:安全门"],
+                rules=[{"name": "安全门", "state": "uncovered", "trigger_seen_cycles": []}],
+            ),
+        )
+        S.write_artifact(ctx, run_id, R.make("table", "点表", columns=["tag", "addr"], rows=[["Start", "I0.0"]]))
         st, body = get(base, f"/api/artifacts?run_id={run_id}&session=stage2-probe")
         arts = json.loads(body).get("artifacts", []) if st == 200 else []
-        check("/api/artifacts 返回 3 项", st == 200 and len(arts) == 3,
-              f"{st} {[a['type'] for a in arts]}")
+        check("/api/artifacts 返回 3 项", st == 200 and len(arts) == 3, f"{st} {[a['type'] for a in arts]}")
         if arts:
-            st, body = get(base, f"/api/artifact?object_key={arts[0]['object_key']}"
-                                 f"&session=stage2-probe")
+            st, body = get(base, f"/api/artifact?object_key={arts[0]['object_key']}&session=stage2-probe")
             a = json.loads(body).get("artifact") if st == 200 else {}
-            check("/api/artifact 能读回内容", st == 200 and a.get("type") == "code",
-                  f"{st} {a.get('type')}")
+            check("/api/artifact 能读回内容", st == 200 and a.get("type") == "code", f"{st} {a.get('type')}")
 
         # 6. 越界读产物被拒
         # 阶段 5 之后 store 层抛 TenantError（PermissionError 子类）→ 403。
@@ -155,6 +165,7 @@ def main() -> int:
         lf.close()
         # 清理探针产物（阶段 5 之后按租户目录）
         import shutil
+
         shutil.rmtree(ROOT / "out" / "tenants" / "default", ignore_errors=True)
 
     print("=" * 68)

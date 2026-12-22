@@ -36,6 +36,7 @@
 3. 销毁前把需要留的东西（候选版源码、验收包、产物）搬到归档目录。
 4. 销毁要即使异常也要执行（try/finally）。
 """
+
 from __future__ import annotations
 
 import os
@@ -57,10 +58,19 @@ SANDBOX_ROOT = ROOT / "out" / "sandbox"
 #   agent.st             上次的候选版
 #   agent.prev.st.bak    上次候选版的备份（save_file 靠它备份上一版）
 SOURCE_FILES = (
-    "main.st", "main.st.bak", "spec.json", "spec.json.bak",
-    "task.md", "meta.json", "tests.json", "tests.last.json",
-    "requirements.json", "platformio.ini",
-    "spec.draft.json", "agent.st", "agent.prev.st.bak",
+    "main.st",
+    "main.st.bak",
+    "spec.json",
+    "spec.json.bak",
+    "task.md",
+    "meta.json",
+    "tests.json",
+    "tests.last.json",
+    "requirements.json",
+    "platformio.ini",
+    "spec.draft.json",
+    "agent.st",
+    "agent.prev.st.bak",
 )
 SOURCE_DIRS = ("lib", "src", "test", "include", "samples")
 
@@ -87,7 +97,11 @@ class Sandbox:
         self.tenant_id = (tenant_id or "").strip()
         self._base_root = (
             (SANDBOX_ROOT / self.tenant_id).resolve()
-            if (self.tenant_id and self.tenant_id != "default" and self.tenant_id.replace("-", "").replace("_", "").isalnum())
+            if (
+                self.tenant_id
+                and self.tenant_id != "default"
+                and self.tenant_id.replace("-", "").replace("_", "").isalnum()
+            )
             else SANDBOX_ROOT.resolve()
         )
         self.path: Path = Path()
@@ -102,8 +116,7 @@ class Sandbox:
         self._base_root.mkdir(parents=True, exist_ok=True)
         # 用 mkdtemp 而不是拼 run_id：run_id 可能含特殊字符，
         # mkdtemp 保证唯一且权限正确（0700）
-        self.path = Path(tempfile.mkdtemp(prefix=f"run-{self.run_id[:16]}-",
-                                          dir=str(self._base_root)))
+        self.path = Path(tempfile.mkdtemp(prefix=f"run-{self.run_id[:16]}-", dir=str(self._base_root)))
         # 单个文件（跳过符号链接，防止从项目目录外拷入任意文件）
         for name in SOURCE_FILES:
             src = self.source_dir / name
@@ -113,9 +126,13 @@ class Sandbox:
         for d in SOURCE_DIRS:
             src = self.source_dir / d
             if src.is_dir() and not src.is_symlink():
-                shutil.copytree(src, self.path / d, dirs_exist_ok=True, symlinks=True,
-                                ignore=shutil.ignore_patterns(".pio", "__pycache__",
-                                                              "*.pyc", "node_modules"))
+                shutil.copytree(
+                    src,
+                    self.path / d,
+                    dirs_exist_ok=True,
+                    symlinks=True,
+                    ignore=shutil.ignore_patterns(".pio", "__pycache__", "*.pyc", "node_modules"),
+                )
         return self
 
     # ------------------------------------------------------------ 归档 -----
@@ -183,7 +200,7 @@ class Sandbox:
 
     def __exit__(self, exc_type, exc, tb) -> bool:
         self.destroy()
-        return False     # 不吞异常
+        return False  # 不吞异常
 
     def __repr__(self) -> str:
         return f"Sandbox(run_id={self.run_id!r}, path={str(self.path)!r}, closed={self._closed})"
@@ -233,8 +250,7 @@ def list_active() -> list[dict]:
             st = d.stat()
         except OSError:
             continue
-        out.append({"name": d.name, "bytes": _dir_size(d),
-                    "age_s": round(time.time() - st.st_mtime, 1)})
+        out.append({"name": d.name, "bytes": _dir_size(d), "age_s": round(time.time() - st.st_mtime, 1)})
     return out
 
 
@@ -277,16 +293,15 @@ def self_check() -> dict:
         out["spec_copied"] = (sb.path / "spec.json").is_file()
         out["lib_copied"] = (sb.path / "lib" / "app.c").is_file()
         # 源文件不被改动
-        out["source_untouched"] = (tmp_src / "main.st").read_text(encoding="utf-8") \
-            == "PROGRAM Main\nEND_PROGRAM\n"
+        out["source_untouched"] = (tmp_src / "main.st").read_text(encoding="utf-8") == "PROGRAM Main\nEND_PROGRAM\n"
 
         # 2. 两个沙箱互不影响
         sb2 = Sandbox(f"check-{secrets.token_hex(4)}", tmp_src).create()
         (sb.path / "agent.st").write_text("A 的候选版", encoding="utf-8")
         (sb2.path / "agent.st").write_text("B 的候选版", encoding="utf-8")
-        out["isolated"] = (sb.read("agent.st") == "A 的候选版"
-                           and sb2.read("agent.st") == "B 的候选版"
-                           and sb.path != sb2.path)
+        out["isolated"] = (
+            sb.read("agent.st") == "A 的候选版" and sb2.read("agent.st") == "B 的候选版" and sb.path != sb2.path
+        )
         sb2.destroy()
 
         # 3. 越界读取被拒
@@ -298,10 +313,8 @@ def self_check() -> dict:
 
         # 4. 归档
         arch = sb.archive("agent.st")
-        out["archived"] = arch is not None and arch.is_file() \
-            and arch.read_text(encoding="utf-8") == "A 的候选版"
-        out["archive_outside_sandbox"] = arch is not None \
-            and not arch.resolve().is_relative_to(sb.path.resolve())
+        out["archived"] = arch is not None and arch.is_file() and arch.read_text(encoding="utf-8") == "A 的候选版"
+        out["archive_outside_sandbox"] = arch is not None and not arch.resolve().is_relative_to(sb.path.resolve())
         # 归档不存在的文件返回 None，不抛
         out["archive_missing_is_none"] = sb.archive("no-such-file.st") is None
 
@@ -365,7 +378,9 @@ def self_check() -> dict:
         # 清掉自检残留（匹配 mkdtemp 生成的 run-check-/run-fresh-/run-stale- 前缀）
         if SANDBOX_ROOT.is_dir():
             for d in SANDBOX_ROOT.iterdir():
-                if d.is_dir() and d.name.startswith(("run-check-", "run-fresh-", "run-stale-", "check-", "fresh-", "stale-")):
+                if d.is_dir() and d.name.startswith(
+                    ("run-check-", "run-fresh-", "run-stale-", "check-", "fresh-", "stale-")
+                ):
                     shutil.rmtree(d, ignore_errors=True)
     out["ok"] = all(v for k, v in out.items() if isinstance(v, bool))
     return out

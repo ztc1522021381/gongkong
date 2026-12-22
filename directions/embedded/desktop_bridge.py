@@ -9,6 +9,7 @@
      - cube_cli (probe_info / cubemx_gen / cubeide_build / cubeprog_flash)
   3. 外部已启用开源 MCP 工具（经 mcp_client.McpManager 挂载为 mcp__<server>__<tool>）
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -48,8 +49,7 @@ def _load_sim_tools():
 
 
 def _wrap_result(r: Any) -> ToolResult:
-    return ToolResult(bool(getattr(r, "ok", False)), str(getattr(r, "content", "")),
-                      dict(getattr(r, "data", {}) or {}))
+    return ToolResult(bool(getattr(r, "ok", False)), str(getattr(r, "content", "")), dict(getattr(r, "data", {}) or {}))
 
 
 def _resolve_allowed(raw_path: str, allowed_roots: list[str], fallback_root: Path | None = None) -> Path:
@@ -101,7 +101,10 @@ def _parse_keil_log(text: str) -> dict[str, Any]:
     if size_m:
         code_b, ro_b, rw_b, zi_b = (int(size_m.group(i)) for i in range(1, 5))
         footprint = {
-            "code": code_b, "ro_data": ro_b, "rw_data": rw_b, "zi_data": zi_b,
+            "code": code_b,
+            "ro_data": ro_b,
+            "rw_data": rw_b,
+            "zi_data": zi_b,
             "flash_bytes": code_b + ro_b + rw_b,
             "ram_bytes": rw_b + zi_b,
         }
@@ -145,54 +148,76 @@ def build_embedded_toolbox(
     box = ToolBox(work_dir, plc_exe=root / "bin" / "plc.exe")
 
     # 1. 基础模拟器与文件工具
-    box.register(Tool(
-        "pio_build",
-        "编译当前工作区 C/STM32 固件工程（pio run），返回编译错误行号。",
-        {"type": "object", "properties": {"env": {"type": "string", "description": "PlatformIO 环境名（可选）"}}},
-        lambda env="": _wrap_result(sim.build(work_dir, env or None)),
-    ))
-    box.register(Tool(
-        "pio_check",
-        "运行静态检查（cppcheck），报告未初始化/越界/空指针等隐患。",
-        {"type": "object", "properties": {"env": {"type": "string"}}},
-        lambda env="": _wrap_result(sim.check(work_dir, env or None)),
-    ))
-    box.register(Tool(
-        "pio_test",
-        "在 Renode 模拟器中运行单元测试，返回三态 verdict（pass/fail/undetermined）。",
-        {"type": "object", "properties": {"env": {"type": "string"}}},
-        lambda env="": _wrap_result(sim.test(work_dir, env or None)),
-    ))
-    box.register(Tool(
-        "renode_run",
-        "执行自定义 Renode .resc 脚本用于模拟器调试。",
-        {"type": "object", "properties": {"script": {"type": "string"}}, "required": ["script"]},
-        lambda script: _wrap_result(sim.renode_run(work_dir, script)),
-    ))
-    box.register(Tool(
-        "lookup_register",
-        "查询常见外设寄存器名（GPIO/UART/TIM/SPI/I2C/ADC）。",
-        {"type": "object", "properties": {
-            "peripheral": {"type": "string"},
-            "name": {"type": "string"},
-        }, "required": ["peripheral"]},
-        lambda peripheral, name="": _wrap_result(sim.lookup_register(peripheral, name)),
-    ))
-    box.register(Tool(
-        "read_file",
-        "读取当前工作区内文件（如 src/main.c、test/*.c、platformio.ini）。",
-        {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
-        lambda path: _wrap_result(sim.read_file(work_dir, path)),
-    ))
-    box.register(Tool(
-        "save_file",
-        "保存当前工作区内文件。",
-        {"type": "object", "properties": {
-            "path": {"type": "string"},
-            "content": {"type": "string"},
-        }, "required": ["path", "content"]},
-        lambda path, content: _wrap_result(sim.save_file(work_dir, path, content)),
-    ))
+    box.register(
+        Tool(
+            "pio_build",
+            "编译当前工作区 C/STM32 固件工程（pio run），返回编译错误行号。",
+            {"type": "object", "properties": {"env": {"type": "string", "description": "PlatformIO 环境名（可选）"}}},
+            lambda env="": _wrap_result(sim.build(work_dir, env or None)),
+        )
+    )
+    box.register(
+        Tool(
+            "pio_check",
+            "运行静态检查（cppcheck），报告未初始化/越界/空指针等隐患。",
+            {"type": "object", "properties": {"env": {"type": "string"}}},
+            lambda env="": _wrap_result(sim.check(work_dir, env or None)),
+        )
+    )
+    box.register(
+        Tool(
+            "pio_test",
+            "在 Renode 模拟器中运行单元测试，返回三态 verdict（pass/fail/undetermined）。",
+            {"type": "object", "properties": {"env": {"type": "string"}}},
+            lambda env="": _wrap_result(sim.test(work_dir, env or None)),
+        )
+    )
+    box.register(
+        Tool(
+            "renode_run",
+            "执行自定义 Renode .resc 脚本用于模拟器调试。",
+            {"type": "object", "properties": {"script": {"type": "string"}}, "required": ["script"]},
+            lambda script: _wrap_result(sim.renode_run(work_dir, script)),
+        )
+    )
+    box.register(
+        Tool(
+            "lookup_register",
+            "查询常见外设寄存器名（GPIO/UART/TIM/SPI/I2C/ADC）。",
+            {
+                "type": "object",
+                "properties": {
+                    "peripheral": {"type": "string"},
+                    "name": {"type": "string"},
+                },
+                "required": ["peripheral"],
+            },
+            lambda peripheral, name="": _wrap_result(sim.lookup_register(peripheral, name)),
+        )
+    )
+    box.register(
+        Tool(
+            "read_file",
+            "读取当前工作区内文件（如 src/main.c、test/*.c、platformio.ini）。",
+            {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+            lambda path: _wrap_result(sim.read_file(work_dir, path)),
+        )
+    )
+    box.register(
+        Tool(
+            "save_file",
+            "保存当前工作区内文件。",
+            {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+            },
+            lambda path, content: _wrap_result(sim.save_file(work_dir, path, content)),
+        )
+    )
 
     # 2. 受控桌面 STM32 工具链桥（Keil5 / CubeMX / CubeIDE / CubeProgrammer + 外部工程目录）
     cfg = dict(bridge_cfg) if bridge_cfg is not None else mcp_client.load_bridge_config(root, tenant_id=tenant_id)
@@ -253,8 +278,11 @@ def build_embedded_toolbox(
             s = max(1, int(start_line or 1))
             e = min(len(lines), max(s, int(end_line or s + 199)))
             numbered = [f"{i}: {lines[i - 1]}" for i in range(s, e + 1)]
-            return ToolResult(True, f"{p} ({s}-{e}/{len(lines)}):\n" + "\n".join(numbered),
-                              {"path": str(p), "total_lines": len(lines)})
+            return ToolResult(
+                True,
+                f"{p} ({s}-{e}/{len(lines)}):\n" + "\n".join(numbered),
+                {"path": str(p), "total_lines": len(lines)},
+            )
 
         def _write_ext(path: str, content: str) -> ToolResult:
             try:
@@ -262,7 +290,9 @@ def build_embedded_toolbox(
             except PermissionError as e:
                 return ToolResult(False, str(e))
             if p.suffix.lower() not in _WRITABLE_EXTS:
-                return ToolResult(False, f"出于安全限制，不允许直接文本覆盖 {p.suffix} 文件（仅允许 {sorted(_WRITABLE_EXTS)}）")
+                return ToolResult(
+                    False, f"出于安全限制，不允许直接文本覆盖 {p.suffix} 文件（仅允许 {sorted(_WRITABLE_EXTS)}）"
+                )
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(content, encoding="utf-8")
             return ToolResult(True, f"已写入 {p}（{len(content)} 字符）", {"path": str(p), "bytes": len(content)})
@@ -289,14 +319,22 @@ def build_embedded_toolbox(
                 parsed = _parse_keil_log(log_txt)
                 # UV4 exit codes: 0=no err/warn, 1=warnings only, 2=errors, 3=fatal, 11-15=project/license issue
                 ok = proc.returncode in (0, 1) and not parsed["errors"]
-                summary = f"UV4 exit={proc.returncode}, errors={len(parsed['errors'])}, warnings={len(parsed['warnings'])}"
+                summary = (
+                    f"UV4 exit={proc.returncode}, errors={len(parsed['errors'])}, warnings={len(parsed['warnings'])}"
+                )
                 if parsed["footprint"]:
                     fp = parsed["footprint"]
                     summary += f", Flash={fp['flash_bytes']}B, RAM={fp['ram_bytes']}B"
-                return ToolResult(ok, f"{summary}\n{log_txt[-3000:]}", {
-                    "returncode": proc.returncode, **parsed, "project": str(proj),
-                    "flash_hint": "如需烧录真机，请使用产出固件(.axf/.hex/.bin)调用 cube_cli(action='cubeprog_flash') 经人工审批执行。",
-                })
+                return ToolResult(
+                    ok,
+                    f"{summary}\n{log_txt[-3000:]}",
+                    {
+                        "returncode": proc.returncode,
+                        **parsed,
+                        "project": str(proj),
+                        "flash_hint": "如需烧录真机，请使用产出固件(.axf/.hex/.bin)调用 cube_cli(action='cubeprog_flash') 经人工审批执行。",
+                    },
+                )
             except subprocess.TimeoutExpired:
                 return ToolResult(False, f"Keil5 编译超过 {_CLI_TIMEOUT_S:.0f}s 未完成，已终止。")
             finally:
@@ -381,9 +419,15 @@ def build_embedded_toolbox(
                     out = (proc.stdout or "") + (proc.stderr or "")
                     ok = proc.returncode == 0
                     fa.record_result(ticket["id"], tenant_id, requested_by, ok, f"exit={proc.returncode}")
-                    return ToolResult(ok, out[-3000:],
-                                      {"returncode": proc.returncode, "approval_id": ticket["id"],
-                                       "snapshot_sha256": ticket["file_sha256"]})
+                    return ToolResult(
+                        ok,
+                        out[-3000:],
+                        {
+                            "returncode": proc.returncode,
+                            "approval_id": ticket["id"],
+                            "snapshot_sha256": ticket["file_sha256"],
+                        },
+                    )
                 finally:
                     lk.release()
 
@@ -394,7 +438,7 @@ def build_embedded_toolbox(
                 if target_path.suffix.lower() != ".ioc" or not target_path.is_file():
                     return ToolResult(False, f"cubemx_gen 需要有效的 .ioc 文件：{target_path}")
                 with tempfile.NamedTemporaryFile("w", suffix=".script", delete=False, encoding="utf-8") as sf:
-                    sf.write(f"config load \"{target_path}\"\nproject generate\nexit\n")
+                    sf.write(f'config load "{target_path}"\nproject generate\nexit\n')
                     sp = Path(sf.name)
                 try:
                     proc = _run_cli([str(exe), "-q", str(sp)], target_path.parent)
@@ -409,45 +453,117 @@ def build_embedded_toolbox(
                     return ToolResult(False, "未找到 STM32CubeIDE (stm32cubeidec)。")
                 with tempfile.TemporaryDirectory(prefix="gk-cube-ws-") as ws:
                     cmd = [
-                        str(exe), "--launcher.suppressErrors", "-nosplash",
-                        "-application", "org.eclipse.cdt.managedbuilder.core.headlessbuild",
-                        "-data", ws, "-import", str(target_path), "-build", "all",
+                        str(exe),
+                        "--launcher.suppressErrors",
+                        "-nosplash",
+                        "-application",
+                        "org.eclipse.cdt.managedbuilder.core.headlessbuild",
+                        "-data",
+                        ws,
+                        "-import",
+                        str(target_path),
+                        "-build",
+                        "all",
                     ]
                     proc = _run_cli(cmd, target_path if target_path.is_dir() else target_path.parent)
                     out = (proc.stdout or "") + (proc.stderr or "")
                     return ToolResult(proc.returncode == 0, out[-3500:], {"returncode": proc.returncode})
 
-            return ToolResult(False, f"不支持的 cube_cli action={act!r}（支持：probe_info / cubeprog_flash / cubemx_gen / cubeide_build）")
+            return ToolResult(
+                False,
+                f"不支持的 cube_cli action={act!r}（支持：probe_info / cubeprog_flash / cubemx_gen / cubeide_build）",
+            )
 
-        box.register(Tool("stm32_toolchain_status", "查看本机 Keil5/CubeMX/CubeIDE/CubeProgrammer/pyOCD/OpenOCD 与授权工程目录状态。",
-                          {"type": "object", "properties": {}}, _tc_status))
-        box.register(Tool("stm32_scan_project", "扫描授权目录中的 Keil(.uvprojx)、CubeMX(.ioc)、CubeIDE(.cproject)、CMake 与编译产物。",
-                          {"type": "object", "properties": {"root_path": {"type": "string"}}}, _scan_project))
-        box.register(Tool("stm32_read_ext_file", "按行号读取外部授权 STM32 工程内的源码或配置文件。",
-                          {"type": "object", "properties": {
-                              "path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"},
-                          }, "required": ["path"]}, _read_ext))
-        box.register(Tool("stm32_write_ext_file", "修改外部授权 STM32 工程内的 C/H/汇编/链接脚本文件。",
-                          {"type": "object", "properties": {
-                              "path": {"type": "string"}, "content": {"type": "string"},
-                          }, "required": ["path", "content"]}, _write_ext))
-        box.register(Tool("keil_build", "调用桌面 Keil5 (UV4.exe) 编译 .uvprojx 工程并返回结构化报错与 Flash/RAM 占用（如需烧录请使用产出固件调用 cube_cli(action='cubeprog_flash')）。",
-                          {"type": "object", "properties": {
-                              "uvprojx_path": {"type": "string"}, "target": {"type": "string"}, "rebuild": {"type": "boolean"},
-                          }, "required": ["uvprojx_path"]}, _keil_build))
+        box.register(
+            Tool(
+                "stm32_toolchain_status",
+                "查看本机 Keil5/CubeMX/CubeIDE/CubeProgrammer/pyOCD/OpenOCD 与授权工程目录状态。",
+                {"type": "object", "properties": {}},
+                _tc_status,
+            )
+        )
+        box.register(
+            Tool(
+                "stm32_scan_project",
+                "扫描授权目录中的 Keil(.uvprojx)、CubeMX(.ioc)、CubeIDE(.cproject)、CMake 与编译产物。",
+                {"type": "object", "properties": {"root_path": {"type": "string"}}},
+                _scan_project,
+            )
+        )
+        box.register(
+            Tool(
+                "stm32_read_ext_file",
+                "按行号读取外部授权 STM32 工程内的源码或配置文件。",
+                {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "start_line": {"type": "integer"},
+                        "end_line": {"type": "integer"},
+                    },
+                    "required": ["path"],
+                },
+                _read_ext,
+            )
+        )
+        box.register(
+            Tool(
+                "stm32_write_ext_file",
+                "修改外部授权 STM32 工程内的 C/H/汇编/链接脚本文件。",
+                {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"},
+                    },
+                    "required": ["path", "content"],
+                },
+                _write_ext,
+            )
+        )
+        box.register(
+            Tool(
+                "keil_build",
+                "调用桌面 Keil5 (UV4.exe) 编译 .uvprojx 工程并返回结构化报错与 Flash/RAM 占用（如需烧录请使用产出固件调用 cube_cli(action='cubeprog_flash')）。",
+                {
+                    "type": "object",
+                    "properties": {
+                        "uvprojx_path": {"type": "string"},
+                        "target": {"type": "string"},
+                        "rebuild": {"type": "boolean"},
+                    },
+                    "required": ["uvprojx_path"],
+                },
+                _keil_build,
+            )
+        )
         # A-8：已下架永远返回失败的僵尸工具 keil_flash，避免模型空耗调用轮次
-        box.register(Tool("cube_cli", "调用 STM32Cube 工具链：probe_info / cubemx_gen / cubeide_build / cubeprog_flash（烧录只读私有快照并走服务端人工审批单）。",
-                          {"type": "object", "properties": {
-                              "action": {"type": "string", "enum": ["probe_info", "cubemx_gen", "cubeide_build", "cubeprog_flash"]},
-                              "path": {"type": "string"},
-                              "probe_serial": {"type": "string", "description": "可选：严格校验的探针序列号"},
-                              "load_addr": {"type": "string", "description": "可选：.bin 烧录起始地址（默认 0x08000000）"},
-                              "expected_chip_id": {"type": "string", "description": "可选：期望核对的芯片 ID"},
-                          }, "required": ["action"]}, _cube_cli))
+        box.register(
+            Tool(
+                "cube_cli",
+                "调用 STM32Cube 工具链：probe_info / cubemx_gen / cubeide_build / cubeprog_flash（烧录只读私有快照并走服务端人工审批单）。",
+                {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["probe_info", "cubemx_gen", "cubeide_build", "cubeprog_flash"],
+                        },
+                        "path": {"type": "string"},
+                        "probe_serial": {"type": "string", "description": "可选：严格校验的探针序列号"},
+                        "load_addr": {"type": "string", "description": "可选：.bin 烧录起始地址（默认 0x08000000）"},
+                        "expected_chip_id": {"type": "string", "description": "可选：期望核对的芯片 ID"},
+                    },
+                    "required": ["action"],
+                },
+                _cube_cli,
+            )
+        )
 
     # 3. 挂载外部开源 MCP Server 暴露的工具（mcp__<server>__<tool>）
     if mcp_manager is not None:
         for mt in mcp_manager.mounted.values():
+
             def _make_fn(ename: str):
                 def _call(**kwargs) -> ToolResult:
                     res = mcp_manager.call(
@@ -456,9 +572,12 @@ def build_embedded_toolbox(
                         tenant_id=tenant_id or "default",
                         requested_by=requested_by or "agent",
                     )
-                    return ToolResult(bool(res.get("ok")), str(res.get("text") or ""),
-                                      {"mcp_tool": ename, "raw": res.get("raw")})
+                    return ToolResult(
+                        bool(res.get("ok")), str(res.get("text") or ""), {"mcp_tool": ename, "raw": res.get("raw")}
+                    )
+
                 return _call
+
             box.register(Tool(mt.exposed_name, mt.description, mt.parameters, _make_fn(mt.exposed_name)))
 
     return box

@@ -5,6 +5,7 @@
   - 启动时打印脱敏生效快照
   - 拦截不安全组合（fail-fast）
 """
+
 from __future__ import annotations
 
 import os
@@ -44,14 +45,13 @@ class PlatformSettings:
         role = (os.environ.get("GK_DEFAULT_ROLE") or "user").strip().lower()
         if role not in ("admin", "user"):
             role = "user"
-        extra_hosts = tuple(
-            h.strip() for h in (os.environ.get("DSH_ALLOWED_HOSTS") or "").split(",") if h.strip()
-        )
+        extra_hosts = tuple(h.strip() for h in (os.environ.get("DSH_ALLOWED_HOSTS") or "").split(",") if h.strip())
         hosts = tuple(dict.fromkeys(("127.0.0.1", "localhost", "::1", "[::1]", *extra_hosts)))
         try:
             rounds = max(100_000, int(os.environ.get("DSH_PBKDF2_ROUNDS", "200000")))
         except ValueError:
             rounds = 200_000
+
         def _pos_int(name: str, default: int, lo: int = 1, hi: int = 1024) -> int:
             raw = os.environ.get(name)
             if not raw:
@@ -122,23 +122,17 @@ class PlatformSettings:
         if "*" in self.allowed_hosts:
             raise PermissionError("拒绝启动：DSH_ALLOWED_HOSTS 不允许包含 '*'")
         if not is_local and self.auth_mode != "required" and not allow_insecure_remote:
-            raise PermissionError(
-                f"拒绝启动：监听非本机地址 {host!r} 必须设置 DSH_AUTH=required。"
-            )
+            raise PermissionError(f"拒绝启动：监听非本机地址 {host!r} 必须设置 DSH_AUTH=required。")
         # M9 危险组合拦截（先判互斥，再判鉴权组合）
         if allow_insecure_remote and allow_flash:
-            raise PermissionError(
-                "拒绝启动：--insecure-allow-remote 与 allow_flash=true 互斥。"
-            )
+            raise PermissionError("拒绝启动：--insecure-allow-remote 与 allow_flash=true 互斥。")
         if allow_flash and self.auth_mode != "required":
             raise PermissionError(
                 "拒绝启动：allow_flash=true 必须配合 DSH_AUTH=required（禁止匿名模式授权真机烧录；"
                 "单机自用如仅需本地管理权限请使用 --admin 而非开启匿名烧录）。"
             )
         if not is_local and self.allow_role_switch:
-            raise PermissionError(
-                "拒绝启动：非本机监听时禁止开启 GK_ALLOW_ROLE_SWITCH=1（防远程自助提权）。"
-            )
+            raise PermissionError("拒绝启动：非本机监听时禁止开启 GK_ALLOW_ROLE_SWITCH=1（防远程自助提权）。")
         # A5 启动双保险：检测到真机方向 MCP 被启用时，默认拒绝启动，需显式 GK_ALLOW_LIVE=1
         live_ok = _truthy("GK_ALLOW_LIVE", False) if allow_live_mcp is None else bool(allow_live_mcp)
         if has_live_mcp_enabled and not live_ok:

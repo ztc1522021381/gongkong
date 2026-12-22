@@ -1,4 +1,5 @@
 """点表解析与独立判定（联锁 / 安全规则）——纯函数，不需要编译器。"""
+
 import points
 
 SPEC = {
@@ -8,7 +9,9 @@ SPEC = {
         {"tag": "Start", "dir": "DI", "type": "BOOL", "addr": "I0.0", "cn": "启动"},
         {"tag": "Motor", "dir": "DO", "type": "BOOL", "addr": "Q0.0", "cn": "电机"},
     ],
-    "interlocks": [{"name": "停机", "rule": "Start=0 → 下一周期 Motor=0", "points": ["Start", "Motor"], "action": "停机"}],
+    "interlocks": [
+        {"name": "停机", "rule": "Start=0 → 下一周期 Motor=0", "points": ["Start", "Motor"], "action": "停机"}
+    ],
     "safety": [{"name": "互斥", "rule": "Motor=1 AND Start=1"}],
 }
 

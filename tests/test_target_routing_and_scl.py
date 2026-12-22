@@ -1,4 +1,5 @@
 """M1（目标平台/官方软件自动路由 MCP）与 M3（西门子博图 TIA `.scl` 导出器）回归测试。"""
+
 from __future__ import annotations
 
 import sys
@@ -18,21 +19,45 @@ from webapp import api, runner  # noqa: E402
 
 
 def test_m1_matches_target_isolates_vendors_and_offline():
-    tia = MC.McpServerConfig.from_dict({
-        "id": "tia-mcp", "direction": "plc", "targets": ["siemens-tia"], "enabled": True,
-    })
-    gxw = MC.McpServerConfig.from_dict({
-        "id": "gxworks2", "direction": "plc", "targets": ["mitsubishi-gxw2"], "enabled": True,
-    })
-    shared_plc = MC.McpServerConfig.from_dict({
-        "id": "modbus-mcp", "direction": "plc", "targets": ["*"], "enabled": True,
-    })
-    unscoped_plc = MC.McpServerConfig.from_dict({
-        "id": "unscoped-mcp", "direction": "plc", "enabled": True,
-    })
-    comsol = MC.McpServerConfig.from_dict({
-        "id": "comsol-stdio-mcp", "direction": "*", "targets": ["*"], "enabled": True,
-    })
+    tia = MC.McpServerConfig.from_dict(
+        {
+            "id": "tia-mcp",
+            "direction": "plc",
+            "targets": ["siemens-tia"],
+            "enabled": True,
+        }
+    )
+    gxw = MC.McpServerConfig.from_dict(
+        {
+            "id": "gxworks2",
+            "direction": "plc",
+            "targets": ["mitsubishi-gxw2"],
+            "enabled": True,
+        }
+    )
+    shared_plc = MC.McpServerConfig.from_dict(
+        {
+            "id": "modbus-mcp",
+            "direction": "plc",
+            "targets": ["*"],
+            "enabled": True,
+        }
+    )
+    unscoped_plc = MC.McpServerConfig.from_dict(
+        {
+            "id": "unscoped-mcp",
+            "direction": "plc",
+            "enabled": True,
+        }
+    )
+    comsol = MC.McpServerConfig.from_dict(
+        {
+            "id": "comsol-stdio-mcp",
+            "direction": "*",
+            "targets": ["*"],
+            "enabled": True,
+        }
+    )
 
     # 选西门子博图：仅加载博图 + 显式 targets=['*'] 通用服务 + * 辅助服务，绝不加载三菱或未声明 targets 的服务（P0-3 fail-closed）
     assert tia.matches_target("plc", "siemens-tia") is True
@@ -58,14 +83,26 @@ def test_m1_matches_target_isolates_vendors_and_offline():
 
 def test_m1_runner_collect_mcp_configs_filters_by_target(monkeypatch):
     fake_servers = [
-        MC.McpServerConfig.from_dict({
-            "id": "tia-mcp", "direction": "plc", "targets": ["siemens-tia"],
-            "command": "uvx", "args": ["openocd-mcp"], "enabled": True,
-        }),
-        MC.McpServerConfig.from_dict({
-            "id": "gxworks2", "direction": "plc", "targets": ["mitsubishi-gxw2"],
-            "command": "uvx", "args": ["openocd-mcp"], "enabled": True,
-        }),
+        MC.McpServerConfig.from_dict(
+            {
+                "id": "tia-mcp",
+                "direction": "plc",
+                "targets": ["siemens-tia"],
+                "command": "uvx",
+                "args": ["openocd-mcp"],
+                "enabled": True,
+            }
+        ),
+        MC.McpServerConfig.from_dict(
+            {
+                "id": "gxworks2",
+                "direction": "plc",
+                "targets": ["mitsubishi-gxw2"],
+                "command": "uvx",
+                "args": ["openocd-mcp"],
+                "enabled": True,
+            }
+        ),
     ]
     monkeypatch.setattr(MC, "load_mcp_servers", lambda root, tenant_id=None: fake_servers)
     monkeypatch.setattr(MC, "load_bridge_config", lambda root, tenant_id=None: {})

@@ -3,6 +3,7 @@
 
 用法：python tools/check_cases.py [pid ...]
 """
+
 from __future__ import annotations
 
 import sys
@@ -33,11 +34,15 @@ def main() -> int:
         res = specgen.run_tests(src, tests, spec)
         for _t, r in zip(tests, res, strict=False):
             flag = "OK " if r.get("verdict") == "pass" else "!! "
-            print(f"  {flag}[{r.get('verdict'):8}] {r.get('name')!r:24} "
-                  f"killed={r.get('killed', '-')}/{r.get('mutants', '-')}  {str(r.get('detail'))[:110]}")
+            print(
+                f"  {flag}[{r.get('verdict'):8}] {r.get('name')!r:24} "
+                f"killed={r.get('killed', '-')}/{r.get('mutants', '-')}  {str(r.get('detail'))[:110]}"
+            )
         cov = specgen.coverage(res, spec)
-        print(f"  变异 {cov['killed']}/{cov['mutants']} · pass={cov['pass']} fail={cov['fail']} "
-              f"weak={cov['weak']} noscn={cov['noscn']} invalid={cov['invalid']}")
+        print(
+            f"  变异 {cov['killed']}/{cov['mutants']} · pass={cov['pass']} fail={cov['fail']} "
+            f"weak={cov['weak']} noscn={cov['noscn']} invalid={cov['invalid']}"
+        )
         bad = [r for r in res if r.get("verdict") != "pass"]
         if bad:
             bad_total += len(bad)

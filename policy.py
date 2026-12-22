@@ -7,37 +7,82 @@
   4. 子进程允许与禁止的环境变量集合
   5. 入口矩阵与默认保留期
 """
+
 from __future__ import annotations
 
 import re
 
 # --------------------------------------------------------------- 工具禁用 ---
-FORBIDDEN_TOOL_NAMES = frozenset({
-    "flash_device",
-    "write_register",
-    "openocd",
-    "jlink",
-    "stlink",
-    "shell",
-    "delete_file",
-})
+FORBIDDEN_TOOL_NAMES = frozenset(
+    {
+        "flash_device",
+        "write_register",
+        "openocd",
+        "jlink",
+        "stlink",
+        "shell",
+        "delete_file",
+    }
+)
 
 # --------------------------------------------------------------- 文件白名单 ---
 EMBEDDED_WRITABLE_SUBDIRS = frozenset({"src", "lib", "include"})
 EMBEDDED_WRITABLE_EXTS = frozenset({".c", ".h", ".cpp", ".hpp", ".cc", ".s", ".asm", ".inc"})
-EMBEDDED_FORBIDDEN_FILENAMES = frozenset({
-    "platformio.ini", "requirements.json", "judge.py", "direction.yaml",
-    "spec.json", "meta.json", "tests.json", "tests.last.json",
-})
+EMBEDDED_FORBIDDEN_FILENAMES = frozenset(
+    {
+        "platformio.ini",
+        "requirements.json",
+        "judge.py",
+        "direction.yaml",
+        "spec.json",
+        "meta.json",
+        "tests.json",
+        "tests.last.json",
+    }
+)
 # 外部 STM32 工程：明确去掉 .ini / .cmake / .txt（防改写构建脚本绕过 save_file 白名单）
-EXT_READABLE_EXTS = frozenset({
-    ".c", ".h", ".cpp", ".hpp", ".cc", ".s", ".asm", ".inc",
-    ".ioc", ".uvprojx", ".uvoptx", ".cproject", ".project", ".ini",
-    ".cmake", ".txt", ".md", ".json", ".yaml", ".yml", ".ld", ".sct", ".map", ".log",
-})
-EXT_WRITABLE_EXTS = frozenset({
-    ".c", ".h", ".cpp", ".hpp", ".cc", ".s", ".asm", ".inc", ".ld", ".sct",
-})
+EXT_READABLE_EXTS = frozenset(
+    {
+        ".c",
+        ".h",
+        ".cpp",
+        ".hpp",
+        ".cc",
+        ".s",
+        ".asm",
+        ".inc",
+        ".ioc",
+        ".uvprojx",
+        ".uvoptx",
+        ".cproject",
+        ".project",
+        ".ini",
+        ".cmake",
+        ".txt",
+        ".md",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".ld",
+        ".sct",
+        ".map",
+        ".log",
+    }
+)
+EXT_WRITABLE_EXTS = frozenset(
+    {
+        ".c",
+        ".h",
+        ".cpp",
+        ".hpp",
+        ".cc",
+        ".s",
+        ".asm",
+        ".inc",
+        ".ld",
+        ".sct",
+    }
+)
 FIRMWARE_EXTS = frozenset({".elf", ".hex", ".bin", ".axf"})
 COMSOL_EXPORT_EXTS = frozenset({".mph", ".csv", ".txt", ".png", ".svg", ".pdf", ".vtu", ".vtk", ".dat", ".xlsx"})
 COMSOL_SAVE_EXTS = frozenset({".mph"})
@@ -49,28 +94,66 @@ HEX_ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{1,16}$")
 
 # --------------------------------------------------------------- 环境白名单 ---
 SAFE_CHILD_ENV_KEYS = (
-    "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP",
-    "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-    "LANG", "LC_ALL", "PYTHONUTF8", "PYTHONIOENCODING",
+    "PATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "LANG",
+    "LC_ALL",
+    "PYTHONUTF8",
+    "PYTHONIOENCODING",
 )
 # 用户附加 env 键名白名单前缀/集合（彻底拦截 npm_config_registry / UV_INDEX / GIT_CONFIG_* / LD_PRELOAD 等）
-ALLOWED_EXTRA_ENV_KEYS = frozenset({
-    "LANG", "LC_ALL", "TERM", "LOG_LEVEL", "PYTHONUTF8", "PYTHONIOENCODING",
-    "COMSOL_BIN", "COMSOL_ALLOWED_ROOTS", "COMSOL_WORKSPACE",
-    "NO_COLOR", "TZ",
-})
+ALLOWED_EXTRA_ENV_KEYS = frozenset(
+    {
+        "LANG",
+        "LC_ALL",
+        "TERM",
+        "LOG_LEVEL",
+        "PYTHONUTF8",
+        "PYTHONIOENCODING",
+        "COMSOL_BIN",
+        "COMSOL_ALLOWED_ROOTS",
+        "COMSOL_WORKSPACE",
+        "NO_COLOR",
+        "TZ",
+    }
+)
 ALLOWED_EXTRA_ENV_PREFIXES = ("COMSOL_",)
 
-BLOCKED_CHILD_ENV_KEYS = frozenset({
-    "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
-    "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONUSERBASE",
-    "NODE_OPTIONS", "NODE_PATH",
-    "UV_INDEX", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL",
-    "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL",
-    "NPM_CONFIG_REGISTRY", "NPM_CONFIG_PREFIX",
-    "PATH", "COMSPEC", "SHELL",
-    "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "API_KEY",
-})
+BLOCKED_CHILD_ENV_KEYS = frozenset(
+    {
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "PYTHONUSERBASE",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "UV_INDEX",
+        "UV_INDEX_URL",
+        "UV_EXTRA_INDEX_URL",
+        "PIP_INDEX_URL",
+        "PIP_EXTRA_INDEX_URL",
+        "NPM_CONFIG_REGISTRY",
+        "NPM_CONFIG_PREFIX",
+        "PATH",
+        "COMSPEC",
+        "SHELL",
+        "DEEPSEEK_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "API_KEY",
+    }
+)
 
 # --------------------------------------------------------------- 风险与 effects ---
 # 默认策略：未显式登记为 safe read 的未知工具一律 DENY（fail-closed）
@@ -83,10 +166,25 @@ EFFECT_DESKTOP = "desktop_control"
 EFFECT_UNKNOWN = "high_risk_unknown"
 
 _READONLY_PREFIXES = (
-    "read_", "get_", "list_", "lookup_", "inspect_", "diagnose_",
-    "scan_", "check_", "probe_", "env_", "show_", "query_", "view_",
-    "comsol_env_check", "comsol_scan_models", "comsol_inspect_", "comsol_evaluate",
-    "comsol_list_selections", "comsol_get_parameters",
+    "read_",
+    "get_",
+    "list_",
+    "lookup_",
+    "inspect_",
+    "diagnose_",
+    "scan_",
+    "check_",
+    "probe_",
+    "env_",
+    "show_",
+    "query_",
+    "view_",
+    "comsol_env_check",
+    "comsol_scan_models",
+    "comsol_inspect_",
+    "comsol_evaluate",
+    "comsol_list_selections",
+    "comsol_get_parameters",
 )
 _DANGEROUS_KEYWORDS_RE = re.compile(
     r"(flash|erase|wipe|program|upload|ota|write_mem|write_reg|mem_write|"
@@ -142,9 +240,24 @@ def classify_tool_effects(
         return [EFFECT_WRITE_DEVICE, EFFECT_EXEC_HOST]
 
     escalated: list[str] = []
-    if any(k in name for k in ("ssh_execute", "ssh_docker", "run_command", "exec_cmd", "shell", "powershell", "bash", "openocd_command", "debug_cmd")):
+    if any(
+        k in name
+        for k in (
+            "ssh_execute",
+            "ssh_docker",
+            "run_command",
+            "exec_cmd",
+            "shell",
+            "powershell",
+            "bash",
+            "openocd_command",
+            "debug_cmd",
+        )
+    ):
         escalated.append(EFFECT_EXEC_HOST)
-    if any(k in name for k in ("click", "mouse", "type_text", "keyboard", "hotkey", "drag", "window_control", "launch_app")):
+    if any(
+        k in name for k in ("click", "mouse", "type_text", "keyboard", "hotkey", "drag", "window_control", "launch_app")
+    ):
         escalated.append(EFFECT_DESKTOP)
     if any(k in name for k in ("create_tcp", "create_rtu", "upload_ota")):
         escalated.extend([EFFECT_NETWORK_OUT, EFFECT_WRITE_DEVICE])
@@ -176,10 +289,18 @@ def classify_tool_effects(
     if name.startswith(_READONLY_PREFIXES) and "write" not in name and "save" not in name:
         return [EFFECT_READ_HOST]
     # COMSOL 纯本机仿真建/改/求/网格工具（仅限内置白名单服务）
-    if direction == "comsol_builtin" and name.startswith((
-        "comsol_open", "comsol_configure", "comsol_solve", "comsol_export",
-        "comsol_save", "comsol_mesh", "comsol_import", "comsol_set_",
-    )):
+    if direction == "comsol_builtin" and name.startswith(
+        (
+            "comsol_open",
+            "comsol_configure",
+            "comsol_solve",
+            "comsol_export",
+            "comsol_save",
+            "comsol_mesh",
+            "comsol_import",
+            "comsol_set_",
+        )
+    ):
         return [EFFECT_WRITE_HOST]
     return [EFFECT_UNKNOWN]
 
@@ -231,8 +352,21 @@ SAFETY_CRITICAL_FUNCTIONS: tuple[str, ...] = (
 # A2：风险等级 × 必备控制项矩阵（单一事实来源）
 RISK_CONTROLS_MATRIX: dict[str, tuple[str, ...]] = {
     "export_plc": ("admin_only", "acceptance_gate", "content_sha256", "code_sha256", "audit_hash_chain"),
-    "flash_device": ("admin_only", "readonly_snapshot", "file_sha256", "probe_serial_regex", "sod_when_auth", "audit_hash_chain"),
-    "mcp_write_device": ("explicit_allowlist", "action_approval", "payload_sha256", "sod_when_auth", "audit_hash_chain"),
+    "flash_device": (
+        "admin_only",
+        "readonly_snapshot",
+        "file_sha256",
+        "probe_serial_regex",
+        "sod_when_auth",
+        "audit_hash_chain",
+    ),
+    "mcp_write_device": (
+        "explicit_allowlist",
+        "action_approval",
+        "payload_sha256",
+        "sod_when_auth",
+        "audit_hash_chain",
+    ),
     "mcp_exec_host": ("explicit_allowlist", "action_approval", "payload_sha256", "runtime_limits", "audit_hash_chain"),
     "mcp_desktop": ("explicit_allowlist", "action_approval", "payload_sha256", "audit_hash_chain"),
 }

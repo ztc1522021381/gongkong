@@ -4,6 +4,7 @@
   - directions/<direction_id>/skills/<skill-name>/SKILL.md
   - skills/<skill-name>/SKILL.md
 """
+
 from __future__ import annotations
 
 import re
@@ -73,14 +74,16 @@ def discover_skills(root: Path, direction_id: str | None = None) -> list[SkillDo
             if sid in seen:
                 continue
             seen.add(sid)
-            out.append(SkillDoc(
-                id=sid,
-                name=meta.get("name") or sid,
-                description=meta.get("description") or "",
-                body=body,
-                path=sf,
-                source=src,
-            ))
+            out.append(
+                SkillDoc(
+                    id=sid,
+                    name=meta.get("name") or sid,
+                    description=meta.get("description") or "",
+                    body=body,
+                    path=sf,
+                    source=src,
+                )
+            )
     return out
 
 

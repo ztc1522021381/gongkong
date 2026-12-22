@@ -1,4 +1,5 @@
 """模型配置：改了接口地址就必须给新 key；非本机地址必须 https；对外只露掩码。"""
+
 import json
 
 import pytest
@@ -23,13 +24,17 @@ def test_new_host_requires_new_key(tmp_path):
 
 def test_same_host_keeps_key(tmp_path):
     _write_cfg(tmp_path, base_url="https://api.deepseek.com", model="deepseek-chat", api_key="sk-old")
-    out = LlmConfig.save(str(tmp_path), {"base_url": "https://api.deepseek.com", "model": "deepseek-chat", "api_key": "••••1234"})
+    out = LlmConfig.save(
+        str(tmp_path), {"base_url": "https://api.deepseek.com", "model": "deepseek-chat", "api_key": "••••1234"}
+    )
     assert out["api_key"] == "sk-old"
 
 
 def test_new_key_with_new_host_ok(tmp_path):
     _write_cfg(tmp_path, base_url="https://api.deepseek.com", model="deepseek-chat", api_key="sk-old")
-    out = LlmConfig.save(str(tmp_path), {"base_url": "https://api.moonshot.cn/v1", "model": "moonshot-v1-8k", "api_key": "sk-new"})
+    out = LlmConfig.save(
+        str(tmp_path), {"base_url": "https://api.moonshot.cn/v1", "model": "moonshot-v1-8k", "api_key": "sk-new"}
+    )
     assert out["api_key"] == "sk-new"
     assert LlmConfig.load(str(tmp_path)).api_key == "sk-new"
 
@@ -40,7 +45,9 @@ def test_plain_http_remote_rejected(tmp_path):
 
 
 def test_local_http_allowed(tmp_path):
-    out = LlmConfig.save(str(tmp_path), {"base_url": "http://127.0.0.1:18080", "model": "deepseek-chat", "api_key": "local"})
+    out = LlmConfig.save(
+        str(tmp_path), {"base_url": "http://127.0.0.1:18080", "model": "deepseek-chat", "api_key": "local"}
+    )
     assert out["base_url"] == "http://127.0.0.1:18080"
 
 

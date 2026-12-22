@@ -16,6 +16,7 @@
   .venv\\Scripts\\python.exe eval.py start_stop      # 只跑一题
   .venv\\Scripts\\python.exe eval.py --project q1    # 绑定项目点表
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -80,13 +81,15 @@ class Collector:
         elif ev.kind == "tool_result":
             if ev.data.get("name") == "simulate_st":
                 data = ev.data.get("data") or {}
-                self.sim_results.append({
-                    "ok": bool(ev.data.get("ok")),
-                    "verdict": data.get("verdict"),
-                    "content": ev.data.get("content", ""),
-                    "independent": data.get("independent") or {},
-                    "rules_summary": data.get("rules_summary"),
-                })
+                self.sim_results.append(
+                    {
+                        "ok": bool(ev.data.get("ok")),
+                        "verdict": data.get("verdict"),
+                        "content": ev.data.get("content", ""),
+                        "independent": data.get("independent") or {},
+                        "rules_summary": data.get("rules_summary"),
+                    }
+                )
         elif ev.kind == "error":
             self.errors.append(ev.data.get("message", ""))
 
@@ -176,10 +179,20 @@ async def main() -> int:
     print(f"独立判定已执行 {ind}/{n} 次")
     out = HERE / "out" / "eval.json"
     out.parent.mkdir(exist_ok=True)
-    out.write_text(json.dumps({
-        "rows": rows, "pass_rate": f"{ok}/{n}", "undetermined": und, "failed": fail,
-        "independent_ran": f"{ind}/{n}",
-    }, ensure_ascii=False, indent=1), encoding="utf-8")
+    out.write_text(
+        json.dumps(
+            {
+                "rows": rows,
+                "pass_rate": f"{ok}/{n}",
+                "undetermined": und,
+                "failed": fail,
+                "independent_ran": f"{ind}/{n}",
+            },
+            ensure_ascii=False,
+            indent=1,
+        ),
+        encoding="utf-8",
+    )
     print(f"明细: {out}")
     return 0 if ok == n else 1
 

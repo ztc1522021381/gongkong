@@ -21,6 +21,7 @@
    check_write 三道），再用 ticket 开 EventSource，ticket 短 TTL、单次使用。
    没有 Origin 的同机 GET 不再放行。
 """
+
 from __future__ import annotations
 
 import os

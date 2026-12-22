@@ -17,6 +17,7 @@
 
 账本只追加（credit_ledger），余额是物化视图 —— 查余额快，对账有据可查。
 """
+
 from __future__ import annotations
 
 import os
@@ -47,16 +48,17 @@ class InsufficientCredit(RuntimeError):
 def _ensure(ctx: I.Context) -> None:
     I.init_db()
     with I._LOCK, I._conn() as c:
-        c.execute("INSERT OR IGNORE INTO credits(tenant_id,balance,updated_at) VALUES(?,?,?)",
-                  (ctx.tenant_id, 0.0, time.time()))
+        c.execute(
+            "INSERT OR IGNORE INTO credits(tenant_id,balance,updated_at) VALUES(?,?,?)",
+            (ctx.tenant_id, 0.0, time.time()),
+        )
 
 
 def balance(ctx: I.Context) -> float:
     """本租户余额。"""
     _ensure(ctx)
     with I._conn() as c:
-        row = c.execute("SELECT balance FROM credits WHERE tenant_id=?",
-                        (ctx.tenant_id,)).fetchone()
+        row = c.execute("SELECT balance FROM credits WHERE tenant_id=?", (ctx.tenant_id,)).fetchone()
     return float(row["balance"]) if row else 0.0
 
 
@@ -67,13 +69,12 @@ def grant(ctx: I.Context, amount: float, reason: str = "充值", user_id: str | 
     _ensure(ctx)
     now = time.time()
     with I._LOCK, I._conn() as c:
-        c.execute("UPDATE credits SET balance=balance+?, updated_at=? WHERE tenant_id=?",
-                  (amount, now, ctx.tenant_id))
-        c.execute("INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,created_at)"
-                  " VALUES(?,?,?,?,?,?)",
-                  (ctx.tenant_id, user_id or ctx.user_id, amount, reason, None, now))
-        row = c.execute("SELECT balance FROM credits WHERE tenant_id=?",
-                        (ctx.tenant_id,)).fetchone()
+        c.execute("UPDATE credits SET balance=balance+?, updated_at=? WHERE tenant_id=?", (amount, now, ctx.tenant_id))
+        c.execute(
+            "INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,created_at) VALUES(?,?,?,?,?,?)",
+            (ctx.tenant_id, user_id or ctx.user_id, amount, reason, None, now),
+        )
+        row = c.execute("SELECT balance FROM credits WHERE tenant_id=?", (ctx.tenant_id,)).fetchone()
     return float(row["balance"])
 
 
@@ -84,13 +85,12 @@ def charge(ctx: I.Context, amount: float, reason: str, run_id: str | None = None
     _ensure(ctx)
     now = time.time()
     with I._LOCK, I._conn() as c:
-        c.execute("UPDATE credits SET balance=balance-?, updated_at=? WHERE tenant_id=?",
-                  (amount, now, ctx.tenant_id))
-        c.execute("INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,created_at)"
-                  " VALUES(?,?,?,?,?,?)",
-                  (ctx.tenant_id, ctx.user_id, -amount, reason, run_id, now))
-        row = c.execute("SELECT balance FROM credits WHERE tenant_id=?",
-                        (ctx.tenant_id,)).fetchone()
+        c.execute("UPDATE credits SET balance=balance-?, updated_at=? WHERE tenant_id=?", (amount, now, ctx.tenant_id))
+        c.execute(
+            "INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,created_at) VALUES(?,?,?,?,?,?)",
+            (ctx.tenant_id, ctx.user_id, -amount, reason, run_id, now),
+        )
+        row = c.execute("SELECT balance FROM credits WHERE tenant_id=?", (ctx.tenant_id,)).fetchone()
     return float(row["balance"])
 
 
@@ -124,8 +124,7 @@ def reserve(ctx: I.Context, amount: float = MIN_TO_START, run_id: str | None = N
             row = c.execute("SELECT balance FROM credits WHERE tenant_id=?", (ctx.tenant_id,)).fetchone()
             raise InsufficientCredit(float(row["balance"]) if row else 0.0, need)
         c.execute(
-            "INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,created_at)"
-            " VALUES(?,?,?,?,?,?)",
+            "INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,created_at) VALUES(?,?,?,?,?,?)",
             (ctx.tenant_id, ctx.user_id, -need, "运行预占", run_id, now),
         )
         return need
@@ -156,9 +155,13 @@ def usage_of(tokens: int = 0, cpu_seconds: float = 0.0) -> dict:
     """一次运行的用量折算明细。"""
     t = tokens_to_credits(tokens)
     c = cpu_seconds_to_credits(cpu_seconds)
-    return {"tokens": tokens, "cpu_seconds": round(cpu_seconds, 2),
-            "token_credits": round(t, 4), "cpu_credits": round(c, 4),
-            "total": round(t + c, 4)}
+    return {
+        "tokens": tokens,
+        "cpu_seconds": round(cpu_seconds, 2),
+        "token_credits": round(t, 4),
+        "cpu_credits": round(c, 4),
+        "total": round(t + c, 4),
+    }
 
 
 def ledger(ctx: I.Context, limit: int = 100) -> list[dict]:
@@ -168,7 +171,8 @@ def ledger(ctx: I.Context, limit: int = 100) -> list[dict]:
         rows = c.execute(
             "SELECT id,user_id,delta,reason,run_id,created_at FROM credit_ledger"
             " WHERE tenant_id=? ORDER BY id DESC LIMIT ?",
-            (ctx.tenant_id, limit)).fetchall()
+            (ctx.tenant_id, limit),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 

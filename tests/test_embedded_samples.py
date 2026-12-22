@@ -15,6 +15,7 @@
   4. src/ 存在（pio run / pio check 需要）
   5. 声明的外设都在 Renode 支持清单里
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -34,8 +35,7 @@ GOLDEN = ("gpio_blink", "uart_echo", "timer_irq")
 
 
 def _load_tools():
-    spec = importlib.util.spec_from_file_location(
-        "emb_tools_samples", ROOT / "directions" / "embedded" / "tools.py")
+    spec = importlib.util.spec_from_file_location("emb_tools_samples", ROOT / "directions" / "embedded" / "tools.py")
     m = importlib.util.module_from_spec(spec)
     sys.modules["emb_tools_samples"] = m
     try:
@@ -130,8 +130,7 @@ def test_peripherals_are_supported(name):
     """声明的外设必须在 Renode 支持清单里 —— 不支持就得判未判定。"""
     for r in _reqs(name):
         for p in r.get("peripherals") or []:
-            assert p.lower() in T.RENODE_PERIPHERALS, \
-                f"{name}/{r['id']} 声明了平台不支持的外设 {p}"
+            assert p.lower() in T.RENODE_PERIPHERALS, f"{name}/{r['id']} 声明了平台不支持的外设 {p}"
 
 
 @pytest.mark.parametrize("name", GOLDEN)
@@ -144,9 +143,9 @@ def test_platformio_ini_uses_native_platform(name):
 
 def test_uart_sample_covers_overflow_and_timeout():
     """UART 样例必须覆盖缓冲溢出与超时（架构方案 7.1 的两个硬要求）。"""
-    text = "\n".join(f.read_text(encoding="utf-8")
-                     for f in (SAMPLES / "uart_echo").rglob("*")
-                     if f.suffix in (".c", ".h"))
+    text = "\n".join(
+        f.read_text(encoding="utf-8") for f in (SAMPLES / "uart_echo").rglob("*") if f.suffix in (".c", ".h")
+    )
     assert "ECHO_BUF_MAX" in text, "必须定义缓冲区上限"
     assert "echo_push" in text and "return 0" in text, "缓冲满必须拒绝（不越界写）"
     assert "ECHO_TIMEOUT_TICKS" in text, "必须有超时保护"
@@ -167,5 +166,4 @@ def test_timer_sample_resets_counter_before_flip():
     body = text.split("int irq_on_timer")[1]
     assert "ms_since_flip = 0" in body, "翻转时必须清零计数器"
     # 清零必须在翻转之前
-    assert body.index("ms_since_flip = 0") < body.index("s->led = s->led ? 0 : 1"), \
-        "必须先清零再翻转（否则漏一拍）"
+    assert body.index("ms_since_flip = 0") < body.index("s->led = s->led ? 0 : 1"), "必须先清零再翻转（否则漏一拍）"

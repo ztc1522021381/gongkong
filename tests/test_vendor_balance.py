@@ -2,6 +2,7 @@
 
 原则：查不到就明确说查不了，绝不编造数字。
 """
+
 from __future__ import annotations
 
 import urllib.error
@@ -54,10 +55,14 @@ def test_local_proxy_is_unknown():
 def test_deepseek_parses_balance(monkeypatch):
     payload = {
         "is_available": True,
-        "balance_infos": [{
-            "currency": "CNY", "total_balance": "110.00",
-            "granted_balance": "10.00", "topped_up_balance": "100.00",
-        }],
+        "balance_infos": [
+            {
+                "currency": "CNY",
+                "total_balance": "110.00",
+                "granted_balance": "10.00",
+                "topped_up_balance": "100.00",
+            }
+        ],
     }
     monkeypatch.setattr(VB, "_get", lambda url, key: payload)
     r = VB.query("https://api.deepseek.com", "sk-x")
@@ -69,8 +74,9 @@ def test_deepseek_parses_balance(monkeypatch):
 
 
 def test_deepseek_unavailable_flag(monkeypatch):
-    monkeypatch.setattr(VB, "_get", lambda u, k: {
-        "is_available": False, "balance_infos": [{"total_balance": "0", "currency": "CNY"}]})
+    monkeypatch.setattr(
+        VB, "_get", lambda u, k: {"is_available": False, "balance_infos": [{"total_balance": "0", "currency": "CNY"}]}
+    )
     r = VB.query("https://api.deepseek.com", "sk-x")
     assert r["ok"] is True and r["available"] is False
 
@@ -136,6 +142,7 @@ def test_non_json_is_reported(monkeypatch):
 
 def test_unexpected_error_never_raises(monkeypatch):
     """余额查询失败不能崩页面。"""
+
     def boom(url, key):
         raise ValueError("something weird")
 
@@ -164,8 +171,7 @@ def test_never_invents_numbers(monkeypatch):
 def test_query_current_handles_bad_config(monkeypatch):
     import llm
 
-    monkeypatch.setattr(llm.LlmConfig, "load",
-                        staticmethod(lambda _r: (_ for _ in ()).throw(RuntimeError("配置坏了"))))
+    monkeypatch.setattr(llm.LlmConfig, "load", staticmethod(lambda _r: (_ for _ in ()).throw(RuntimeError("配置坏了"))))
     r = VB.query_current("/nope")
     assert r["ok"] is False
     assert "读不到模型配置" in r["reason"]

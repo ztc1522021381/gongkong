@@ -1,4 +1,5 @@
 """接口层共用的小工具。"""
+
 from __future__ import annotations
 
 import json

@@ -6,6 +6,7 @@
 服务端实现拆在 webapp/ 包里（路由、接口、agent 运行、来源校验、统计口径各自一个文件）。
 零第三方依赖：标准库 http.server + SSE，前端 web/index.html + web/app.js。
 """
+
 from __future__ import annotations
 
 import sys

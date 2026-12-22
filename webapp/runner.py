@@ -13,6 +13,7 @@
 超过 AGENT_TIMEOUT：取消本次运行，把该项目最近一次"完整跑完"的历史当录播回放。
 录播不是本次结论：verdict 一律 undetermined，界面显示「录播 · 本次未验证」，统计也不进通过率。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -46,7 +47,9 @@ ROOT = Path(__file__).resolve().parent.parent
 AGENT_TIMEOUT = 240  # 秒：超过就切录播，别让全场等
 
 _NO_PROMPT = "按当前项目的点表（I/O 点表页可见）写一份完整的 ST 程序，用 validate_st / simulate_st 验证后保存。"
-_EMB_NO_PROMPT = "请根据当前已配置的嵌入式工具链（模拟器或外部 STM32 MCP / Keil5 / Cube 工具链）完成开发、编译或在线调试。"
+_EMB_NO_PROMPT = (
+    "请根据当前已配置的嵌入式工具链（模拟器或外部 STM32 MCP / Keil5 / Cube 工具链）完成开发、编译或在线调试。"
+)
 
 
 def _collect_mcp_configs(
@@ -72,7 +75,7 @@ def _collect_mcp_configs(
 
         d = _D.get(did)
         seen = {c.id for c in cfgs}
-        for raw in (d.manifest.get("mcp_servers") or []):
+        for raw in d.manifest.get("mcp_servers") or []:
             if not isinstance(raw, dict):
                 continue
             mc = mcp_client.McpServerConfig.from_dict({"direction": did, **raw})
@@ -128,21 +131,32 @@ def _finalize_embedded_run(
         "mutants": {"ran": False, "killed": 0, "tried": 0},
     }
     tc = mcp_client.probe_stm32_toolchains(mcp_client.load_bridge_config(ROOT))
-    compiler = {"ok": bool(tc["available"].get("keil_uv4") or tc["available"].get("arm_gdb") or tc["available"].get("cubeide")),
-                "reason": None, "toolchains": tc["available"]}
+    compiler = {
+        "ok": bool(tc["available"].get("keil_uv4") or tc["available"].get("arm_gdb") or tc["available"].get("cubeide")),
+        "reason": None,
+        "toolchains": tc["available"],
+    }
     run_id = V.new_run_id(task_id, started)
     files = emb_state.get("files") or {}
     last_path, last_code = next(reversed(list(files.items())), ("", ""))
     pkg = V.build_acceptance(
-        run_id=run_id, project_id=task_id,
-        started_at=started_iso, finished_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        verdict=verdict, verdict_reason=reasons,
+        run_id=run_id,
+        project_id=task_id,
+        started_at=started_iso,
+        finished_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        verdict=verdict,
+        verdict_reason=reasons,
         artifacts={"code_path": last_path, "code_sha256": V.sha256_text(last_code) if last_code else ""},
-        rules=rule_recs, scenes=scenes,
+        rules=rule_recs,
+        scenes=scenes,
         consistency={"ok": True, "error": None, "detail": {}},
         validate={"ok": verdict == V.PASS},
-        agent={"turns": getattr(ag, "turns_used", 0), "tool_calls": getattr(ag, "tool_calls_total", 0),
-               "timed_out": timed_out, "finished": bool(text)},
+        agent={
+            "turns": getattr(ag, "turns_used", 0),
+            "tool_calls": getattr(ag, "tool_calls_total", 0),
+            "timed_out": timed_out,
+            "finished": bool(text),
+        },
         expected_rule_count=len(rule_recs),
         vertical={"id": direction_id},
     )
@@ -152,11 +166,26 @@ def _finalize_embedded_run(
     if emb_state.get("logs"):
         arts.append(_R.make("log", "STM32 / MCP 工具执行日志", lines=list(emb_state["logs"])[-120:]))
     arts.append(_R.make("verdict", "结论", verdict=verdict, reasons=reasons, rules=rule_recs))
-    arts.append(_R.make("acceptance", "验收包", acceptance_id=run_id,
-                        summary={k: pkg.get(k) for k in
-                                 ("verdict", "verdict_cn", "verdict_reason", "rules_summary",
-                                  "rules_declared", "content_sha256", "acceptance_version")},
-                        path=""))
+    arts.append(
+        _R.make(
+            "acceptance",
+            "验收包",
+            acceptance_id=run_id,
+            summary={
+                k: pkg.get(k)
+                for k in (
+                    "verdict",
+                    "verdict_cn",
+                    "verdict_reason",
+                    "rules_summary",
+                    "rules_declared",
+                    "content_sha256",
+                    "acceptance_version",
+                )
+            },
+            path="",
+        )
+    )
     return verdict, reasons, rule_recs, scenes, compiler, True, pkg, arts
 
 
@@ -165,11 +194,11 @@ class FaultTracker:
 
     def __init__(self) -> None:
         self.validate_fail = 0
-        self.sim_violations = 0        # 违约条目总数
-        self.sim_fail_runs = 0         # 失败的仿真次数
-        self.blocked = 0               # 治理层拦截
-        self.tool_errors = 0           # 其它工具失败
-        self.detail: list[dict] = []   # 最近几条，给左侧面板显示
+        self.sim_violations = 0  # 违约条目总数
+        self.sim_fail_runs = 0  # 失败的仿真次数
+        self.blocked = 0  # 治理层拦截
+        self.tool_errors = 0  # 其它工具失败
+        self.detail: list[dict] = []  # 最近几条，给左侧面板显示
         self.tool_ms: dict[str, list[int]] = {}
 
     def feed(self, kind: str, name: str, ok: bool, data: dict, content: str) -> None:
@@ -242,9 +271,15 @@ from . import settings as _settings
 _RUN_CONCURRENCY_SEM = threading.BoundedSemaphore(_settings.PlatformSettings.from_env().max_concurrent_runs)
 
 
-def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None = None,
-                      direction_id: str | None = None, session_id: str | None = None,
-                      ctx=None, target_id: str | None = None) -> None:
+def run_task_blocking(
+    task_id: str,
+    q: "queue.Queue[dict]",
+    prompt: str | None = None,
+    direction_id: str | None = None,
+    session_id: str | None = None,
+    ctx=None,
+    target_id: str | None = None,
+) -> None:
     """跑一次 agent。
 
     direction_id：按方向读提示词与工具清单；不给就用默认方向（PLC）。
@@ -267,9 +302,15 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
         _RUN_CONCURRENCY_SEM.release()
 
 
-def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str | None = None,
-                             direction_id: str | None = None, session_id: str | None = None,
-                             ctx=None, target_id: str | None = None) -> None:
+def _run_task_blocking_inner(
+    task_id: str,
+    q: "queue.Queue[dict]",
+    prompt: str | None = None,
+    direction_id: str | None = None,
+    session_id: str | None = None,
+    ctx=None,
+    target_id: str | None = None,
+) -> None:
     tracker = FaultTracker()
     started = time.time()
     started_iso = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started))
@@ -278,10 +319,19 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
     import secrets as _secrets
 
     run_id_hint = f"{task_id}-{int(started)}-{_secrets.token_hex(4)}"
-    is_embedded = (direction_id == "embedded")
-    sim_state: dict = {"validate_ok": None, "sim_ok": None, "sim_cycles": 0, "violations": [], "src": "",
-                       "independent": None, "rules": [], "rules_summary": None, "rules_blocking": False,
-                       "verdict": None}
+    is_embedded = direction_id == "embedded"
+    sim_state: dict = {
+        "validate_ok": None,
+        "sim_ok": None,
+        "sim_cycles": 0,
+        "violations": [],
+        "src": "",
+        "independent": None,
+        "rules": [],
+        "rules_summary": None,
+        "rules_blocking": False,
+        "verdict": None,
+    }
     emb_state: dict = {"pio_data": None, "logs": [], "files": {}, "tool_errors": []}
     mcp_mgr: mcp_client.McpManager | None = None
 
@@ -385,15 +435,19 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
                 sys.modules.pop("embedded_desktop_bridge", None)
             bridge_cfg = mcp_client.load_bridge_config(ROOT, tenant_id=tid)
             box = _emb_bridge.build_embedded_toolbox(
-                work_dir, root_dir=ROOT, mcp_manager=mcp_mgr, bridge_cfg=bridge_cfg,
+                work_dir,
+                root_dir=ROOT,
+                mcp_manager=mcp_mgr,
+                bridge_cfg=bridge_cfg,
                 tenant_id=tid or "default",
                 requested_by=getattr(ctx, "user_id", "agent"),
             )
         else:
             # 显式传入编译器路径：缺编译器时不阻塞 ToolBox 初始化，收尾统一写未判定验收包
-            box = build_toolbox(work_dir, run_plc, plc_exe=run_plc.PLC_EXE)   # 锁到工作区（沙箱或项目目录）
+            box = build_toolbox(work_dir, run_plc, plc_exe=run_plc.PLC_EXE)  # 锁到工作区（沙箱或项目目录）
             if mcp_mgr is not None:
                 for mt in mcp_mgr.mounted.values():
+
                     def _mk_mcp_fn(ename: str):
                         def _fn(**kwargs) -> ToolResult:
                             res = mcp_mgr.call(
@@ -402,18 +456,22 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
                                 tenant_id=tid or "default",
                                 requested_by=getattr(ctx, "user_id", "agent"),
                             )
-                            return ToolResult(bool(res.get("ok")), str(res.get("text") or ""),
-                                              {"mcp_tool": ename, "raw": res.get("raw")})
+                            return ToolResult(
+                                bool(res.get("ok")),
+                                str(res.get("text") or ""),
+                                {"mcp_tool": ename, "raw": res.get("raw")},
+                            )
+
                         return _fn
+
                     box.register(Tool(mt.exposed_name, mt.description, mt.parameters, _mk_mcp_fn(mt.exposed_name)))
 
         # 提示词按方向读 directions/<id>/prompt.md；循环本身不动
-        ag = agent_mod.build_agent(llm.make_stream_fn(cfg), box, emit, max_turns=20,
-                                   direction_id=direction_id)
+        ag = agent_mod.build_agent(llm.make_stream_fn(cfg), box, emit, max_turns=20, direction_id=direction_id)
         stats["ag"] = ag
         stats["box"] = box
         text_prompt = resolve_prompt(task_id, prompt, direction_id=direction_id)
-        feat = signal_mod.agent_context() if not is_embedded else ""      # 路线B 6.1：仅工控方向喂趋势摘要
+        feat = signal_mod.agent_context() if not is_embedded else ""  # 路线B 6.1：仅工控方向喂趋势摘要
         if feat:
             text_prompt += feat
             q.put({"kind": "signal_ctx", "summary": feat.strip()})
@@ -437,20 +495,22 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
         except Exception as e:  # noqa: BLE001
             err_msg = f"sandbox_failed: 创建隔离沙箱失败：{type(e).__name__}: {e}"
             sys.stderr.write(f"[web] {err_msg}\n")
-            q.put({
-                "kind": "finish",
-                "ok": False,
-                "sim_ok": False,
-                "verified": False,
-                "timed_out": False,
-                "verdict": V.UNDETERMINED,
-                "verdict_cn": V.VERDICT_CN[V.UNDETERMINED],
-                "verdict_reason": [err_msg],
-                "run_id": run_id_hint,
-                "vertical": direction_id or "plc",
-                "tenant_id": ctx.tenant_id,
-                "text": err_msg,
-            })
+            q.put(
+                {
+                    "kind": "finish",
+                    "ok": False,
+                    "sim_ok": False,
+                    "verified": False,
+                    "timed_out": False,
+                    "verdict": V.UNDETERMINED,
+                    "verdict_cn": V.VERDICT_CN[V.UNDETERMINED],
+                    "verdict_reason": [err_msg],
+                    "run_id": run_id_hint,
+                    "vertical": direction_id or "plc",
+                    "tenant_id": ctx.tenant_id,
+                    "text": err_msg,
+                }
+            )
             return
 
         # 原子预占额度（N11）：防止并发运行双花透支；匿名模式自动跳过
@@ -464,8 +524,16 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
             q.put({"kind": "fatal", "message": f"额度预占失败：{e}"})
             return
 
-        q.put({"kind": "start", "task": task_id, "label": meta["label"], "inferred": meta["inferred"],
-               "prompt": (prompt or "").strip()[:200], "sandbox": bool(sandbox)})
+        q.put(
+            {
+                "kind": "start",
+                "task": task_id,
+                "label": meta["label"],
+                "inferred": meta["inferred"],
+                "prompt": (prompt or "").strip()[:200],
+                "sandbox": bool(sandbox),
+            }
+        )
 
         # 若本次挂载了 COMSOL 等长耗时仿真 MCP，允许单轮运行超时放宽到其配置上限（测试把 AGENT_TIMEOUT 调小时保持尊重）
         mcp_pre = _collect_mcp_configs(direction_id, tenant_id=getattr(ctx, "tenant_id", None), target_id=target_id)
@@ -500,14 +568,20 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
         secs = round(time.time() - started, 1)
         if box is not None:
             try:
-                box.dump_audit(AUDIT)   # 审计真的落盘（run.bat 里提示的就是这个文件）
+                box.dump_audit(AUDIT)  # 审计真的落盘（run.bat 里提示的就是这个文件）
             except OSError as e:
                 sys.stderr.write(f"[web] 写审计文件失败：{e}\n")
 
         if is_embedded:
             verdict, reasons, rule_recs, scenes, compiler, cons_ok, pkg, arts = _finalize_embedded_run(
-                task_id=task_id, started=started, started_iso=started_iso, timed_out=timed_out,
-                text=text, ag=ag, emb_state=emb_state, direction_id=direction_id or "embedded",
+                task_id=task_id,
+                started=started,
+                started_iso=started_iso,
+                timed_out=timed_out,
+                text=text,
+                ag=ag,
+                emb_state=emb_state,
+                direction_id=direction_id or "embedded",
             )
             run_id = pkg["run_id"]
             cand = None
@@ -567,8 +641,10 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
             rule_recs = list(sim_state.get("rules") or [])
             if not rule_recs and spec is not None and src and compiler.get("ok"):
                 try:
-                    box2 = build_toolbox(work_dir, run_plc)   # 同样在沙箱里跑
-                    r = box2.call("simulate_st", {"source": src, "cycles": max(20, int(sim_state.get("sim_cycles") or 200))})
+                    box2 = build_toolbox(work_dir, run_plc)  # 同样在沙箱里跑
+                    r = box2.call(
+                        "simulate_st", {"source": src, "cycles": max(20, int(sim_state.get("sim_cycles") or 200))}
+                    )
                     rule_recs = (r.data or {}).get("rules") or []
                 except Exception as e:  # noqa: BLE001
                     sys.stderr.write(f"[web] 收尾重跑独立判定失败：{type(e).__name__}: {e}\n")
@@ -589,20 +665,27 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
                     scenes = {
                         "ran": True,
                         "reason": "",
-                        "results": [{"name": r.get("name"), "verdict": r.get("verdict"),
-                                     "killed": r.get("killed", 0), "mutants": r.get("mutants", 0),
-                                     "detail": r.get("detail", "")} for r in res],
+                        "results": [
+                            {
+                                "name": r.get("name"),
+                                "verdict": r.get("verdict"),
+                                "killed": r.get("killed", 0),
+                                "mutants": r.get("mutants", 0),
+                                "detail": r.get("detail", ""),
+                            }
+                            for r in res
+                        ],
                         "coverage": cov,
                         "mutants": {"ran": True, "killed": cov.get("killed", 0), "tried": cov.get("mutants", 0)},
                     }
                     try:
                         ran_candidate = bool(src) and (
-                            (sandbox is not None and sandbox.exists("agent.st"))
-                            or bool(registry.agent_source(task_id)))
+                            (sandbox is not None and sandbox.exists("agent.st")) or bool(registry.agent_source(task_id))
+                        )
                         clean_res = [{k: v for k, v in item.items() if k != "rule_records"} for item in res]
                         registry.save_test_results(
-                            task_id, clean_res, cov,
-                            "agent" if ran_candidate else "project", spec)
+                            task_id, clean_res, cov, "agent" if ran_candidate else "project", spec
+                        )
                     except Exception as e:  # noqa: BLE001
                         sys.stderr.write(f"[web] 留档用例结果失败：{type(e).__name__}: {e}\n")
                     # 把场景用例中的规则判定结果与 stimulus_test_ids 融合进规则四态
@@ -643,15 +726,23 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
             except Exception:  # noqa: BLE001
                 main_src = None
             pkg = V.build_acceptance(
-                run_id=run_id, project_id=task_id,
-                started_at=started_iso, finished_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                verdict=verdict, verdict_reason=reasons,
+                run_id=run_id,
+                project_id=task_id,
+                started_at=started_iso,
+                finished_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                verdict=verdict,
+                verdict_reason=reasons,
                 artifacts=compiler_probe.artifacts_block(task_id, spec, src, compiler, code_path, main_src),
-                rules=rule_recs, scenes=scenes,
+                rules=rule_recs,
+                scenes=scenes,
                 consistency={"ok": cons_ok, "error": cons_error, "detail": cons_detail},
                 validate={"ok": validate_ok},
-                agent={"turns": getattr(ag, "turns_used", 0), "tool_calls": getattr(ag, "tool_calls_total", 0),
-                       "timed_out": timed_out, "finished": bool(text)},
+                agent={
+                    "turns": getattr(ag, "turns_used", 0),
+                    "tool_calls": getattr(ag, "tool_calls_total", 0),
+                    "timed_out": timed_out,
+                    "finished": bool(text),
+                },
                 expected_rule_count=expected,
                 model={
                     "generated_by_ai": True,
@@ -678,8 +769,14 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
 
                 pkg["_path"] = str(pkg_path) if pkg_path else ""
                 arts = _R.plc_artifacts(
-                    task_id=task_id, source=src, spec=spec or {}, trace=None,
-                    acceptance=pkg, verdict=verdict, reasons=reasons, rules=rule_recs,
+                    task_id=task_id,
+                    source=src,
+                    spec=spec or {},
+                    trace=None,
+                    acceptance=pkg,
+                    verdict=verdict,
+                    reasons=reasons,
+                    rules=rule_recs,
                     code_path=code_path,
                 )
                 for a in arts:
@@ -694,9 +791,16 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
         try:
             from . import store as _store
 
-            _store.record_run(ctx, run_id, task_id, direction_id or "plc", verdict,
-                              "；".join(reasons)[:2000], started_at=started,
-                              finished_at=time.time())
+            _store.record_run(
+                ctx,
+                run_id,
+                task_id,
+                direction_id or "plc",
+                verdict,
+                "；".join(reasons)[:2000],
+                started_at=started,
+                finished_at=time.time(),
+            )
         except Exception as e:  # noqa: BLE001
             sys.stderr.write(f"[web] 写运行记录失败：{type(e).__name__}: {e}\n")
 
@@ -720,7 +824,7 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
         ind = dict(ind)
         ind.update(V.rule_counts(rule_recs))
         ind["verdict"] = verdict
-        sim_ok = verdict == V.PASS          # sim_ok 只在 pass 时为真，不再是「没抓到违约」
+        sim_ok = verdict == V.PASS  # sim_ok 只在 pass 时为真，不再是「没抓到违约」
 
         # 超时与正常路径走同一个出口：超时只是 verdict=undetermined，不再有「录播」分支
         row = {
@@ -761,35 +865,41 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
         except Exception as e:  # noqa: BLE001
             sys.stderr.write(f"[web] 写租户历史失败：{type(e).__name__}: {e}\n")
         append_history(row)
-        q.put({
-            "kind": "finish",
-            "ok": row["ok"],
-            "sim_ok": sim_ok,
-            "verified": not timed_out,
-            "timed_out": timed_out,
-            "verdict": verdict,
-            "verdict_cn": V.VERDICT_CN[verdict],
-            "verdict_reason": reasons,
-            "run_id": run_id,
-            "vertical": direction_id or "plc",
-            "tenant_id": ctx.tenant_id,
-            "credits_used": credits_used,
-            "acceptance_path": str(pkg_path) if pkg_path else None,
-            "acceptance": pkg,
-            "artifacts": artifact_metas,
-            "rules_summary": V.rule_counts(rule_recs),
-            "rules_line": V.rules_line(rule_recs),
-            "independent": ind,
-            "scenes": {"ran": scenes.get("ran"), "reason": scenes.get("reason"),
-                       "mutants": scenes.get("mutants"), "coverage": scenes.get("coverage")},
-            "turns": row["turns"],
-            "tool_calls": row["tool_calls"],
-            "seconds": secs,
-            "text": (text or "")[-1200:],
-            "faults": row["faults"],
-            "tokens": row["tokens"],
-            "candidate": row["candidate"],
-        })
+        q.put(
+            {
+                "kind": "finish",
+                "ok": row["ok"],
+                "sim_ok": sim_ok,
+                "verified": not timed_out,
+                "timed_out": timed_out,
+                "verdict": verdict,
+                "verdict_cn": V.VERDICT_CN[verdict],
+                "verdict_reason": reasons,
+                "run_id": run_id,
+                "vertical": direction_id or "plc",
+                "tenant_id": ctx.tenant_id,
+                "credits_used": credits_used,
+                "acceptance_path": str(pkg_path) if pkg_path else None,
+                "acceptance": pkg,
+                "artifacts": artifact_metas,
+                "rules_summary": V.rule_counts(rule_recs),
+                "rules_line": V.rules_line(rule_recs),
+                "independent": ind,
+                "scenes": {
+                    "ran": scenes.get("ran"),
+                    "reason": scenes.get("reason"),
+                    "mutants": scenes.get("mutants"),
+                    "coverage": scenes.get("coverage"),
+                },
+                "turns": row["turns"],
+                "tool_calls": row["tool_calls"],
+                "seconds": secs,
+                "text": (text or "")[-1200:],
+                "faults": row["faults"],
+                "tokens": row["tokens"],
+                "candidate": row["candidate"],
+            }
+        )
     except Exception as exc:  # noqa: BLE001
         q.put({"kind": "fatal", "message": f"{type(exc).__name__}: {exc}"})
     finally:
@@ -812,8 +922,7 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
         if sandbox is not None:
             try:
                 arch_dir = ROOT / "out" / "runs" / (run_id_hint or "unknown")
-                for keep in ("agent.st", "spec.draft.json", "tests.last.json",
-                             "agent.prev.st.bak"):
+                for keep in ("agent.st", "spec.draft.json", "tests.last.json", "agent.prev.st.bak"):
                     try:
                         sandbox.archive(keep, arch_dir)
                     except Exception as e:  # noqa: BLE001 - 单个文件归档失败不影响其他
@@ -833,6 +942,7 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
 
                 _writeback = True
                 from . import store as _st
+
                 my_finished_ts = time.time()
                 rows = _st.list_runs(ctx, 10)
                 for r in rows:
@@ -847,8 +957,7 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
                     # 只有存在「比本次更晚完成」的运行才放弃回写，避免死代码 other_ts > time.time()
                     if other_ts and my_finished_ts and other_ts > my_finished_ts:
                         _writeback = False
-                        sys.stderr.write(
-                            f"[web] 已有更新的运行完成，候选版只归档不回写：{r.get('run_id')}\n")
+                        sys.stderr.write(f"[web] 已有更新的运行完成，候选版只归档不回写：{r.get('run_id')}\n")
                         break
                 if _writeback and not is_embedded:
                     proj_dir = registry.project_dir(task_id)
@@ -876,26 +985,35 @@ def run_selftest_blocking(q: "queue.Queue[dict]") -> None:
             q.put({"kind": "check", "name": r["name"], "ok": r["ok"], "detail": r["detail"]})
         bad = selftest.failed(results)
         verdict = V.PASS if not bad else V.FAIL
-        q.put({
-            "kind": "finish",
-            "ok": not bad,
-            "sim_ok": not bad,
-            "verified": True,
-            "verdict": verdict,
-            "verdict_cn": V.VERDICT_CN[verdict],
-            "verdict_reason": [f"selftest_failed:{r['name']}" for r in bad],
-            "acceptance_version": V.ACCEPTANCE_VERSION,
-            "turns": 0,
-            "tool_calls": len(results),
-            "seconds": None,
-            "text": f"自检完成（离线，未调用模型）：{len(results) - len(bad)}/{len(results)} 项通过"
-                    + ("；失败：" + "、".join(r["name"] for r in bad) if bad else ""),
-            "faults": {
-                "validate_fail": 0, "sim_violations": 0, "sim_fail_runs": 0, "blocked": 0, "tool_errors": 0,
-                "detail": [{"kind": "自检失败", "detail": r["name"] + "：" + r["detail"], "tool": "selftest"} for r in bad],
-                "tool_avg_ms": {}, "total_faults": len(bad),
-            },
-        })
+        q.put(
+            {
+                "kind": "finish",
+                "ok": not bad,
+                "sim_ok": not bad,
+                "verified": True,
+                "verdict": verdict,
+                "verdict_cn": V.VERDICT_CN[verdict],
+                "verdict_reason": [f"selftest_failed:{r['name']}" for r in bad],
+                "acceptance_version": V.ACCEPTANCE_VERSION,
+                "turns": 0,
+                "tool_calls": len(results),
+                "seconds": None,
+                "text": f"自检完成（离线，未调用模型）：{len(results) - len(bad)}/{len(results)} 项通过"
+                + ("；失败：" + "、".join(r["name"] for r in bad) if bad else ""),
+                "faults": {
+                    "validate_fail": 0,
+                    "sim_violations": 0,
+                    "sim_fail_runs": 0,
+                    "blocked": 0,
+                    "tool_errors": 0,
+                    "detail": [
+                        {"kind": "自检失败", "detail": r["name"] + "：" + r["detail"], "tool": "selftest"} for r in bad
+                    ],
+                    "tool_avg_ms": {},
+                    "total_faults": len(bad),
+                },
+            }
+        )
     except Exception as exc:  # noqa: BLE001
         q.put({"kind": "fatal", "message": f"{type(exc).__name__}: {exc}"})
     finally:

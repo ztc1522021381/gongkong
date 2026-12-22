@@ -10,6 +10,7 @@ Why JIT at all: RuSTy can emit a shared library, but that needs a linker
 (cc / clang / ld.lld / ld) which a bare Windows box does not have. `--ir` plus
 llvmlite needs neither.
 """
+
 from __future__ import annotations
 
 import ctypes
@@ -166,8 +167,7 @@ def compile_to_ir(st_path: Path, ir_path: Path, plc_exe: Path | None = None) -> 
     _rp.check_st_safety(Path(st_path).read_text(encoding="utf-8-sig", errors="replace"))
     exe = plc_exe or _resolve_plc()
     res = _rt.exec_cmd(
-        [str(exe), str(st_path), "--ir", "--single-module", "-O", "none", "--fno-ident",
-         "-o", str(ir_path)],
+        [str(exe), str(st_path), "--ir", "--single-module", "-O", "none", "--fno-ident", "-o", str(ir_path)],
         timeout=60.0,
         env=_rt.minimal_env(),
     )
@@ -181,7 +181,7 @@ def compile_to_ir(st_path: Path, ir_path: Path, plc_exe: Path | None = None) -> 
 
 def simulate(st_path: Path, cycles: int, inputs: dict, plc_exe: Path | None = None) -> dict:
     """Run `cycles` scans of the first program and return the trace."""
-    cycles = max(1, min(int(cycles), 5000))   # 与主工程同一个上限，防止一句 cycles=10**9 跑死机器
+    cycles = max(1, min(int(cycles), 5000))  # 与主工程同一个上限，防止一句 cycles=10**9 跑死机器
     tmp = Path(tempfile.mkdtemp(prefix="plc-sim-"))
     ir_path = tmp / "unit.ll"
     compile_to_ir(st_path, ir_path, plc_exe=plc_exe)

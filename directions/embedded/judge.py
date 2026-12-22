@@ -18,6 +18,7 @@ PLC 的「规则」是联锁（条件 → 期望），触发条件由测试注�
 
 平台硬规则：结论只能由本文件给出，任何入口（网页/API/MCP/评测）都只能读验收包。
 """
+
 from __future__ import annotations
 
 import sys
@@ -37,8 +38,7 @@ BLOCKING_STATIC = ("error",)
 ADVISORY_STATIC = ("warning", "style", "performance", "portability", "information")
 
 
-def requirement_records(requirements: list[dict], tests: list[dict],
-                        run_aborted: bool = False) -> list[dict]:
+def requirement_records(requirements: list[dict], tests: list[dict], run_aborted: bool = False) -> list[dict]:
     """需求 → 规则四态记录。
 
     requirements: [{"id": "REQ-1", "text": "PA5 每 500ms 翻转一次", "test_ids": ["test_blink"]}]
@@ -95,8 +95,7 @@ def requirement_records(requirements: list[dict], tests: list[dict],
         if skipped:
             # 测试被跳过：模拟器缺外设模型或条件不满足 → 未判定，不是通过
             rec["state"] = V.UNCOVERED
-            rec["note"] = "测试被跳过：" + "；".join(
-                f"{t.get('id')}（{t.get('reason') or '无原因'}）" for t in skipped)
+            rec["note"] = "测试被跳过：" + "；".join(f"{t.get('id')}（{t.get('reason') or '无原因'}）" for t in skipped)
             rec["trigger_seen_cycles"] = [t.get("id") for t in linked]
             out.append(rec)
             continue
@@ -107,10 +106,12 @@ def requirement_records(requirements: list[dict], tests: list[dict],
             # 已抓到失败：优先记失败。中途终止导致没跑到的测试记在 note 里，
             # 但不能把「有测试失败」稀释成未覆盖 —— 那样会把未通过变成未判定。
             rec["state"] = V.EXECUTED_FAIL
-            rec["fails"] = [{"tag": t.get("id"), "expected": "测试通过",
-                             "actual": t.get("reason") or "测试失败"} for t in failed]
-            rec["checks"] = [{"cycle": None, "trigger": {"tag": "test", "value": t.get("id")},
-                              "fails": rec["fails"]} for t in failed]
+            rec["fails"] = [
+                {"tag": t.get("id"), "expected": "测试通过", "actual": t.get("reason") or "测试失败"} for t in failed
+            ]
+            rec["checks"] = [
+                {"cycle": None, "trigger": {"tag": "test", "value": t.get("id")}, "fails": rec["fails"]} for t in failed
+            ]
             if missing:
                 rec["note"] = f"另有测试因运行中途终止没有执行：{', '.join(missing)}"
             out.append(rec)
@@ -122,8 +123,7 @@ def requirement_records(requirements: list[dict], tests: list[dict],
             out.append(rec)
             continue
         rec["state"] = V.EXECUTED_PASS
-        rec["checks"] = [{"cycle": None, "trigger": {"tag": "test", "value": t.get("id")},
-                          "fails": []} for t in linked]
+        rec["checks"] = [{"cycle": None, "trigger": {"tag": "test", "value": t.get("id")}, "fails": []} for t in linked]
         out.append(rec)
     return out
 
@@ -145,11 +145,13 @@ def _scenes_for_verdict(scenes: dict) -> dict:
     for t in sc.get("results") or []:
         if not isinstance(t, dict):
             continue
-        results.append({
-            "name": t.get("id") or t.get("name") or "?",
-            "verdict": "pass" if t.get("passed") else "fail",
-            "killed": 1 if t.get("passed") else 0,
-        })
+        results.append(
+            {
+                "name": t.get("id") or t.get("name") or "?",
+                "verdict": "pass" if t.get("passed") else "fail",
+                "killed": 1 if t.get("passed") else 0,
+            }
+        )
     # 没给 results 时，从 requirements 记录里推（tools.test 会传 rules）
     if not results and sc.get("requirement_records"):
         for r in sc["requirement_records"]:
@@ -209,18 +211,23 @@ def decide(
     # 模拟器缺外设模型：必须未判定（不是通过）
     missing_periph = (scenes or {}).get("missing_peripherals") or []
     if missing_periph:
-        return {"verdict": V.UNDETERMINED,
-                "reasons": [f"peripheral_model_missing:模拟器缺少外设模型 {', '.join(missing_periph)}"]}
+        return {
+            "verdict": V.UNDETERMINED,
+            "reasons": [f"peripheral_model_missing:模拟器缺少外设模型 {', '.join(missing_periph)}"],
+        }
 
     # 没有声明需求：不能说「每条需求都被覆盖」—— 这是空真。
     # 与 PLC 侧「空规则集不得通过」是同一类漏洞，阶段 0 已修过，这里同样要堵。
     declared = int(requirements_declared or 0)
     if declared == 0:
-        return {"verdict": V.UNDETERMINED, "reasons": [
-            "requirements_missing:项目没有声明需求（requirements.json 缺或为空）。"
-            "「每条需求都有通过的测试」在零需求时是空真，不能当成通过。"
-            "请先写 requirements.json 声明需求与对应测试。"
-        ]}
+        return {
+            "verdict": V.UNDETERMINED,
+            "reasons": [
+                "requirements_missing:项目没有声明需求（requirements.json 缺或为空）。"
+                "「每条需求都有通过的测试」在零需求时是空真，不能当成通过。"
+                "请先写 requirements.json 声明需求与对应测试。"
+            ],
+        }
 
     base = V.decide_verdict(
         rules=rules,

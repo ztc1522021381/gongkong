@@ -8,6 +8,7 @@
   4. /api/acceptance 返回验收包结构
   5. 未判定时 /api/code/accept 被拒；force 才放行并写审计
 """
+
 from __future__ import annotations
 
 import json
@@ -41,8 +42,9 @@ def free_port() -> int:
     return p
 
 
-def req(path: str, *, method: str = "GET", body: dict | None = None,
-        headers: dict | None = None, host: str | None = None) -> tuple[int, dict]:
+def req(
+    path: str, *, method: str = "GET", body: dict | None = None, headers: dict | None = None, host: str | None = None
+) -> tuple[int, dict]:
     url = BASE + path
     data = json.dumps(body).encode() if body is not None else None
     r = urllib.request.Request(url, data=data, method=method)
@@ -72,7 +74,9 @@ def main() -> int:
     # 子进程输出直接写文件：管道不读会满，改成文件就不会死锁
     proc = subprocess.Popen(
         [sys.executable, "-u", str(ROOT / "web.py"), f"--port={port}", "--admin"],
-        cwd=str(ROOT), stdout=lf, stderr=subprocess.STDOUT,
+        cwd=str(ROOT),
+        stdout=lf,
+        stderr=subprocess.STDOUT,
     )
     token = None
     try:
@@ -101,13 +105,23 @@ def main() -> int:
         check("Host 白名单拦 DNS rebinding", st == 403, f"{st} {str(r)[:70]}")
 
         # 2. 写接口三道
-        st, r = req("/api/run/ticket", method="POST", body={}, headers={"Content-Type": "application/json", "Origin": BASE})
+        st, r = req(
+            "/api/run/ticket", method="POST", body={}, headers={"Content-Type": "application/json", "Origin": BASE}
+        )
         check("无令牌写请求被拒", st == 403, f"{st}")
-        st, r = req("/api/run/ticket", method="POST", body={},
-                    headers={"Content-Type": "text/plain", "Origin": BASE, "X-CSRF-Token": token})
+        st, r = req(
+            "/api/run/ticket",
+            method="POST",
+            body={},
+            headers={"Content-Type": "text/plain", "Origin": BASE, "X-CSRF-Token": token},
+        )
         check("非 JSON 写请求被拒", st == 403, f"{st}")
-        st, r = req("/api/run/ticket", method="POST", body={},
-                    headers={"Content-Type": "application/json", "Origin": "http://evil.example", "X-CSRF-Token": token})
+        st, r = req(
+            "/api/run/ticket",
+            method="POST",
+            body={},
+            headers={"Content-Type": "application/json", "Origin": "http://evil.example", "X-CSRF-Token": token},
+        )
         check("跨站 Origin 写请求被拒", st == 403, f"{st}")
         st, r = req("/api/run/ticket", method="POST", body={}, headers=hdr)
         check("合法写请求拿到 ticket", st == 200 and bool(r.get("ticket")), f"{st} {str(r)[:70]}")
@@ -124,8 +138,9 @@ def main() -> int:
             """发一个 GET，只读到响应头就关连接。"""
             s = socket.create_connection(("127.0.0.1", port), timeout=10)
             try:
-                req_txt = (f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
-                           f"Origin: {BASE}\r\nConnection: close\r\n\r\n")
+                req_txt = (
+                    f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {BASE}\r\nConnection: close\r\n\r\n"
+                )
                 s.sendall(req_txt.encode())
                 buf = b""
                 while b"\r\n\r\n" not in buf:
@@ -160,9 +175,12 @@ def main() -> int:
         try:
             st, r = req("/api/code/accept", method="POST", body={"id": pid}, headers=hdr)
             check("未判定时接受被拒（403）", st == 403, f"{st} {str(r)[:90]}")
-            st, r = req("/api/code/accept", method="POST",
-                        body={"id": pid, "force": True, "acceptance": {"verdict": "undetermined", "run_id": "e2e"}},
-                        headers=hdr)
+            st, r = req(
+                "/api/code/accept",
+                method="POST",
+                body={"id": pid, "force": True, "acceptance": {"verdict": "undetermined", "run_id": "e2e"}},
+                headers=hdr,
+            )
             check("force 接受放行", st == 200 and r.get("forced") is True, f"{st} {str(r)[:90]}")
         finally:
             if not existed:
@@ -171,9 +189,12 @@ def main() -> int:
                 if bak.exists():
                     (d / "main.st").write_text(bak.read_text(encoding="utf-8"), encoding="utf-8")
                 cand.unlink(missing_ok=True)
-        audit = (ROOT / "out" / "accept.jsonl")
-        check("强制接受写了审计", audit.exists() and '"forced": true' in audit.read_text(encoding="utf-8"),
-              str(audit) if audit.exists() else "没有 accept.jsonl")
+        audit = ROOT / "out" / "accept.jsonl"
+        check(
+            "强制接受写了审计",
+            audit.exists() and '"forced": true' in audit.read_text(encoding="utf-8"),
+            str(audit) if audit.exists() else "没有 accept.jsonl",
+        )
     finally:
         proc.terminate()
         try:

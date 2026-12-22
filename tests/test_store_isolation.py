@@ -2,6 +2,7 @@
 
 架构方案 6.5 的硬要求：跨租户越权测试必须全被拒。
 """
+
 from __future__ import annotations
 
 
@@ -46,7 +47,7 @@ def test_bad_tenant_ids_rejected():
 
 def test_good_tenant_ids_accepted():
     for good in ("default", "t1", "acme-corp", "a_b", "0abc", "x" * 64):
-        S.tenant_root(_ctx(good))      # 不抛异常
+        S.tenant_root(_ctx(good))  # 不抛异常
 
 
 def test_tenant_path_normal_use():
@@ -171,7 +172,7 @@ def test_history_skips_bad_json():
         f.write("not json\n")
     S.append_history(c, {"task": "q2"})
     rows = S.read_history(c)
-    assert len(rows) == 2      # 坏行被跳过，好行都在
+    assert len(rows) == 2  # 坏行被跳过，好行都在
 
 
 # ------------------------------------------------------------ 越权自检 -----
@@ -179,11 +180,23 @@ def test_isolation_self_check_passes():
     """跨租户越权测试必须全过 —— 架构方案 6.5 的硬要求。"""
     r = S.isolation_self_check()
     assert r["ok"], r
-    for k in ("dir_isolated", "dir_under_own", "traversal_blocked", "bad_tenant_blocked",
-              "runs_isolated", "cross_tenant_run_blocked", "cross_tenant_run_blocked_rev",
-              "acceptance_own", "cross_tenant_acceptance_blocked", "artifacts_own",
-              "cross_tenant_artifacts_empty", "cross_tenant_artifact_blocked",
-              "history_isolated", "audit_isolated", "cleaned"):
+    for k in (
+        "dir_isolated",
+        "dir_under_own",
+        "traversal_blocked",
+        "bad_tenant_blocked",
+        "runs_isolated",
+        "cross_tenant_run_blocked",
+        "cross_tenant_run_blocked_rev",
+        "acceptance_own",
+        "cross_tenant_acceptance_blocked",
+        "artifacts_own",
+        "cross_tenant_artifacts_empty",
+        "cross_tenant_artifact_blocked",
+        "history_isolated",
+        "audit_isolated",
+        "cleaned",
+    ):
         assert r[k] is True, f"{k} = {r.get(k)}"
 
 

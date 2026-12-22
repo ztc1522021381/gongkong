@@ -13,6 +13,7 @@ PLC 仿真每个扫描周期把「注入表」里该周期的值写进输入区�
     kind   : interlock_violation(联锁缺失=红) | input_alarm(联锁动作=橙)
              | sim_violation(agent 断言违约) | validate_fail
 """
+
 from __future__ import annotations
 
 import hashlib

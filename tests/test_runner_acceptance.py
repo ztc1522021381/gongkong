@@ -3,6 +3,7 @@
 桩 LLM 依次返回：validate_st → simulate_st → save_file → 收尾文本。
 这样能覆盖 run_task_blocking 里「规则四态 + 场景用例 + 变异 + 编译器 → 三态结论 → 验收包」整条链。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -50,8 +51,11 @@ class _Stub:
             from llm import StreamDone, ToolCallRequest
 
             calls = [ToolCallRequest(id=f"c{i}", name=n, arguments=a) for i, (n, a) in enumerate(step["calls"])]
-            yield StreamDone(text=step["text"], tool_calls=calls,
-                             usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
+            yield StreamDone(
+                text=step["text"],
+                tool_calls=calls,
+                usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            )
 
         return gen()
 
@@ -64,8 +68,7 @@ def stub_agent(monkeypatch):
     real_build = runner.agent_mod.build_agent
 
     def build(stream_fn, box, emit, max_turns=20, **kw):
-        return real_build(_Stub("q2"), box, emit, max_turns=20,
-                          system_prompt=kw.get("system_prompt") or "桩提示词")
+        return real_build(_Stub("q2"), box, emit, max_turns=20, system_prompt=kw.get("system_prompt") or "桩提示词")
 
     monkeypatch.setattr(runner.agent_mod, "build_agent", build)
 
@@ -99,8 +102,7 @@ def test_runner_writes_acceptance_and_three_state(stub_agent, monkeypatch):
     # 整包哈希：写入后不可修改
     assert pkg["content_sha256"] and len(pkg["content_sha256"]) == 64
     body = {k: v for k, v in pkg.items() if k != "content_sha256"}
-    assert pkg["content_sha256"] == V.sha256_text(
-        json.dumps(body, ensure_ascii=False, sort_keys=True, default=str))
+    assert pkg["content_sha256"] == V.sha256_text(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str))
     assert pkg["artifacts"]["compiler_sha256"] and pkg["artifacts"]["compiler_lfs_pointer"] is False
     assert pkg["artifacts"]["time_base"] == "scan_cycle"
     # 场景用例真的在收尾跑了（不是旁路按钮）
@@ -152,8 +154,9 @@ def test_runner_missing_compiler_writes_undetermined_acceptance(stub_agent, monk
     assert fin is not None, [e.get("kind") for e in events]
     assert fin["verdict"] == "undetermined"
     assert fin["ok"] is False
-    assert any("compiler_unavailable" in r or "rules_count_mismatch" in r or "rules_empty" in r
-               for r in fin["verdict_reason"]), fin["verdict_reason"]
+    assert any(
+        "compiler_unavailable" in r or "rules_count_mismatch" in r or "rules_empty" in r for r in fin["verdict_reason"]
+    ), fin["verdict_reason"]
     pkg = json.loads(Path(fin["acceptance_path"]).read_text(encoding="utf-8"))
     assert pkg["verdict"] == "undetermined"
     assert pkg["artifacts"]["compiler_reason"] == "missing"
@@ -167,8 +170,9 @@ def test_runner_timeout_is_undetermined_not_replay(monkeypatch):
             from llm import StreamDone
 
             await asyncio.sleep(0.5)
-            yield StreamDone(text="太慢了", tool_calls=[],
-                             usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
+            yield StreamDone(
+                text="太慢了", tool_calls=[], usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+            )
 
         return gen()
 

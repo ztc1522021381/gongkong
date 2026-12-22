@@ -13,6 +13,7 @@ CI 注释写「plc.exe 相关用例自动跳过」，实际没跳过 —— 这�
   unreadable   读不了
   ok           真实文件 + sha256
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -87,21 +88,38 @@ def compiler_status(path: Path) -> dict:
         with p.open("rb") as fh:
             head = fh.read(200)
     except OSError as e:
-        return {"ok": False, "reason": "unreadable", "pointer": False, "sha256": None,
-                "path": str(p), "error": str(e)[:200]}
+        return {
+            "ok": False,
+            "reason": "unreadable",
+            "pointer": False,
+            "sha256": None,
+            "path": str(p),
+            "error": str(e)[:200],
+        }
     if head.startswith(LFS_MAGIC):
-        return {"ok": False, "reason": "lfs_pointer", "pointer": True, "sha256": None,
-                "path": str(p), **_parse_pointer(head)}
+        return {
+            "ok": False,
+            "reason": "lfs_pointer",
+            "pointer": True,
+            "sha256": None,
+            "path": str(p),
+            **_parse_pointer(head),
+        }
     try:
         st = p.stat()
         size = st.st_size
         mtime_ns = st.st_mtime_ns
     except OSError as e:
-        return {"ok": False, "reason": "unreadable", "pointer": False, "sha256": None,
-                "path": str(p), "error": str(e)[:200]}
+        return {
+            "ok": False,
+            "reason": "unreadable",
+            "pointer": False,
+            "sha256": None,
+            "path": str(p),
+            "error": str(e)[:200],
+        }
     if size < MIN_REAL_BYTES:
-        return {"ok": False, "reason": "too_small", "pointer": False, "sha256": None,
-                "path": str(p), "size": size}
+        return {"ok": False, "reason": "too_small", "pointer": False, "sha256": None, "path": str(p), "size": size}
     # 缓存键纳入采样指纹（头/中/尾各 64KB），防同大小同 mtime 替换攻击
     sample_h = hashlib.sha256()
     try:
@@ -113,8 +131,14 @@ def compiler_status(path: Path) -> dict:
                 fh.seek(max(0, size - 65536))
                 sample_h.update(fh.read(65536))
     except OSError as e:
-        return {"ok": False, "reason": "unreadable", "pointer": False, "sha256": None,
-                "path": str(p), "error": str(e)[:200]}
+        return {
+            "ok": False,
+            "reason": "unreadable",
+            "pointer": False,
+            "sha256": None,
+            "path": str(p),
+            "error": str(e)[:200],
+        }
     cache_key = (str(p.resolve()), size, mtime_ns, sample_h.hexdigest())
     digest = _HASH_CACHE.get(cache_key)
     if digest is None:
@@ -124,8 +148,14 @@ def compiler_status(path: Path) -> dict:
                 for chunk in iter(lambda: fh.read(1 << 20), b""):
                     h.update(chunk)
         except OSError as e:
-            return {"ok": False, "reason": "unreadable", "pointer": False, "sha256": None,
-                    "path": str(p), "error": str(e)[:200]}
+            return {
+                "ok": False,
+                "reason": "unreadable",
+                "pointer": False,
+                "sha256": None,
+                "path": str(p),
+                "error": str(e)[:200],
+            }
         digest = h.hexdigest()
         _HASH_CACHE[cache_key] = digest
     import os
@@ -136,17 +166,35 @@ def compiler_status(path: Path) -> dict:
         expected = (os.environ.get("GK_COMPILER_SHA256") or "").strip().lower()
     req_hash = (os.environ.get("GK_REQUIRE_COMPILER_HASH") or "").strip().lower() in ("1", "true", "yes")
     if req_hash and not expected:
-        return {"ok": False, "reason": "hash_required_but_unset", "pointer": False, "sha256": digest,
-                "path": str(p), "size": size}
+        return {
+            "ok": False,
+            "reason": "hash_required_but_unset",
+            "pointer": False,
+            "sha256": digest,
+            "path": str(p),
+            "size": size,
+        }
     if expected and digest.lower() != expected:
-        return {"ok": False, "reason": "hash_mismatch", "pointer": False, "sha256": digest,
-                "expected_sha256": expected, "path": str(p), "size": size}
-    return {"ok": True, "reason": None, "pointer": False, "sha256": digest,
-            "path": str(p), "size": size}
+        return {
+            "ok": False,
+            "reason": "hash_mismatch",
+            "pointer": False,
+            "sha256": digest,
+            "expected_sha256": expected,
+            "path": str(p),
+            "size": size,
+        }
+    return {"ok": True, "reason": None, "pointer": False, "sha256": digest, "path": str(p), "size": size}
 
 
-def artifacts_block(project_id: str, spec: dict | None, src: str, compiler: dict,
-                    code_path: str | None = None, main_src: str | None = None) -> dict:
+def artifacts_block(
+    project_id: str,
+    spec: dict | None,
+    src: str,
+    compiler: dict,
+    code_path: str | None = None,
+    main_src: str | None = None,
+) -> dict:
     """验收包 artifacts 字段（改进方案 4.1）。"""
     scan_ms = (spec or {}).get("scan_ms") or 10
     return {

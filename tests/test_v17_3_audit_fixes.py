@@ -1,4 +1,5 @@
 """v17.3 严格评测报告（P0-1..4 / P1-5..10 / N14 / A5）端到端对抗回归测试。"""
+
 from __future__ import annotations
 
 import os
@@ -93,15 +94,17 @@ def test_p0_2_and_p1_10_mcp_approval_reachable_end_to_end(tmp_path, monkeypatch)
         encoding="utf-8",
     )
 
-    cfg = MC.McpServerConfig.from_dict({
-        "id": "modbus",
-        "command": sys.executable,
-        "args": [str(fake_srv)],
-        "direction": "plc",
-        "targets": ["modbus"],
-        "allowed_tools": ["write_coils"],
-        "enabled": True,
-    })
+    cfg = MC.McpServerConfig.from_dict(
+        {
+            "id": "modbus",
+            "command": sys.executable,
+            "args": [str(fake_srv)],
+            "direction": "plc",
+            "targets": ["modbus"],
+            "allowed_tools": ["write_coils"],
+            "enabled": True,
+        }
+    )
     assert cfg.tool_permitted("write_coils") is False
     assert cfg.tool_needs_approval("write_coils") is True
     assert cfg.tool_mountable("write_coils") is True
@@ -206,9 +209,7 @@ def test_p1_6_p1_7_evidence_preserved_and_per_tenant_snapshot_quota(tmp_path, mo
     flash_approvals.clear_all()
     fw = tmp_path / "fw.bin"
     fw.write_bytes(b"active-fw")
-    _, active_rec = flash_approvals.consume_or_request(
-        tenant_id="tA", action="cubeprog_flash", target_path=fw
-    )
+    _, active_rec = flash_approvals.consume_or_request(tenant_id="tA", action="cubeprog_flash", target_path=fw)
     active_snap_dir = tmp_path / "out" / "flash_snapshots" / "tA" / "old-active"
     active_snap_dir.mkdir(parents=True)
     active_file = active_snap_dir / "fw.bin"

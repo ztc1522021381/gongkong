@@ -21,6 +21,7 @@
   - 方向包之间不能互相 import，只能依赖内核
   - 方向不能自带前端代码，只能声明要哪些平台渲染器
 """
+
 from __future__ import annotations
 
 import json
@@ -37,9 +38,20 @@ REQUIRED_FIELDS = ("id", "name")
 ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
 # 平台保留的渲染器类型：方向只能声明要哪些，不能自带前端代码
-PLATFORM_RENDERERS = frozenset({
-    "code", "table", "timeseries", "verdict", "acceptance", "log", "file", "diff", "diagram", "markdown",
-})
+PLATFORM_RENDERERS = frozenset(
+    {
+        "code",
+        "table",
+        "timeseries",
+        "verdict",
+        "acceptance",
+        "log",
+        "file",
+        "diff",
+        "diagram",
+        "markdown",
+    }
+)
 
 
 class DirectionError(RuntimeError):
@@ -140,8 +152,7 @@ def _validate(did: str, m: dict, root: Path) -> Direction:
     for r in m.get("renderers") or []:
         if r not in PLATFORM_RENDERERS:
             raise DirectionError(
-                f"方向 {did} 声明了平台没有的渲染器 {r!r}；方向不能自带前端代码，"
-                f"只能用 {sorted(PLATFORM_RENDERERS)}"
+                f"方向 {did} 声明了平台没有的渲染器 {r!r}；方向不能自带前端代码，只能用 {sorted(PLATFORM_RENDERERS)}"
             )
 
     judge_rel = m.get("judge")
@@ -165,9 +176,14 @@ def _validate(did: str, m: dict, root: Path) -> Direction:
     tools = [str(t.get("name") if isinstance(t, dict) else t) for t in (m.get("tools") or [])]
     views = [str(v.get("id") if isinstance(v, dict) else v) for v in (m.get("views") or [])]
     return Direction(
-        id=did, name=str(m["name"]), root=root, manifest=m,
-        prompt_path=prompt_path, judge_path=judge_path,
-        available=available, unavailable_reason=reason,
+        id=did,
+        name=str(m["name"]),
+        root=root,
+        manifest=m,
+        prompt_path=prompt_path,
+        judge_path=judge_path,
+        available=available,
+        unavailable_reason=reason,
         tool_names=[t for t in tools if t],
         view_ids=[v for v in views if v],
         models=dict(m.get("models") or {}),

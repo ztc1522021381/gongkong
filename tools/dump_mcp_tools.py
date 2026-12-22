@@ -4,6 +4,7 @@
     python tools/dump_mcp_tools.py              # 只导出当前 enabled=true 的服务
     python tools/dump_mcp_tools.py --merge      # 合并进 tools/mcp_tool_inventory.json（保留已有显式决策）
 """
+
 from __future__ import annotations
 
 import argparse
@@ -39,12 +40,14 @@ def dump_enabled() -> list[dict]:
                     decision = "allow_read"
                 else:
                     decision = "deny_by_default"
-                out.append({
-                    "server": cfg.id,
-                    "name": name,
-                    "effects": effects,
-                    "decision": decision,
-                })
+                out.append(
+                    {
+                        "server": cfg.id,
+                        "name": name,
+                        "effects": effects,
+                        "decision": decision,
+                    }
+                )
         finally:
             client.close()
     return out
@@ -57,7 +60,11 @@ def main() -> int:
     rows = dump_enabled()
     if args.merge:
         inv_path = ROOT / "tools" / "mcp_tool_inventory.json"
-        inv = json.loads(inv_path.read_text(encoding="utf-8")) if inv_path.is_file() else {"schema_version": 1, "tools": []}
+        inv = (
+            json.loads(inv_path.read_text(encoding="utf-8"))
+            if inv_path.is_file()
+            else {"schema_version": 1, "tools": []}
+        )
         existing = {(r["server"], r["name"]): r for r in inv.get("tools") or []}
         for r in rows:
             existing.setdefault((r["server"], r["name"]), r)

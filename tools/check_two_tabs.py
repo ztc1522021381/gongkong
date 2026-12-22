@@ -11,6 +11,7 @@
 
 用 stub LLM 让两边的候选版内容不同，这样能验证有没有互相覆盖。
 """
+
 from __future__ import annotations
 
 import json
@@ -39,7 +40,11 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 def free_port() -> int:
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
 
 
 # ---------------------------------------------------------------- stub -----
@@ -150,8 +155,9 @@ def start_server(port: int) -> tuple[subprocess.Popen, Path, Path]:
     lf = log.open("w", encoding="utf-8", buffering=1)
     env = dict(os.environ)
     env["DSH_AUTH"] = "off"
-    p = subprocess.Popen([PY, "-u", str(stub), f"--port={port}"],
-                         cwd=str(ROOT), stdout=lf, stderr=subprocess.STDOUT, env=env)
+    p = subprocess.Popen(
+        [PY, "-u", str(stub), f"--port={port}"], cwd=str(ROOT), stdout=lf, stderr=subprocess.STDOUT, env=env
+    )
     return p, log, stub
 
 
@@ -167,9 +173,9 @@ def get(base: str, path: str, timeout: float = 20):
 
 def post(base: str, path: str, body: dict, token: str, timeout: float = 30):
     data = json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(base + path, data=data, method="POST",
-                                 headers={"Content-Type": "application/json",
-                                          "X-CSRF-Token": token})
+    req = urllib.request.Request(
+        base + path, data=data, method="POST", headers={"Content-Type": "application/json", "X-CSRF-Token": token}
+    )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, r.read().decode("utf-8", "replace")
@@ -187,16 +193,17 @@ def wait_up(base: str, timeout: float = 40) -> str:
             break
         time.sleep(0.3)
     import re
+
     st, html = get(base, "/")
     m = re.search(r'name="csrf-token"\s+content="([^"]+)"', html or "")
     return m.group(1) if m else ""
 
 
-def read_sse(base: str, task: str, ticket: str, session: str,
-             out: "queue.Queue", tag: str, timeout: float = 120) -> None:
+def read_sse(
+    base: str, task: str, ticket: str, session: str, out: "queue.Queue", tag: str, timeout: float = 120
+) -> None:
     """像浏览器一样读 EventSource 直到流结束。"""
-    url = (f"{base}/api/run?task={task}&ticket={ticket}"
-           f"&direction=plc&session={session}")
+    url = f"{base}/api/run?task={task}&ticket={ticket}&direction=plc&session={session}"
     events: list[dict] = []
     try:
         req = urllib.request.Request(url, headers={"Accept": "text/event-stream"})
@@ -245,7 +252,9 @@ def main() -> int:
         port = free_port()
         base = f"http://127.0.0.1:{port}"
         p, log, stub = start_server(port)
-        procs.append(p); stubs.append(stub); logs.append(log)
+        procs.append(p)
+        stubs.append(stub)
+        logs.append(log)
         token = wait_up(base)
         check("服务起来了（拿到 CSRF token）", bool(token), f"token={token[:12]}...")
         if not token:
@@ -267,12 +276,13 @@ def main() -> int:
         # ---------- 2. 两条 SSE 流并行 ----------
         out: "queue.Queue" = queue.Queue()
         sess_a, sess_b = "tabA-1111", "tabB-2222"
-        th_a = threading.Thread(target=read_sse,
-                                args=(base, task, ta, sess_a, out, "A"), daemon=True)
-        th_b = threading.Thread(target=read_sse,
-                                args=(base, task, tb, sess_b, out, "B"), daemon=True)
-        th_a.start(); time.sleep(0.3); th_b.start()
-        th_a.join(timeout=150); th_b.join(timeout=150)
+        th_a = threading.Thread(target=read_sse, args=(base, task, ta, sess_a, out, "A"), daemon=True)
+        th_b = threading.Thread(target=read_sse, args=(base, task, tb, sess_b, out, "B"), daemon=True)
+        th_a.start()
+        time.sleep(0.3)
+        th_b.start()
+        th_a.join(timeout=150)
+        th_b.join(timeout=150)
 
         res = {}
         while not out.empty():
@@ -299,13 +309,17 @@ def main() -> int:
             time.sleep(0.5)
         contents = [p.read_text(encoding="utf-8") for p in arch]
         # 两条流的候选版内容必须不同（stub 按线程序号给不同 TAG）
-        distinct = {c.split("x := ")[1].split(";")[0] for c in contents
-                    if "x := " in c}
-        check("两个标签页的候选版都归档了", len(arch) >= 2 and len(distinct) >= 2,
-              f"归档 {len(arch)} 份，不同 TAG {len(distinct)} 个：{sorted(distinct)}")
-        check("归档内容各自完整（没互相覆盖）",
-              all("PROGRAM Main" in c and "END_PROGRAM" in c for c in contents),
-              f"{[c[:40] for c in contents]}")
+        distinct = {c.split("x := ")[1].split(";")[0] for c in contents if "x := " in c}
+        check(
+            "两个标签页的候选版都归档了",
+            len(arch) >= 2 and len(distinct) >= 2,
+            f"归档 {len(arch)} 份，不同 TAG {len(distinct)} 个：{sorted(distinct)}",
+        )
+        check(
+            "归档内容各自完整（没互相覆盖）",
+            all("PROGRAM Main" in c and "END_PROGRAM" in c for c in contents),
+            f"{[c[:40] for c in contents]}",
+        )
 
         # ---------- 4. 沙箱全部销毁 ----------
         # 时序：SSE 的 finish 事件在 destroy 之前 put（finally 里先 destroy 再 q.put(None)），
@@ -330,13 +344,14 @@ def main() -> int:
         check("两个标签页的沙箱都销毁", not left, f"残留 {left}")
 
         # ---------- 5. agent.st 回写（只有最新完成的才写） ----------
-        check("agent.st 已回写（接受流程入口）",
-              cand.is_file() and "PROGRAM Main" in cand.read_text(encoding="utf-8"),
-              f"exists={cand.is_file()}")
+        check(
+            "agent.st 已回写（接受流程入口）",
+            cand.is_file() and "PROGRAM Main" in cand.read_text(encoding="utf-8"),
+            f"exists={cand.is_file()}",
+        )
 
         # ---------- 6. main.st 不被污染 ----------
-        check("main.st 未被改动",
-              (ROOT / "projects" / task / "main.st").read_text(encoding="utf-8") == main_before)
+        check("main.st 未被改动", (ROOT / "projects" / task / "main.st").read_text(encoding="utf-8") == main_before)
 
         # ---------- 7. session 状态隔离（服务还在跑）----------
         st, body = get(base, f"/api/code?task={task}&session={sess_a}")

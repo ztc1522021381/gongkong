@@ -1,4 +1,5 @@
 """COMSOL Multiphysics 本机 stdio MCP（零端口）全链路测试。"""
+
 from __future__ import annotations
 
 import importlib.util
@@ -51,17 +52,19 @@ def _make_sample_mph(path: Path, *, title: str = "电机温升仿真", version: 
 
 
 def _comsol_cfg(allowed_dir: Path) -> MC.McpServerConfig:
-    return MC.McpServerConfig.from_dict({
-        "id": "comsol-stdio-mcp",
-        "transport": "stdio",
-        "command": sys.executable,
-        "args": [str(ROOT / "tools" / "comsol_mcp_server.py")],
-        "cwd": str(ROOT),
-        "env": {"COMSOL_ALLOWED_ROOTS": str(allowed_dir)},
-        "enabled": True,
-        "direction": "*",
-        "timeout_s": 30,
-    })
+    return MC.McpServerConfig.from_dict(
+        {
+            "id": "comsol-stdio-mcp",
+            "transport": "stdio",
+            "command": sys.executable,
+            "args": [str(ROOT / "tools" / "comsol_mcp_server.py")],
+            "cwd": str(ROOT),
+            "env": {"COMSOL_ALLOWED_ROOTS": str(allowed_dir)},
+            "enabled": True,
+            "direction": "*",
+            "timeout_s": 30,
+        }
+    )
 
 
 def test_stdio_probe_and_env_check(tmp_path):
@@ -166,12 +169,14 @@ def test_missing_mph_reports_explicit_error_never_fakes_data(tmp_path, monkeypat
     monkeypatch.setenv("COMSOL_ALLOWED_ROOTS", str(auth_dir))
     monkeypatch.setattr(CMS.importlib.util, "find_spec", lambda name: None if name == "mph" else object())
 
-    resp = CMS.handle_request({
-        "jsonrpc": "2.0",
-        "id": 9,
-        "method": "tools/call",
-        "params": {"name": "comsol_get_parameters", "arguments": {"model_path": str(mph_file)}},
-    })
+    resp = CMS.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {"name": "comsol_get_parameters", "arguments": {"model_path": str(mph_file)}},
+        }
+    )
     assert resp is not None
     assert resp["result"]["isError"] is True
     assert "mph" in resp["result"]["content"][0]["text"]
@@ -384,20 +389,40 @@ def _build_fake_java_mph_classes():
     class _Comp:
         def __init__(self):
             self._geom = _Container({"geom1": _Geom()}, factory=lambda t, d=3: _Geom(t, d))
-            self._sel = _Container({
-                "sel_airgap": _Selection(dim=3, entities=[5, 6], label="气隙"),
-                "sel_winding": _Selection(dim=3, entities=[7, 8, 9], label="定子绕组"),
-                "sel_outer": _Selection(dim=2, entities=[1, 2], label="外边界"),
-            })
-            self._mat = _Container({
-                "mat1": _Material("mat1", "Copper", _Selection(named="sel_winding", dim=3), {"electricconductivity": "5.998e7"}),
-            })
-            self._phys = _Container({
-                "rmm": _Physics("rmm", "RotatingMachineryMagnetic", {
-                    "mi1": _Feature("mi1", "MagneticInsulation", "磁绝缘", {}, _Selection(named="sel_outer", dim=2)),
-                    "coil1": _Feature("coil1", "Coil", "定子线圈", {"ICoil": "10[A]", "N": "120"}, _Selection(named="sel_winding", dim=3)),
-                }),
-            })
+            self._sel = _Container(
+                {
+                    "sel_airgap": _Selection(dim=3, entities=[5, 6], label="气隙"),
+                    "sel_winding": _Selection(dim=3, entities=[7, 8, 9], label="定子绕组"),
+                    "sel_outer": _Selection(dim=2, entities=[1, 2], label="外边界"),
+                }
+            )
+            self._mat = _Container(
+                {
+                    "mat1": _Material(
+                        "mat1", "Copper", _Selection(named="sel_winding", dim=3), {"electricconductivity": "5.998e7"}
+                    ),
+                }
+            )
+            self._phys = _Container(
+                {
+                    "rmm": _Physics(
+                        "rmm",
+                        "RotatingMachineryMagnetic",
+                        {
+                            "mi1": _Feature(
+                                "mi1", "MagneticInsulation", "磁绝缘", {}, _Selection(named="sel_outer", dim=2)
+                            ),
+                            "coil1": _Feature(
+                                "coil1",
+                                "Coil",
+                                "定子线圈",
+                                {"ICoil": "10[A]", "N": "120"},
+                                _Selection(named="sel_winding", dim=3),
+                            ),
+                        },
+                    ),
+                }
+            )
             self._mesh = _Container({"mesh1": _Mesh()}, factory=lambda t: _Mesh(t))
 
         def geom(self, t=None):
@@ -540,52 +565,62 @@ def test_mocked_solidworks_to_electromagnetic_workflow(tmp_path, monkeypatch):
         assert phys["physics"][0]["tag"] == "rmm"
         assert any(f["tag"] == "coil1" for f in phys["physics"][0]["features"])
 
-        upd_bc = CMS.tool_set_physics_feature({
-            "model_path": str(imported_mph),
-            "physics_tag": "rmm",
-            "feature_tag": "coil1",
-            "selection_named": "sel_winding",
-            "properties": {"ICoil": "18[A]", "N": "150"},
-        })
+        upd_bc = CMS.tool_set_physics_feature(
+            {
+                "model_path": str(imported_mph),
+                "physics_tag": "rmm",
+                "feature_tag": "coil1",
+                "selection_named": "sel_winding",
+                "properties": {"ICoil": "18[A]", "N": "150"},
+            }
+        )
         assert upd_bc["created"] is False
         assert upd_bc["applied_properties"]["ICoil"] == "18[A]"
 
-        new_bc = CMS.tool_set_physics_feature({
-            "model_path": str(imported_mph),
-            "physics_tag": "rmm",
-            "feature_tag": "pc1",
-            "feature_type": "PeriodicCondition",
-            "dimension": 2,
-            "selection_entities": [10, 11],
-        })
+        new_bc = CMS.tool_set_physics_feature(
+            {
+                "model_path": str(imported_mph),
+                "physics_tag": "rmm",
+                "feature_tag": "pc1",
+                "feature_type": "PeriodicCondition",
+                "dimension": 2,
+                "selection_entities": [10, 11],
+            }
+        )
         assert new_bc["created"] is True
 
-        mat = CMS.tool_set_material({
-            "model_path": str(imported_mph),
-            "material_tag": "mat1",
-            "properties": {"electricconductivity": "5.8e7[S/m]"},
-        })
+        mat = CMS.tool_set_material(
+            {
+                "model_path": str(imported_mph),
+                "material_tag": "mat1",
+                "properties": {"electricconductivity": "5.8e7[S/m]"},
+            }
+        )
         assert mat["applied_properties"]["electricconductivity"] == "5.8e7[S/m]"
 
         # 5. 检查初始网格质量（发现气隙低质量偏斜度预警）→ 气隙局部加密后质量提升
         m0 = CMS.tool_inspect_mesh({"model_path": str(imported_mph)})
         assert m0["meshes"][0]["stats"]["quality_warning"] is True
 
-        m1 = CMS.tool_configure_mesh({
-            "model_path": str(imported_mph),
-            "size_tag": "size_airgap",
-            "selection_named": "sel_airgap",
-            "selection_geom_level": 3,
-            "hmax": "0.25[mm]",
-            "hmin": "0.05[mm]",
-            "save_path": str(imported_mph),
-        })
+        m1 = CMS.tool_configure_mesh(
+            {
+                "model_path": str(imported_mph),
+                "size_tag": "size_airgap",
+                "selection_named": "sel_airgap",
+                "selection_geom_level": 3,
+                "hmax": "0.25[mm]",
+                "hmin": "0.05[mm]",
+                "save_path": str(imported_mph),
+            }
+        )
         assert m1["stats"]["num_elements"] == 68500
         assert m1["stats"]["min_quality_skewness"] == pytest.approx(0.24)
         assert m1["stats"]["quality_warning"] is False
 
         # 6. 求解、诊断与物理量求值/导出
-        sol = CMS.tool_solve({"model_path": str(imported_mph), "study": "Study 1", "mode": "mph", "save_path": str(solved_mph)})
+        sol = CMS.tool_solve(
+            {"model_path": str(imported_mph), "study": "Study 1", "mode": "mph", "save_path": str(solved_mph)}
+        )
         assert sol["ok"] is True
         assert sol["diagnostics"]["solvers"][0]["problems"] == []
 
@@ -604,22 +639,26 @@ def test_api_runner_and_prompt_wire_comsol(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "ROOT", tmp_path)
     (tmp_path / "directions" / "embedded" / "skills").mkdir(parents=True)
 
-    saved = api.mcp_config_save({
-        "direction": "plc",
-        "servers": [{
-            "id": "comsol-stdio-mcp",
-            "transport": "stdio",
-            "command": sys.executable,
-            "args": [str(ROOT / "tools" / "comsol_mcp_server.py")],
-            "enabled": True,
-            "direction": "*",
-            "timeout_s": 600,
-        }],
-        "bridge": {
-            "comsol_bin": "",
-            "comsol_allowed_roots": [str(tmp_path / "sim")],
-        },
-    })
+    saved = api.mcp_config_save(
+        {
+            "direction": "plc",
+            "servers": [
+                {
+                    "id": "comsol-stdio-mcp",
+                    "transport": "stdio",
+                    "command": sys.executable,
+                    "args": [str(ROOT / "tools" / "comsol_mcp_server.py")],
+                    "enabled": True,
+                    "direction": "*",
+                    "timeout_s": 600,
+                }
+            ],
+            "bridge": {
+                "comsol_bin": "",
+                "comsol_allowed_roots": [str(tmp_path / "sim")],
+            },
+        }
+    )
     assert "comsol" in saved
     assert any(p["id"] == "comsol-stdio-mcp" for p in saved["presets"])
     assert saved["bridge"]["comsol_allowed_roots"] == [str((tmp_path / "sim").resolve())]

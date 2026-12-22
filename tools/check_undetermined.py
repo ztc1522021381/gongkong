@@ -3,6 +3,7 @@
 
 对四个项目各跑一次「只做功能演示、不打任何联锁」的仿真，直接调 verdict.decide_verdict。
 """
+
 from __future__ import annotations
 
 import sys
@@ -21,11 +22,25 @@ from tools import build_toolbox  # noqa: E402
 # 这里刻意只用最少激励（启动按钮 + 正常工艺信号），一条联锁触发条件都不注入。
 BARE = {
     "q1": {"cycles": 60, "inputs": {"1": {"DoorLocked": 1, "LevelLow": 1}, "3": {"StartBtn": 1}, "6": {"StartBtn": 0}}},
-    "q2": {"cycles": 60, "inputs": {"1": {"SafetyDoor": 1, "EStop": 1, "CylDown": 1, "VfdReady": 1},
-                                    "3": {"StartBtn": 1}, "6": {"StartBtn": 0}}},
-    "q3": {"cycles": 60, "inputs": {"1": {"CompressorRun": 1, "H2N2": 2.8, "BedTemp": 380.0, "SysPress": 0.0},
-                                    "3": {"StartBtn": 1}, "6": {"StartBtn": 0}, "10": {"PurgeDone": 1},
-                                    "20": {"SysPress": 8.0}, "30": {"BedTemp": 420.0}}},
+    "q2": {
+        "cycles": 60,
+        "inputs": {
+            "1": {"SafetyDoor": 1, "EStop": 1, "CylDown": 1, "VfdReady": 1},
+            "3": {"StartBtn": 1},
+            "6": {"StartBtn": 0},
+        },
+    },
+    "q3": {
+        "cycles": 60,
+        "inputs": {
+            "1": {"CompressorRun": 1, "H2N2": 2.8, "BedTemp": 380.0, "SysPress": 0.0},
+            "3": {"StartBtn": 1},
+            "6": {"StartBtn": 0},
+            "10": {"PurgeDone": 1},
+            "20": {"SysPress": 8.0},
+            "30": {"BedTemp": 420.0},
+        },
+    },
     "水罐液位控制": {"cycles": 60, "inputs": {"1": {"FillBtn": 1}, "2": {"FillBtn": 0}, "30": {"LevelHigh": 1}}},
 }
 
@@ -35,16 +50,25 @@ def main() -> int:
     comp = compiler_probe.compiler_status(run_plc.PLC_EXE)
     for pid, cfg in BARE.items():
         box = build_toolbox(registry.project_dir(pid), run_plc)
-        r = box.call("simulate_st", {"source": registry.load_source(pid), "cycles": cfg["cycles"],
-                                     "inputs": cfg["inputs"]})
+        r = box.call(
+            "simulate_st", {"source": registry.load_source(pid), "cycles": cfg["cycles"], "inputs": cfg["inputs"]}
+        )
         rules = (r.data or {}).get("rules") or []
         registry.load_spec(pid)
-        dec = V.decide_verdict(rules=rules, scenes={"ran": False, "reason": "本脚本只验证规则口径"},
-                               validate_ok=True, consistency_ok=True, compiler=comp, agent_ok=True)
+        dec = V.decide_verdict(
+            rules=rules,
+            scenes={"ran": False, "reason": "本脚本只验证规则口径"},
+            validate_ok=True,
+            consistency_ok=True,
+            compiler=comp,
+            agent_ok=True,
+        )
         c = V.rule_counts(rules)
-        print(f"[{pid}] verdict={dec['verdict']:13} 规则 {c['rules_total']} 条："
-              f"pass={c['rules_passed']} fail={c['rules_failed']} "
-              f"unparseable={c['rules_unparseable']} uncovered={c['rules_uncovered']}")
+        print(
+            f"[{pid}] verdict={dec['verdict']:13} 规则 {c['rules_total']} 条："
+            f"pass={c['rules_passed']} fail={c['rules_failed']} "
+            f"unparseable={c['rules_unparseable']} uncovered={c['rules_uncovered']}"
+        )
         print(f"      reasons={dec['reasons'][:4]}")
         print(f"      工具文案首行：{(r.content or '').splitlines()[0][:80]}")
         if dec["verdict"] == V.PASS:

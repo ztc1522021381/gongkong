@@ -15,6 +15,7 @@
 而且必须同时改这里的期望值并在提交信息里写明原因。
 「测试红了就改期望」等于把护栏拆掉。
 """
+
 from __future__ import annotations
 
 import json
@@ -97,7 +98,7 @@ def _stimulate(rule: dict, spec: dict, mode: str) -> list[dict]:
             return val
         if op == "<":
             return val - 1
-        return val         # <=
+        return val  # <=
 
     def _not_hit_value(op, val):
         """让单个条件不成立的取值。"""
@@ -109,13 +110,13 @@ def _stimulate(rule: dict, spec: dict, mode: str) -> list[dict]:
             return val
         if op in (">", ">="):
             return val - 1
-        return val + 1     # < 或 <=
+        return val + 1  # < 或 <=
 
     def _apply_expect(st: dict, satisfy: bool) -> None:
         for i, c in enumerate(exp):
             want = c.get("value")
             if not satisfy and i == 0 and isinstance(want, (int, float)):
-                st[c["tag"]] = 1 - int(want)     # 只把第一个期望点置反，足以判违反
+                st[c["tag"]] = 1 - int(want)  # 只把第一个期望点置反，足以判违反
             else:
                 st[c["tag"]] = want
 
@@ -149,7 +150,7 @@ def _expected_state(rule: dict, mode: str) -> str:
     if mode == "violate":
         return V.EXECUTED_FAIL
     if rule.get("kind") == "safety":
-        return V.EXECUTED_FAIL      # 安全规则：条件成立本身即违规
+        return V.EXECUTED_FAIL  # 安全规则：条件成立本身即违规
     return V.EXECUTED_PASS
 
 
@@ -188,39 +189,48 @@ def test_whole_verdict_three_trajectories(pid):
     spec = _minimal_spec(pid)
     rules = [(r, "interlock") for r in spec["interlocks"]] + [(r, "safety") for r in spec["safety"]]
     n = len(rules)
-    good_scenes = {"ran": True, "results": [{"name": "t", "verdict": "pass", "killed": 3}],
-                   "mutants": {"ran": True, "killed": 3, "tried": 5}}
+    good_scenes = {
+        "ran": True,
+        "results": [{"name": "t", "verdict": "pass", "killed": 3}],
+        "mutants": {"ran": True, "killed": 3, "tried": 5},
+    }
     comp = {"ok": True, "sha256": "ab" * 32}
 
     # 全满足
     _trace([{}])
     recs_pass = []
     for rule, kind in rules:
-        rule = dict(rule); rule.setdefault("kind", kind)
+        rule = dict(rule)
+        rule.setdefault("kind", kind)
         t = _stimulate(rule, spec, "satisfy")
         recs_pass.append(next(r for r in points.rule_records(t, spec) if r["name"] == rule.get("name")))
-    d = V.decide_verdict(rules=recs_pass, scenes=good_scenes, validate_ok=True, consistency_ok=True,
-                         compiler=comp, expected_rule_count=n)
+    d = V.decide_verdict(
+        rules=recs_pass, scenes=good_scenes, validate_ok=True, consistency_ok=True, compiler=comp, expected_rule_count=n
+    )
     assert d["verdict"] == V.PASS, f"{pid} 全满足应 pass，实际 {d['verdict']} {d['reasons']}"
 
     # 任一违反 → fail
     for rule, kind in rules:
-        rule = dict(rule); rule.setdefault("kind", kind)
+        rule = dict(rule)
+        rule.setdefault("kind", kind)
         t = _stimulate(rule, spec, "violate")
         bad = next(r for r in points.rule_records(t, spec) if r["name"] == rule.get("name"))
         mixed = [r for r in recs_pass if r["name"] != rule.get("name")] + [bad]
-        d = V.decide_verdict(rules=mixed, scenes=good_scenes, validate_ok=True, consistency_ok=True,
-                             compiler=comp, expected_rule_count=n)
+        d = V.decide_verdict(
+            rules=mixed, scenes=good_scenes, validate_ok=True, consistency_ok=True, compiler=comp, expected_rule_count=n
+        )
         assert d["verdict"] == V.FAIL, f"{pid}/{rule.get('name')} 违反应 fail，实际 {d['verdict']}"
 
     # 任一未触发 → undetermined
     for rule, kind in rules:
-        rule = dict(rule); rule.setdefault("kind", kind)
+        rule = dict(rule)
+        rule.setdefault("kind", kind)
         t = _stimulate(rule, spec, "silent")
         silent = next(r for r in points.rule_records(t, spec) if r["name"] == rule.get("name"))
         mixed = [r for r in recs_pass if r["name"] != rule.get("name")] + [silent]
-        d = V.decide_verdict(rules=mixed, scenes=good_scenes, validate_ok=True, consistency_ok=True,
-                             compiler=comp, expected_rule_count=n)
+        d = V.decide_verdict(
+            rules=mixed, scenes=good_scenes, validate_ok=True, consistency_ok=True, compiler=comp, expected_rule_count=n
+        )
         assert d["verdict"] == V.UNDETERMINED, f"{pid}/{rule.get('name')} 未触发应 undetermined"
 
 
@@ -233,9 +243,14 @@ def test_no_stimulus_run_is_never_pass():
         recs = points.rule_records(_trace([{}]), spec)
         d = V.decide_verdict(
             rules=recs,
-            scenes={"ran": True, "results": [{"name": "t", "verdict": "pass", "killed": 3}],
-                    "mutants": {"ran": True, "killed": 3, "tried": 5}},
-            validate_ok=True, consistency_ok=True, compiler={"ok": True, "sha256": "ab" * 32},
+            scenes={
+                "ran": True,
+                "results": [{"name": "t", "verdict": "pass", "killed": 3}],
+                "mutants": {"ran": True, "killed": 3, "tried": 5},
+            },
+            validate_ok=True,
+            consistency_ok=True,
+            compiler={"ok": True, "sha256": "ab" * 32},
             expected_rule_count=n,
         )
         assert d["verdict"] == V.UNDETERMINED, f"{pid} 空轨迹必须未判定，实际 {d['verdict']}"
@@ -245,9 +260,14 @@ def test_rule_count_mismatch_is_undetermined():
     """判定器交回的条数与规格声明不符 → 未判定（防止「少交几条就得通过」）。"""
     d = V.decide_verdict(
         rules=[{"name": "r1", "state": V.EXECUTED_PASS}],
-        scenes={"ran": True, "results": [{"name": "t", "verdict": "pass", "killed": 3}],
-                "mutants": {"ran": True, "killed": 3, "tried": 5}},
-        validate_ok=True, consistency_ok=True, compiler={"ok": True, "sha256": "ab" * 32},
+        scenes={
+            "ran": True,
+            "results": [{"name": "t", "verdict": "pass", "killed": 3}],
+            "mutants": {"ran": True, "killed": 3, "tried": 5},
+        },
+        validate_ok=True,
+        consistency_ok=True,
+        compiler={"ok": True, "sha256": "ab" * 32},
         expected_rule_count=4,
     )
     assert d["verdict"] == V.UNDETERMINED
@@ -258,9 +278,14 @@ def test_empty_rules_with_declared_rules_is_undetermined():
     """空规则集 + 规格声明有规则 → 未判定（这条曾经直接返回 pass）。"""
     d = V.decide_verdict(
         rules=[],
-        scenes={"ran": True, "results": [{"name": "t", "verdict": "pass", "killed": 3}],
-                "mutants": {"ran": True, "killed": 3, "tried": 5}},
-        validate_ok=True, consistency_ok=True, compiler={"ok": True, "sha256": "ab" * 32},
+        scenes={
+            "ran": True,
+            "results": [{"name": "t", "verdict": "pass", "killed": 3}],
+            "mutants": {"ran": True, "killed": 3, "tried": 5},
+        },
+        validate_ok=True,
+        consistency_ok=True,
+        compiler={"ok": True, "sha256": "ab" * 32},
         expected_rule_count=4,
     )
     assert d["verdict"] == V.UNDETERMINED
@@ -285,17 +310,17 @@ def test_golden_snapshot_file_is_current():
         il = spec.get("interlocks") or []
         sf = spec.get("safety") or []
         cur_rules = [
-            {"name": r.get("name"), "kind": "interlock",
-             "scope": (r.get("scope") or {}).get("type", "any"),
-             "timing": (r.get("expect") or {}).get("timing"),
-             "hold_ms": (r.get("trigger") or {}).get("hold_ms", 0),
-             "trigger_mode": "any_of" if "any_of" in (r.get("trigger") or {}) else "all_of",
-             "structured": bool(r.get("trigger"))}
+            {
+                "name": r.get("name"),
+                "kind": "interlock",
+                "scope": (r.get("scope") or {}).get("type", "any"),
+                "timing": (r.get("expect") or {}).get("timing"),
+                "hold_ms": (r.get("trigger") or {}).get("hold_ms", 0),
+                "trigger_mode": "any_of" if "any_of" in (r.get("trigger") or {}) else "all_of",
+                "structured": bool(r.get("trigger")),
+            }
             for r in il
-        ] + [
-            {"name": r.get("name"), "kind": "safety", "structured": bool(r.get("trigger"))}
-            for r in sf
-        ]
+        ] + [{"name": r.get("name"), "kind": "safety", "structured": bool(r.get("trigger"))} for r in sf]
         assert frozen["rules"][pid] == cur_rules, f"{pid} 逐规则快照与当前 spec 不一致"
 
 
@@ -313,8 +338,7 @@ def test_single_source_of_pass_definition():
     assert "decide_verdict" in bridge, "dsh-plugin 必须调用统一判定"
     # 只看代码行，跳过 docstring（说明文字里会引用旧的写法）
     code = "\n".join(ln for ln in bridge.splitlines() if not ln.lstrip().startswith(("#", '"', "'")))
-    assert not re.search(r'"passed"\s*:\s*not\s+violations', code), \
-        "dsh-plugin 不许再用 not violations 当通过"
+    assert not re.search(r'"passed"\s*:\s*not\s+violations', code), "dsh-plugin 不许再用 not violations 当通过"
     ev = (root / "eval.py").read_text(encoding="utf-8")
     assert "V.PASS" in ev and "verdict" in ev, "eval.py 必须读统一三态"
     ev_code = "\n".join(ln for ln in ev.splitlines() if not ln.lstrip().startswith(("#", '"', "'")))

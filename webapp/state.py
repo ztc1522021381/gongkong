@@ -13,6 +13,7 @@
 
 session_id 为空（老前端、CLI、MCP）时退化成单会话，行为与以前一致。
 """
+
 from __future__ import annotations
 
 import asyncio

@@ -1,4 +1,5 @@
 """通用文件系统原子写入、路径锁与严格布尔解析工具（零第三方依赖）。"""
+
 from __future__ import annotations
 
 import json

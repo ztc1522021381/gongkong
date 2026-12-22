@@ -8,6 +8,7 @@ LFS 指针文件也 exists()，以前因此把指针当成真编译器，测试�
 编译器路径按平台选（compiler_probe.find_compiler），不写死 plc.exe ——
 Linux 服务器上叫 bin/plc，写死会让全链路测试在 Linux 上永远 skip。
 """
+
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,7 @@ _status = compiler_probe.compiler_status(COMPILER)
 pytestmark = pytest.mark.skipif(
     not _status["ok"],
     reason=f"需要真实编译器（{COMPILER}）：{_status['reason']}"
-           + (f"（LFS 指针 oid={_status.get('pointer_oid')}）" if _status.get("pointer") else ""),
+    + (f"（LFS 指针 oid={_status.get('pointer_oid')}）" if _status.get("pointer") else ""),
 )
 
 

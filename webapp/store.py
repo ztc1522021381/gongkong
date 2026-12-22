@@ -14,6 +14,7 @@
 
 第一隔离轴是租户，方向只是第二标签（架构方案 3.4：按方向隔离是选错了轴）。
 """
+
 from __future__ import annotations
 
 import json
@@ -61,9 +62,17 @@ def tenant_path(ctx: I.Context, *parts: str) -> Path:
 
 
 # ------------------------------------------------------------ 运行记录 -----
-def record_run(ctx: I.Context, run_id: str, project_id: str, direction: str,
-               verdict: str, reason: str = "", started_at: float | None = None,
-               finished_at: float | None = None, payload: dict | None = None) -> None:
+def record_run(
+    ctx: I.Context,
+    run_id: str,
+    project_id: str,
+    direction: str,
+    verdict: str,
+    reason: str = "",
+    started_at: float | None = None,
+    finished_at: float | None = None,
+    payload: dict | None = None,
+) -> None:
     """写一条运行记录（带租户）。"""
     I.init_db()
     with I._LOCK, I._conn() as c:
@@ -71,9 +80,20 @@ def record_run(ctx: I.Context, run_id: str, project_id: str, direction: str,
             "INSERT OR REPLACE INTO runs(run_id,tenant_id,user_id,session_id,project_id,"
             "direction,verdict,reason,started_at,finished_at,payload)"
             " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (run_id, ctx.tenant_id, ctx.user_id, ctx.session_id, project_id, direction,
-             verdict, reason[:2000], started_at or time.time(), finished_at,
-             json.dumps(payload or {}, ensure_ascii=False, default=str)[:20000]))
+            (
+                run_id,
+                ctx.tenant_id,
+                ctx.user_id,
+                ctx.session_id,
+                project_id,
+                direction,
+                verdict,
+                reason[:2000],
+                started_at or time.time(),
+                finished_at,
+                json.dumps(payload or {}, ensure_ascii=False, default=str)[:20000],
+            ),
+        )
 
 
 def list_runs(ctx: I.Context, limit: int = 50) -> list[dict]:
@@ -84,7 +104,8 @@ def list_runs(ctx: I.Context, limit: int = 50) -> list[dict]:
             "SELECT run_id,user_id,session_id,project_id,direction,verdict,reason,"
             "started_at,finished_at FROM runs WHERE tenant_id=?"
             " ORDER BY started_at DESC LIMIT ?",
-            (ctx.tenant_id, limit)).fetchall()
+            (ctx.tenant_id, limit),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -92,9 +113,7 @@ def get_run(ctx: I.Context, run_id: str) -> dict | None:
     """按 run_id 取单条。跨租户返回 None（不是报错 —— 不泄露「这条存在」）。"""
     I.init_db()
     with I._conn() as c:
-        row = c.execute(
-            "SELECT * FROM runs WHERE run_id=? AND tenant_id=?",
-            (run_id, ctx.tenant_id)).fetchone()
+        row = c.execute("SELECT * FROM runs WHERE run_id=? AND tenant_id=?", (run_id, ctx.tenant_id)).fetchone()
     if not row:
         return None
     d = dict(row)
@@ -202,9 +221,13 @@ def _parse_iso(s: str) -> float:
     """解析 ISO 时间（带 +0800 或 Z 或不带时区）。解析不了返回 0。"""
     from datetime import datetime
 
-    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z",
-                "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S",
-                "%Y-%m-%d %H:%M:%S"):
+    for fmt in (
+        "%Y-%m-%dT%H:%M:%S%z",
+        "%Y-%m-%dT%H:%M:%S.%f%z",
+        "%Y-%m-%dT%H:%M:%SZ",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+    ):
         try:
             dt = datetime.strptime(s.strip(), fmt)
         except ValueError:
@@ -212,6 +235,7 @@ def _parse_iso(s: str) -> float:
         # naive datetime 当 UTC 算（只用于排序，不影响语义）
         if dt.tzinfo is None:
             from datetime import timezone
+
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.timestamp()
     return 0.0
@@ -220,12 +244,14 @@ def _parse_iso(s: str) -> float:
 def _ts_from_name(name: str) -> float:
     """从 run_id（如 20261207T010000Z-q1-abcd）里抠时间戳。"""
     import re
+
     m = re.match(r"^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})", name)
     if not m:
         return 0.0
     y, mo, d, h, mi, s = (int(x) for x in m.groups())
     try:
         import calendar
+
         return float(calendar.timegm((y, mo, d, h, mi, s, 0, 0, 0)))
     except (ValueError, OverflowError):
         return 0.0
@@ -265,12 +291,15 @@ def list_artifacts(ctx: I.Context, run_id: str) -> list[dict]:
             r = json.loads(p.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             continue
-        out.append({
-            "type": r.get("type", ""), "title": r.get("title", ""),
-            "object_key": f"{run_id}/artifacts/{p.name}",
-            "bytes": p.stat().st_size,
-            "created_at": r.get("created_at", ""),
-        })
+        out.append(
+            {
+                "type": r.get("type", ""),
+                "title": r.get("title", ""),
+                "object_key": f"{run_id}/artifacts/{p.name}",
+                "bytes": p.stat().st_size,
+                "created_at": r.get("created_at", ""),
+            }
+        )
     return out
 
 
@@ -365,8 +394,9 @@ def isolation_self_check() -> dict:
         record_run(cb, "run-b", "q2", "plc", "fail")
         ra = list_runs(ca)
         rb = list_runs(cb)
-        out["runs_isolated"] = (len(ra) == 1 and ra[0]["run_id"] == "run-a"
-                                and len(rb) == 1 and rb[0]["run_id"] == "run-b")
+        out["runs_isolated"] = (
+            len(ra) == 1 and ra[0]["run_id"] == "run-a" and len(rb) == 1 and rb[0]["run_id"] == "run-b"
+        )
         # A 读 B 的 run_id 必须拿不到
         out["cross_tenant_run_blocked"] = get_run(ca, "run-b") is None
         out["cross_tenant_run_blocked_rev"] = get_run(cb, "run-a") is None
@@ -395,8 +425,7 @@ def isolation_self_check() -> dict:
         append_history(ca, {"task": "q1", "verdict": "pass"})
         append_history(cb, {"task": "q2", "verdict": "fail"})
         ha = read_history(ca)
-        out["history_isolated"] = (len(ha) == 1 and ha[0]["task"] == "q1"
-                                   and all(r.get("tenant_id") == ta for r in ha))
+        out["history_isolated"] = len(ha) == 1 and ha[0]["task"] == "q1" and all(r.get("tenant_id") == ta for r in ha)
 
         # 8. 审计隔离
         I.audit(ca, "accept", "q1")
@@ -416,6 +445,7 @@ def isolation_self_check() -> dict:
             d = ROOT / "out" / "tenants" / t
             if d.is_dir():
                 import shutil
+
                 shutil.rmtree(d, ignore_errors=True)
         out["cleaned"] = True
     except Exception as e:  # noqa: BLE001

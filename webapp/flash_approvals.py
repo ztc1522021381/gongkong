@@ -10,6 +10,7 @@
   5. DSH_AUTH=required 模式下强制职责分离（approved_by != requested_by）。
   6. 全流程 5 个节点写入审计表：flash_request / flash_approve / flash_deny / flash_consume / flash_result。
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -47,9 +48,7 @@ def validate_probe_serial(probe_serial: str | None) -> str:
     if not ps:
         return ""
     if not policy.PROBE_SERIAL_RE.fullmatch(ps):
-        raise PermissionError(
-            f"非法的探针序列号：{ps!r}（仅允许字母/数字/下划线/短横线，禁止空格与选项前缀 '-'）"
-        )
+        raise PermissionError(f"非法的探针序列号：{ps!r}（仅允许字母/数字/下划线/短横线，禁止空格与选项前缀 '-'）")
     return ps
 
 
@@ -183,6 +182,7 @@ def _ensure_table() -> None:
 
 def _remove_readonly_tree(path: Path) -> None:
     """删除包含只读快照文件的目录（Windows 上必须先清除只读位）。"""
+
     def _onexc(func, target, exc):  # noqa: ARG001
         try:
             os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
@@ -269,9 +269,7 @@ def consume_or_request(
     if not src.is_file():
         raise FileNotFoundError(f"待烧录文件不存在：{src}")
     if src.suffix.lower() not in policy.FIRMWARE_EXTS:
-        raise PermissionError(
-            f"仅允许对确切固件文件 {sorted(policy.FIRMWARE_EXTS)} 创建烧录审批，拒绝：{src.name}"
-        )
+        raise PermissionError(f"仅允许对确切固件文件 {sorted(policy.FIRMWARE_EXTS)} 创建烧录审批，拒绝：{src.name}")
 
     cur_digest = file_sha256(src)
     now = time.time()
@@ -296,7 +294,10 @@ def consume_or_request(
             rec = _row_to_dict(row)
             snap_p = Path(rec["snapshot_path"])
             if not snap_p.is_file() or file_sha256(snap_p) != rec["file_sha256"]:
-                c.execute("UPDATE flash_approvals SET status='denied', result_note='快照缺失或哈希不符' WHERE id=?", (rec["id"],))
+                c.execute(
+                    "UPDATE flash_approvals SET status='denied', result_note='快照缺失或哈希不符' WHERE id=?",
+                    (rec["id"],),
+                )
                 _audit_in_tx(c, tenant_id, requested_by, "flash_deny", rec["id"], "snapshot_corrupted")
                 raise_err = PermissionError("审批快照缺失或 SHA-256 校验失败，拒绝烧录")
             else:
@@ -308,7 +309,11 @@ def consume_or_request(
                     rec["status"] = "consumed"
                     rec["consumed_at"] = now
                     _audit_in_tx(
-                        c, tenant_id, requested_by, "flash_consume", rec["id"],
+                        c,
+                        tenant_id,
+                        requested_by,
+                        "flash_consume",
+                        rec["id"],
                         f"{action} snap={snap_p.name} sha={cur_digest[:16]}",
                     )
                     ret_tuple = (True, rec)
@@ -333,13 +338,30 @@ def consume_or_request(
                     " (id,tenant_id,action,source_path,snapshot_path,file_sha256,probe_serial,load_addr,"
                     "  expected_chip,requested_by,run_id,status,created_at,expires_at)"
                     " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (aid, tenant_id, action, str(src), str(snap_file), snap_sha, ps, la,
-                     (expected_chip_id or "").strip(), requested_by or "agent", run_id or "",
-                     "pending", now, now + APPROVAL_TTL_S),
+                    (
+                        aid,
+                        tenant_id,
+                        action,
+                        str(src),
+                        str(snap_file),
+                        snap_sha,
+                        ps,
+                        la,
+                        (expected_chip_id or "").strip(),
+                        requested_by or "agent",
+                        run_id or "",
+                        "pending",
+                        now,
+                        now + APPROVAL_TTL_S,
+                    ),
                 )
                 created = _row_to_dict(c.execute("SELECT * FROM flash_approvals WHERE id=?", (aid,)).fetchone())
                 _audit_in_tx(
-                    c, tenant_id, requested_by, "flash_request", aid,
+                    c,
+                    tenant_id,
+                    requested_by,
+                    "flash_request",
+                    aid,
                     f"{action} {src.name} sha={snap_sha[:16]} probe={ps or 'auto'}",
                 )
                 ret_tuple = (False, created)
@@ -406,8 +428,22 @@ def consume_or_request_action(
                     " (id,tenant_id,action,source_path,snapshot_path,file_sha256,probe_serial,load_addr,"
                     "  expected_chip,requested_by,run_id,status,created_at,expires_at)"
                     " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (aid, tenant_id, action, payload_desc[:200], "", digest, "", "",
-                     "", requested_by or "agent", run_id or "", "pending", now, now + APPROVAL_TTL_S),
+                    (
+                        aid,
+                        tenant_id,
+                        action,
+                        payload_desc[:200],
+                        "",
+                        digest,
+                        "",
+                        "",
+                        "",
+                        requested_by or "agent",
+                        run_id or "",
+                        "pending",
+                        now,
+                        now + APPROVAL_TTL_S,
+                    ),
                 )
                 created = _row_to_dict(c.execute("SELECT * FROM flash_approvals WHERE id=?", (aid,)).fetchone())
                 _audit_in_tx(c, tenant_id, requested_by, "action_request", aid, f"{action} sha={digest[:16]}")
@@ -423,8 +459,10 @@ def record_result(approval_id: str, tenant_id: str, user_id: str, ok: bool, note
     _ensure_table()
     with _rt.file_lock(_audit_lock_path()), I._LOCK, I._db() as c:
         c.execute("BEGIN IMMEDIATE")
-        c.execute("UPDATE flash_approvals SET result_note=? WHERE id=? AND tenant_id=?",
-                  ((note or "")[:500], approval_id, tenant_id))
+        c.execute(
+            "UPDATE flash_approvals SET result_note=? WHERE id=? AND tenant_id=?",
+            ((note or "")[:500], approval_id, tenant_id),
+        )
         _audit_in_tx(c, tenant_id, user_id, "flash_result", approval_id, f"ok={ok} {(note or '')[:200]}")
 
 
@@ -455,8 +493,7 @@ def approve(approval_id: str, *, tenant_id: str, user_id: str) -> dict[str, Any]
     with _rt.file_lock(_audit_lock_path()), I._LOCK, I._db() as c:
         c.execute("BEGIN IMMEDIATE")
         _expire_stale(c, now)
-        row = c.execute("SELECT * FROM flash_approvals WHERE id=? AND tenant_id=?",
-                        (approval_id, tenant_id)).fetchone()
+        row = c.execute("SELECT * FROM flash_approvals WHERE id=? AND tenant_id=?", (approval_id, tenant_id)).fetchone()
         if row is None:
             raise FileNotFoundError(f"审批单不存在：{approval_id}")
         rec = _row_to_dict(row)
@@ -476,7 +513,10 @@ def approve(approval_id: str, *, tenant_id: str, user_id: str) -> dict[str, Any]
                 c.execute("UPDATE flash_approvals SET status='denied' WHERE id=?", (approval_id,))
                 raise FileNotFoundError(f"审批快照文件缺失：{snap_raw or '(empty)'}")
             if file_sha256(snap_p) != rec["file_sha256"]:
-                c.execute("UPDATE flash_approvals SET status='denied', result_note='快照哈希不匹配' WHERE id=?", (approval_id,))
+                c.execute(
+                    "UPDATE flash_approvals SET status='denied', result_note='快照哈希不匹配' WHERE id=?",
+                    (approval_id,),
+                )
                 raise PermissionError("固件快照 SHA-256 校验失败，已拒绝该审批单")
         c.execute(
             "UPDATE flash_approvals SET status='approved', decided_by=?, decided_at=? WHERE id=?",
@@ -484,7 +524,11 @@ def approve(approval_id: str, *, tenant_id: str, user_id: str) -> dict[str, Any]
         )
         updated = _row_to_dict(c.execute("SELECT * FROM flash_approvals WHERE id=?", (approval_id,)).fetchone())
         _audit_in_tx(
-            c, tenant_id, user_id, "flash_approve", approval_id,
+            c,
+            tenant_id,
+            user_id,
+            "flash_approve",
+            approval_id,
             f"{updated['action']} snap={Path(updated['snapshot_path']).name} sha={updated['file_sha256'][:16]}",
         )
     return updated
@@ -497,8 +541,7 @@ def deny(approval_id: str, *, tenant_id: str, user_id: str) -> dict[str, Any]:
     _ensure_table()
     with _rt.file_lock(_audit_lock_path()), I._LOCK, I._db() as c:
         c.execute("BEGIN IMMEDIATE")
-        row = c.execute("SELECT * FROM flash_approvals WHERE id=? AND tenant_id=?",
-                        (approval_id, tenant_id)).fetchone()
+        row = c.execute("SELECT * FROM flash_approvals WHERE id=? AND tenant_id=?", (approval_id, tenant_id)).fetchone()
         if row is None:
             raise FileNotFoundError(f"审批单不存在：{approval_id}")
         rec = _row_to_dict(row)

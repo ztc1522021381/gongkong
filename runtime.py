@@ -6,6 +6,7 @@
   3. 墙钟超时
   4. 永不使用 shell=True
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -144,10 +145,17 @@ def attach_job(proc: subprocess.Popen, mem_bytes: int = 2 * 1024**3) -> tuple[An
             ]
 
         class IO_COUNTERS(ctypes.Structure):
-            _fields_ = [(n, ctypes.c_uint64) for n in (
-                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
-                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
-            )]
+            _fields_ = [
+                (n, ctypes.c_uint64)
+                for n in (
+                    "ReadOperationCount",
+                    "WriteOperationCount",
+                    "OtherOperationCount",
+                    "ReadTransferCount",
+                    "WriteTransferCount",
+                    "OtherTransferCount",
+                )
+            ]
 
         class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
             _fields_ = [

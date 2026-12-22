@@ -1,4 +1,5 @@
 """STM32 桌面工具链桥、Skills 加载与通用 MCP Client 集成测试。"""
+
 from __future__ import annotations
 
 import importlib.util
@@ -36,7 +37,7 @@ DB = _load_bridge()
 
 
 def _write_fake_mcp_server(path: Path) -> Path:
-    script = '''import json, sys
+    script = """import json, sys
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -67,7 +68,7 @@ for line in sys.stdin:
         continue
     sys.stdout.write(json.dumps(resp) + "\\n")
     sys.stdout.flush()
-'''
+"""
     path.write_text(script, encoding="utf-8")
     return path
 
@@ -83,14 +84,16 @@ def test_skills_discovered_and_injected_for_embedded():
 
 def test_mcp_stdio_client_and_manager_mount(tmp_path):
     srv = _write_fake_mcp_server(tmp_path / "fake_mcp.py")
-    cfg = MC.McpServerConfig.from_dict({
-        "id": "pyocd-debug",
-        "transport": "stdio",
-        "command": sys.executable,
-        "args": [str(srv)],
-        "enabled": True,
-        "blocked_tools": ["erase_all"],
-    })
+    cfg = MC.McpServerConfig.from_dict(
+        {
+            "id": "pyocd-debug",
+            "transport": "stdio",
+            "command": sys.executable,
+            "args": [str(srv)],
+            "enabled": True,
+            "blocked_tools": ["erase_all"],
+        }
+    )
     probe = MC.probe_mcp_server(cfg, strict_allowlist=False)
     assert probe["ok"] is True
     assert probe["total_tools"] == 2
@@ -119,11 +122,13 @@ def test_mcp_stdio_client_and_manager_mount(tmp_path):
 
 
 def test_mcp_probe_missing_binary_is_graceful():
-    cfg = MC.McpServerConfig.from_dict({
-        "id": "missing",
-        "command": "definitely_no_such_mcp_exe_12345",
-        "enabled": True,
-    })
+    cfg = MC.McpServerConfig.from_dict(
+        {
+            "id": "missing",
+            "command": "definitely_no_such_mcp_exe_12345",
+            "enabled": True,
+        }
+    )
     res = MC.probe_mcp_server(cfg)
     assert res["ok"] is False
     assert "找不到" in res["error"] or "No such file" in res["error"]
@@ -201,8 +206,10 @@ def test_desktop_bridge_scan_ext_guard_and_flash_gate(tmp_path):
 
 def test_keil_log_parser():
     log = (
-        r"..\Core\Src\main.c(42): error:  #20: identifier \"led\" is undefined" "\n"
-        r"../Core/Src/isr.c:18:3: warning: unused variable 'k'" "\n"
+        r"..\Core\Src\main.c(42): error:  #20: identifier \"led\" is undefined"
+        "\n"
+        r"../Core/Src/isr.c:18:3: warning: unused variable 'k'"
+        "\n"
         "Program Size: Code=12480 RO-data=420 RW-data=36 ZI-data=1640\n"
     )
     parsed = DB._parse_keil_log(log)
@@ -216,14 +223,17 @@ def test_keil_log_parser():
 def test_api_mcp_config_roundtrip(tmp_path, monkeypatch):
     (tmp_path / "directions" / "embedded" / "skills" / "s1").mkdir(parents=True)
     (tmp_path / "directions" / "embedded" / "skills" / "s1" / "SKILL.md").write_text(
-        "---\nname: s1\ndescription: d1\n---\nbody\n", encoding="utf-8",
+        "---\nname: s1\ndescription: d1\n---\nbody\n",
+        encoding="utf-8",
     )
     monkeypatch.setattr(api, "ROOT", tmp_path)
-    saved = api.mcp_config_save({
-        "direction": "embedded",
-        "servers": [{"id": "openocd", "command": "uvx", "args": ["openocd-mcp"], "enabled": True}],
-        "bridge": {"enabled": True, "allow_flash": False, "allowed_roots": [str(tmp_path)]},
-    })
+    saved = api.mcp_config_save(
+        {
+            "direction": "embedded",
+            "servers": [{"id": "openocd", "command": "uvx", "args": ["openocd-mcp"], "enabled": True}],
+            "bridge": {"enabled": True, "allow_flash": False, "allowed_roots": [str(tmp_path)]},
+        }
+    )
     assert saved["bridge"]["enabled"] is True
     assert len(saved["servers"]) == 1
     assert saved["skills"][0]["id"] == "s1"
@@ -239,9 +249,18 @@ def test_runner_finalize_embedded_states():
         tool_calls_total = 3
 
     verdict, reasons, _, _, _, _, pkg, arts = runner._finalize_embedded_run(
-        task_id="q1", started=100.0, started_iso="2026-12-13T00:00:00+0800",
-        timed_out=False, text="已完成 Keil 编译", ag=_DummyAg(),
-        emb_state={"pio_data": None, "logs": ["[keil_build] OK: 0 errors"], "files": {"main.c": "int main(){}"}, "tool_errors": []},
+        task_id="q1",
+        started=100.0,
+        started_iso="2026-12-13T00:00:00+0800",
+        timed_out=False,
+        text="已完成 Keil 编译",
+        ag=_DummyAg(),
+        emb_state={
+            "pio_data": None,
+            "logs": ["[keil_build] OK: 0 errors"],
+            "files": {"main.c": "int main(){}"},
+            "tool_errors": [],
+        },
         direction_id="embedded",
     )
     assert verdict == "undetermined"
@@ -254,13 +273,15 @@ def test_mcp_stdio_blocks_shell_and_bridge_handles_cp1252():
     import os
     import subprocess
 
-    bad_cfg = MC.McpServerConfig.from_dict({
-        "id": "shell-bad",
-        "transport": "stdio",
-        "command": "cmd.exe" if sys.platform == "win32" else "sh",
-        "args": ["/c", "echo hi"] if sys.platform == "win32" else ["-c", "echo hi"],
-        "enabled": True,
-    })
+    bad_cfg = MC.McpServerConfig.from_dict(
+        {
+            "id": "shell-bad",
+            "transport": "stdio",
+            "command": "cmd.exe" if sys.platform == "win32" else "sh",
+            "args": ["/c", "echo hi"] if sys.platform == "win32" else ["-c", "echo hi"],
+            "enabled": True,
+        }
+    )
     res = MC.probe_mcp_server(bad_cfg)
     assert res["ok"] is False
     assert "禁止" in res["error"]

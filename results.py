@@ -22,6 +22,7 @@
 新增类型必须同时加到这里、web/js/renderers.js 和 tests/test_results.py 三处，
 否则前端拿不到渲染器，会显示成原始 JSON。
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -31,8 +32,16 @@ import time
 from pathlib import Path
 
 TYPES = (
-    "markdown", "code", "diff", "table", "timeseries",
-    "verdict", "acceptance", "file", "log", "diagram",
+    "markdown",
+    "code",
+    "diff",
+    "table",
+    "timeseries",
+    "verdict",
+    "acceptance",
+    "file",
+    "log",
+    "diagram",
 )
 
 # 每种类型的必填字段。缺字段的结果不接收 —— 宁可报错，不要让前端猜。
@@ -53,8 +62,11 @@ REQUIRED = {
 DIAGRAM_FORMATS = ("mermaid", "svg")
 
 # 服务端净化：SVG 里能执行脚本的标签与属性一律去掉
-_SVG_DANGEROUS = re.compile(r"<\s*(script|foreignObject|iframe|object|embed|link|meta)\b[^>]*>.*?<\s*/\s*\1\s*>|"
-                            r"<\s*(script|foreignObject|iframe|object|embed|link|meta)\b[^>]*/?\s*>", re.I | re.S)
+_SVG_DANGEROUS = re.compile(
+    r"<\s*(script|foreignObject|iframe|object|embed|link|meta)\b[^>]*>.*?<\s*/\s*\1\s*>|"
+    r"<\s*(script|foreignObject|iframe|object|embed|link|meta)\b[^>]*/?\s*>",
+    re.I | re.S,
+)
 _SVG_ON_ATTR = re.compile(r"\son[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
 _SVG_HREF = re.compile(r"\s(xlink:href|href)\s*=\s*(\"javascript:[^\"]*\"|'javascript:[^']*'|javascript:[^\s>]+)", re.I)
 
@@ -153,12 +165,15 @@ def list_artifacts(root: Path, session_id: str, run_id: str) -> list[dict]:
             continue
         if not isinstance(r, dict) or r.get("type") not in TYPES:
             continue
-        out.append({
-            "type": r["type"], "title": r.get("title", ""),
-            "object_key": str(p.relative_to(Path(root))).replace("\\", "/"),
-            "bytes": p.stat().st_size,
-            "created_at": r.get("created_at", ""),
-        })
+        out.append(
+            {
+                "type": r["type"],
+                "title": r.get("title", ""),
+                "object_key": str(p.relative_to(Path(root))).replace("\\", "/"),
+                "bytes": p.stat().st_size,
+                "created_at": r.get("created_at", ""),
+            }
+        )
     return out
 
 
@@ -189,29 +204,60 @@ def plc_artifacts(
     """一次 PLC 运行产出的全部结果。方向包只产出这些类型，不碰前端。"""
     out: list[dict] = []
     if source:
-        out.append(make("code", "ST 源码", language="iecst", path=code_path or f"projects/{task_id}/main.st",
-                        content=source))
+        out.append(
+            make("code", "ST 源码", language="iecst", path=code_path or f"projects/{task_id}/main.st", content=source)
+        )
     pts = spec.get("points") or []
     if pts:
-        out.append(make("table", "点表",
-                        columns=["tag", "addr", "dir", "type", "cn"],
-                        rows=[[p.get("tag"), p.get("addr"), p.get("dir"), p.get("type"), p.get("cn")] for p in pts],
-                        caption=f"{len(pts)} 个点"))
+        out.append(
+            make(
+                "table",
+                "点表",
+                columns=["tag", "addr", "dir", "type", "cn"],
+                rows=[[p.get("tag"), p.get("addr"), p.get("dir"), p.get("type"), p.get("cn")] for p in pts],
+                caption=f"{len(pts)} 个点",
+            )
+        )
     if trace:
         sv = spec.get("state_var", "state")
         tags = [p.get("tag") for p in pts][:12]
-        out.append(make("timeseries", "扫描周期轨迹",
-                        x=[t.get("cycle") for t in trace],
-                        series=[{"name": tg, "values": [t["state"].get(tg) for t in trace]}
-                                for tg in tags if tg and any(t["state"].get(tg) is not None for t in trace)],
-                        time_base={"kind": "scan_cycle", "scan_ms": spec.get("scan_ms", 10),
-                                   "note": "持续时间按 scan_ms×周期数换算，不是操作系统墙钟"},
-                        state_series=[[t.get("cycle"), t["state"].get(sv)] for t in trace]))
+        out.append(
+            make(
+                "timeseries",
+                "扫描周期轨迹",
+                x=[t.get("cycle") for t in trace],
+                series=[
+                    {"name": tg, "values": [t["state"].get(tg) for t in trace]}
+                    for tg in tags
+                    if tg and any(t["state"].get(tg) is not None for t in trace)
+                ],
+                time_base={
+                    "kind": "scan_cycle",
+                    "scan_ms": spec.get("scan_ms", 10),
+                    "note": "持续时间按 scan_ms×周期数换算，不是操作系统墙钟",
+                },
+                state_series=[[t.get("cycle"), t["state"].get(sv)] for t in trace],
+            )
+        )
     out.append(make("verdict", "结论", verdict=verdict, reasons=list(reasons), rules=list(rules)))
-    out.append(make("acceptance", "验收包",
-                    acceptance_id=acceptance.get("run_id", ""),
-                    summary={k: acceptance.get(k) for k in
-                             ("verdict", "verdict_cn", "verdict_reason", "rules_summary",
-                              "rules_declared", "content_sha256", "acceptance_version")},
-                    path=acceptance.get("_path", "")))
+    out.append(
+        make(
+            "acceptance",
+            "验收包",
+            acceptance_id=acceptance.get("run_id", ""),
+            summary={
+                k: acceptance.get(k)
+                for k in (
+                    "verdict",
+                    "verdict_cn",
+                    "verdict_reason",
+                    "rules_summary",
+                    "rules_declared",
+                    "content_sha256",
+                    "acceptance_version",
+                )
+            },
+            path=acceptance.get("_path", ""),
+        )
+    )
     return out

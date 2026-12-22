@@ -9,6 +9,7 @@
 - 没有 acceptance_version 的旧行是旧口径（bool(ran) 驱动通过），显式标为
   「旧口径，不可用于验收」，也不计入新通过率。
 """
+
 from __future__ import annotations
 
 import json
@@ -55,8 +56,20 @@ def compute_stats(rows: list[dict]) -> dict:
     by_task: dict[str, dict] = {}
     for r in verified:
         k = r.get("task", "?")
-        s = by_task.setdefault(k, {"runs": 0, "pass": 0, "fail": 0, "undetermined": 0, "legacy": 0,
-                                   "secs": [], "turns": [], "tools": [], "faults": 0})
+        s = by_task.setdefault(
+            k,
+            {
+                "runs": 0,
+                "pass": 0,
+                "fail": 0,
+                "undetermined": 0,
+                "legacy": 0,
+                "secs": [],
+                "turns": [],
+                "tools": [],
+                "faults": 0,
+            },
+        )
         s["runs"] += 1
         s[row_verdict(r)] += 1
         s["secs"].append(r.get("seconds") or 0)

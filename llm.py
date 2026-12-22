@@ -6,6 +6,7 @@
   这样 agent loop 完全不关心厂商。
 - 支持中断：AbortSignal 一路传到底。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -51,8 +52,7 @@ class LlmConfig:
         key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
         if not key:
             raise RuntimeError(
-                "缺少 DEEPSEEK_API_KEY。请复制 .env.example 为 .env 并填入你的 key，"
-                "或在环境变量中设置。"
+                "缺少 DEEPSEEK_API_KEY。请复制 .env.example 为 .env 并填入你的 key，或在环境变量中设置。"
             )
         return cls(
             api_key=key,
@@ -245,8 +245,8 @@ class DeepSeekStream:
         self.client = AsyncOpenAI(
             api_key=cfg.api_key,
             base_url=cfg.base_url,
-            timeout=500.0,   # 本地 proxy 上游是 dsh headless，单轮正常 40-90s
-            max_retries=0,   # 重试交给 agent 层，避免 3×150s 吃掉一次演示
+            timeout=500.0,  # 本地 proxy 上游是 dsh headless，单轮正常 40-90s
+            max_retries=0,  # 重试交给 agent 层，避免 3×150s 吃掉一次演示
             default_headers=_proxy_headers(cfg.base_url),
         )
 
@@ -279,7 +279,7 @@ class DeepSeekStream:
             except (APITimeoutError, APIConnectionError) as exc:
                 if attempt == 2:
                     raise
-                delay = 2 * (2 ** attempt)
+                delay = 2 * (2**attempt)
                 sys.stderr.write(f"[llm] 上游超时，{delay}s 后重试（{attempt + 1}/2）：{type(exc).__name__}\n")
                 await asyncio.sleep(delay)
         if stream is None:
@@ -376,8 +376,11 @@ def complete(cfg: LlmConfig, messages: list[dict], max_tokens: int | None = None
         # 上游偶发返回空正文（内容落在 reasoning_content 或直接为空）：空了就等 2 秒再试一次
         for attempt in range(2):
             r = await client.chat.completions.create(
-                model=cfg.model, messages=messages, temperature=cfg.temperature,
-                max_tokens=max_tokens or cfg.max_tokens, stream=False,
+                model=cfg.model,
+                messages=messages,
+                temperature=cfg.temperature,
+                max_tokens=max_tokens or cfg.max_tokens,
+                stream=False,
             )
             if not r.choices:
                 continue
@@ -410,11 +413,23 @@ def test_connection(cfg: LlmConfig, timeout: float = 20.0) -> dict:
     t0 = time.perf_counter()
 
     async def go():
-        r = await client.chat.completions.create(model=cfg.model, messages=[{"role": "user", "content": "只回复两个字：在线"}], max_tokens=8, temperature=0)
+        r = await client.chat.completions.create(
+            model=cfg.model, messages=[{"role": "user", "content": "只回复两个字：在线"}], max_tokens=8, temperature=0
+        )
         return (r.choices[0].message.content or "").strip() if r.choices else ""
 
     try:
         reply = asyncio.run(go())
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": f"{type(e).__name__}: {str(e)[:160]}", "ms": round((time.perf_counter() - t0) * 1000)}
-    return {"ok": True, "reply": reply[:40], "ms": round((time.perf_counter() - t0) * 1000), "model": cfg.model, "base_url": cfg.base_url}
+        return {
+            "ok": False,
+            "error": f"{type(e).__name__}: {str(e)[:160]}",
+            "ms": round((time.perf_counter() - t0) * 1000),
+        }
+    return {
+        "ok": True,
+        "reply": reply[:40],
+        "ms": round((time.perf_counter() - t0) * 1000),
+        "model": cfg.model,
+        "base_url": cfg.base_url,
+    }

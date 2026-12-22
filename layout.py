@@ -11,6 +11,7 @@ matching codegen) and names come from declaration order in the source.
 Every FUNCTION_BLOCK carries a leading vtable pointer with no ST counterpart;
 binding skips those slots.
 """
+
 from __future__ import annotations
 
 import re
@@ -69,9 +70,7 @@ class PouLayout:
             head, _, tail = str(name).partition(".")
             f = by_name.get(head)
             if f is None:
-                raise KeyError(
-                    f"{self.name} has no variable {name!r}; available: {sorted(by_name)}"
-                )
+                raise KeyError(f"{self.name} has no variable {name!r}; available: {sorted(by_name)}")
             if tail:
                 if f.nested is None:
                     raise KeyError(f"{self.name}.{head} is not a function block")
@@ -85,10 +84,14 @@ class PouLayout:
             else:
                 coerced = int(value)
                 limits = {
-                    "b": (-128, 127), "B": (0, 255),
-                    "h": (-32768, 32767), "H": (0, 65535),
-                    "i": (-2147483648, 2147483647), "I": (0, 4294967295),
-                    "q": (-9223372036854775808, 9223372036854775807), "Q": (0, 18446744073709551615),
+                    "b": (-128, 127),
+                    "B": (0, 255),
+                    "h": (-32768, 32767),
+                    "H": (0, 65535),
+                    "i": (-2147483648, 2147483647),
+                    "I": (0, 4294967295),
+                    "q": (-9223372036854775808, 9223372036854775807),
+                    "Q": (0, 18446744073709551615),
                 }
                 if f.code in limits:
                     lo, hi = limits[f.code]
@@ -119,9 +122,7 @@ def _split_types(body: str) -> list[str]:
 def parse_layouts(ir_text: str, module: llvm.ModuleRef, td: llvm.TargetData) -> dict[str, PouLayout]:
     struct_bodies = {m.group(1): _split_types(m.group(2)) for m in _STRUCT_RE.finditer(ir_text)}
     defined = set(_DEFINE_RE.findall(ir_text))
-    pou_to_struct = {
-        pou: sname for pou, sname in _INSTANCE_RE.findall(ir_text) if pou in defined
-    }
+    pou_to_struct = {pou: sname for pou, sname in _INSTANCE_RE.findall(ir_text) if pou in defined}
 
     def build(struct_name: str, pou_name: str, seen: frozenset[str]) -> PouLayout | None:
         if struct_name in seen:
@@ -224,9 +225,7 @@ def bind_names(layout: PouLayout, ordered_names: list[str], ordered_types: list[
     elif len(ordered_names) == len(layout.fields):
         targets = layout.fields
     else:
-        raise ValueError(
-            f"{layout.name}: {len(ordered_names)} ST vars vs {len(layout.fields)} IR members"
-        )
+        raise ValueError(f"{layout.name}: {len(ordered_names)} ST vars vs {len(layout.fields)} IR members")
     types = ordered_types or [""] * len(ordered_names)
     for f, n, t in zip(targets, ordered_names, types, strict=False):
         f.name = n

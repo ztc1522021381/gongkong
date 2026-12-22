@@ -13,6 +13,7 @@
       3) 授权目录隔离（COMSOL_ALLOWED_ROOTS），防止越权访问工作区外文件
   - 诚实边界：本机未安装 COMSOL 或 Python mph 库时明确报错并给出安装指引，绝不伪造仿真数据。
 """
+
 from __future__ import annotations
 
 import atexit
@@ -122,8 +123,13 @@ def probe_comsol_environment() -> dict[str, Any]:
         comsol_batch = shutil.which("comsolbatch.exe") or shutil.which("comsolbatch")
 
     if not comsol_exe or not comsol_batch:
-        for base in (Path("C:/Program Files/COMSOL"), Path("D:/Program Files/COMSOL"),
-                     Path("E:/Program Files/COMSOL"), Path("C:/COMSOL"), Path("D:/COMSOL")):
+        for base in (
+            Path("C:/Program Files/COMSOL"),
+            Path("D:/Program Files/COMSOL"),
+            Path("E:/Program Files/COMSOL"),
+            Path("C:/COMSOL"),
+            Path("D:/COMSOL"),
+        ):
             if not base.is_dir():
                 continue
             for ver_dir in sorted(base.glob("COMSOL*"), reverse=True):
@@ -169,6 +175,7 @@ class _MphSession:
                 "请先安装 COMSOL Multiphysics，并在当前 Python 环境执行：pip install mph"
             )
         import mph  # type: ignore[import-not-found]
+
         return mph
 
     def client(self) -> Any:
@@ -182,9 +189,7 @@ class _MphSession:
         try:
             self._client = mph.start(**kwargs)
         except Exception as e:  # noqa: BLE001
-            raise RuntimeError(
-                f"启动 COMSOL MPh 内核失败（请确认本机已安装 COMSOL 且许可有效）：{e}"
-            ) from e
+            raise RuntimeError(f"启动 COMSOL MPh 内核失败（请确认本机已安装 COMSOL 且许可有效）：{e}") from e
         return self._client
 
     def load_model(self, path: Path, reload: bool = False) -> Any:
@@ -284,8 +289,9 @@ def _read_selection_info(sel_obj: Any) -> dict[str, Any]:
     return info
 
 
-def _apply_selection(sel_obj: Any, *, named: str | None = None, entities: list[int] | None = None,
-                     all_entities: bool = False) -> None:
+def _apply_selection(
+    sel_obj: Any, *, named: str | None = None, entities: list[int] | None = None, all_entities: bool = False
+) -> None:
     if sel_obj is None:
         return
     if all_entities and hasattr(sel_obj, "all"):
@@ -521,8 +527,10 @@ def tool_list_selections(args: dict[str, Any]) -> dict[str, Any]:
 
     selections: list[dict[str, Any]] = []
     # 组件级选择与全局选择都采集
-    for scope_name, container in (("component", _jcall(lambda: comp.selection())),
-                                  ("global", _jcall(lambda: jmodel.selection()))):
+    for scope_name, container in (
+        ("component", _jcall(lambda: comp.selection())),
+        ("global", _jcall(lambda: jmodel.selection())),
+    ):
         if container is None:
             continue
         for stag in _jtags(container):
@@ -538,11 +546,13 @@ def tool_list_selections(args: dict[str, Any]) -> dict[str, Any]:
     mat_container = _jcall(lambda: comp.material())
     for mtag in _jtags(mat_container):
         mat = mat_container.get(mtag) if hasattr(mat_container, "get") else mat_container(mtag)
-        materials.append({
-            "tag": mtag,
-            "label": _jcall(lambda x=mat: _jstr(x.label())) or mtag,
-            "selection": _read_selection_info(_jcall(lambda x=mat: x.selection())),
-        })
+        materials.append(
+            {
+                "tag": mtag,
+                "label": _jcall(lambda x=mat: _jstr(x.label())) or mtag,
+                "selection": _read_selection_info(_jcall(lambda x=mat: x.selection())),
+            }
+        )
 
     geoms: dict[str, Any] = {}
     geom_container = _jcall(lambda: comp.geom())
@@ -580,7 +590,7 @@ def tool_set_parameters(args: dict[str, Any]) -> dict[str, Any]:
     path = _resolve_authorized_path(str(args.get("model_path") or ""), must_exist=True)
     updates = args.get("parameters")
     if not isinstance(updates, dict) or not updates:
-        raise ValueError("parameters 必须是非空对象，例如 {\"V0\": \"5[V]\"}")
+        raise ValueError('parameters 必须是非空对象，例如 {"V0": "5[V]"}')
     save_raw = str(args.get("save_path") or "").strip()
     save_path = _resolve_authorized_path(save_raw, must_exist=False) if save_raw else None
     model = _SESSION.load_model(path)
@@ -615,21 +625,25 @@ def tool_inspect_physics(args: dict[str, Any]) -> dict[str, Any]:
         f_container = _jcall(lambda x=pnode: x.feature())
         for ftag in _jtags(f_container):
             fnode = f_container.get(ftag) if hasattr(f_container, "get") else f_container(ftag)
-            feats.append({
-                "tag": ftag,
-                "label": _jcall(lambda x=fnode: _jstr(x.label())) or ftag,
-                "type": _jcall(lambda x=fnode: _jstr(x.getType())) or "",
-                "active": _jcall(lambda x=fnode: bool(x.isActive()), True),
-                "selection": _read_selection_info(_jcall(lambda x=fnode: x.selection())),
-                "properties": _read_feature_props(fnode),
-            })
-        phys_list.append({
-            "tag": ptag,
-            "label": _jcall(lambda x=pnode: _jstr(x.label())) or ptag,
-            "type": _jcall(lambda x=pnode: _jstr(x.getType())) or "",
-            "selection": _read_selection_info(_jcall(lambda x=pnode: x.selection())),
-            "features": feats,
-        })
+            feats.append(
+                {
+                    "tag": ftag,
+                    "label": _jcall(lambda x=fnode: _jstr(x.label())) or ftag,
+                    "type": _jcall(lambda x=fnode: _jstr(x.getType())) or "",
+                    "active": _jcall(lambda x=fnode: bool(x.isActive()), True),
+                    "selection": _read_selection_info(_jcall(lambda x=fnode: x.selection())),
+                    "properties": _read_feature_props(fnode),
+                }
+            )
+        phys_list.append(
+            {
+                "tag": ptag,
+                "label": _jcall(lambda x=pnode: _jstr(x.label())) or ptag,
+                "type": _jcall(lambda x=pnode: _jstr(x.getType())) or "",
+                "selection": _read_selection_info(_jcall(lambda x=pnode: x.selection())),
+                "features": feats,
+            }
+        )
     return {"model_path": str(path), "component": comp_tag, "physics": phys_list}
 
 
@@ -656,7 +670,9 @@ def tool_set_physics_feature(args: dict[str, Any]) -> dict[str, Any]:
     if feat_tag not in _jtags(f_container):
         ftype = str(args.get("feature_type") or "").strip()
         if not ftype:
-            raise ValueError(f"特征 {feat_tag!r} 不存在，新建时必须传 feature_type（如 'Coil' / 'PeriodicCondition' / 'MagneticInsulation'）")
+            raise ValueError(
+                f"特征 {feat_tag!r} 不存在，新建时必须传 feature_type（如 'Coil' / 'PeriodicCondition' / 'MagneticInsulation'）"
+            )
         fdim = int(args.get("dimension") if args.get("dimension") is not None else 2)
         fnode = f_container.create(feat_tag, ftype, fdim)
         created = True
@@ -788,18 +804,22 @@ def tool_inspect_mesh(args: dict[str, Any]) -> dict[str, Any]:
         f_container = _jcall(lambda x=mnode: x.feature())
         for ftag in _jtags(f_container):
             fnode = f_container.get(ftag) if hasattr(f_container, "get") else f_container(ftag)
-            feats.append({
-                "tag": ftag,
-                "label": _jcall(lambda x=fnode: _jstr(x.label())) or ftag,
-                "type": _jcall(lambda x=fnode: _jstr(x.getType())) or "",
-                "selection": _read_selection_info(_jcall(lambda x=fnode: x.selection())),
-                "properties": _read_feature_props(fnode),
-            })
-        meshes.append({
-            "tag": mtag,
-            "stats": _collect_mesh_stats(mnode),
-            "features": feats,
-        })
+            feats.append(
+                {
+                    "tag": ftag,
+                    "label": _jcall(lambda x=fnode: _jstr(x.label())) or ftag,
+                    "type": _jcall(lambda x=fnode: _jstr(x.getType())) or "",
+                    "selection": _read_selection_info(_jcall(lambda x=fnode: x.selection())),
+                    "properties": _read_feature_props(fnode),
+                }
+            )
+        meshes.append(
+            {
+                "tag": mtag,
+                "stats": _collect_mesh_stats(mnode),
+                "features": feats,
+            }
+        )
     return {"model_path": str(path), "component": comp_tag, "meshes": meshes}
 
 
@@ -1051,9 +1071,7 @@ def tool_export(args: dict[str, Any]) -> dict[str, Any]:
     path = _resolve_authorized_path(str(args.get("model_path") or ""), must_exist=True)
     out_path = _resolve_authorized_path(str(args.get("output_path") or ""), must_exist=False)
     if out_path.suffix.lower() not in _EXPORT_EXTS:
-        raise PermissionError(
-            f"禁止导出不支持的文件扩展名 {out_path.suffix!r}（仅允许 {sorted(_EXPORT_EXTS)}）"
-        )
+        raise PermissionError(f"禁止导出不支持的文件扩展名 {out_path.suffix!r}（仅允许 {sorted(_EXPORT_EXTS)}）")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     export_name = str(args.get("export_name") or "").strip() or None
     model = _SESSION.load_model(path)
@@ -1084,7 +1102,10 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "subdir": {"type": "string", "description": "可选子目录（必须在授权目录内）"},
-                "include_cad": {"type": "boolean", "description": "是否同时扫描 .sldprt/.sldasm/.step/.x_t 等 CAD 文件，默认 true"},
+                "include_cad": {
+                    "type": "boolean",
+                    "description": "是否同时扫描 .sldprt/.sldasm/.step/.x_t 等 CAD 文件，默认 true",
+                },
                 "max_results": {"type": "integer", "description": "最多返回条数，默认 50"},
             },
         },
@@ -1158,7 +1179,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "model_path": {"type": "string", "description": "源 .mph 文件路径"},
-                "parameters": {"type": "object", "description": "要设置的参数键值，如 {\"I0\": \"15[A]\"}"},
+                "parameters": {"type": "object", "description": '要设置的参数键值，如 {"I0": "15[A]"}'},
                 "save_path": {"type": "string", "description": "可选保存路径（必须在授权目录内）"},
             },
             "required": ["model_path", "parameters"],
@@ -1190,11 +1211,18 @@ TOOLS: list[dict[str, Any]] = [
                 "component": {"type": "string", "description": "可选组件 tag"},
                 "physics_tag": {"type": "string", "description": "物理场 tag，如 'mf' / 'rmm'"},
                 "feature_tag": {"type": "string", "description": "特征节点 tag，如 'coil1' / 'mi1' / 'pc1'"},
-                "feature_type": {"type": "string", "description": "新建特征时的 COMSOL 类型名，如 'Coil' / 'PeriodicCondition'"},
+                "feature_type": {
+                    "type": "string",
+                    "description": "新建特征时的 COMSOL 类型名，如 'Coil' / 'PeriodicCondition'",
+                },
                 "dimension": {"type": "integer", "description": "新建特征适用维度（域=3或2，边界=2或1）"},
                 "active": {"type": "boolean", "description": "可选启用或禁用该特征"},
                 "selection_named": {"type": "string", "description": "绑定的 Named Selection 名称"},
-                "selection_entities": {"type": "array", "items": {"type": "integer"}, "description": "显式实体编号列表"},
+                "selection_entities": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "显式实体编号列表",
+                },
                 "selection_all": {"type": "boolean", "description": "是否绑定全部实体"},
                 "properties": {"type": "object", "description": "要设置的特征属性键值"},
                 "save_path": {"type": "string", "description": "可选保存 .mph 路径"},
@@ -1216,7 +1244,10 @@ TOOLS: list[dict[str, Any]] = [
                 "selection_named": {"type": "string", "description": "可选绑定的 Named Selection"},
                 "selection_entities": {"type": "array", "items": {"type": "integer"}, "description": "可选实体编号"},
                 "selection_all": {"type": "boolean", "description": "是否绑定全部域"},
-                "properties": {"type": "object", "description": "材料属性键值，如 {\"electricconductivity\": \"5.998e7[S/m]\"}"},
+                "properties": {
+                    "type": "object",
+                    "description": '材料属性键值，如 {"electricconductivity": "5.998e7[S/m]"}',
+                },
                 "save_path": {"type": "string", "description": "可选保存路径"},
             },
             "required": ["model_path", "material_tag"],
@@ -1247,9 +1278,16 @@ TOOLS: list[dict[str, Any]] = [
                 "model_path": {"type": "string", "description": ".mph 文件路径"},
                 "component": {"type": "string", "description": "可选组件 tag"},
                 "mesh_tag": {"type": "string", "description": "网格 tag，默认第一个网格或 mesh1"},
-                "size_tag": {"type": "string", "description": "尺寸特征 tag，默认 'size'（局部加密可传 'size_airgap' 等）"},
+                "size_tag": {
+                    "type": "string",
+                    "description": "尺寸特征 tag，默认 'size'（局部加密可传 'size_airgap' 等）",
+                },
                 "selection_named": {"type": "string", "description": "局部加密绑定的 Named Selection，如 'airgap'"},
-                "selection_entities": {"type": "array", "items": {"type": "integer"}, "description": "局部加密显式实体编号"},
+                "selection_entities": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "局部加密显式实体编号",
+                },
                 "selection_geom_level": {"type": "integer", "description": "局部选区维度（3=域，2=边界，1=边）"},
                 "hpreset": {"type": "integer", "description": "预设精细度 1(极细化)~9(极粗化)，5=常规"},
                 "hmax": {"type": "string", "description": "最大单元尺寸，如 '0.5[mm]'"},
@@ -1273,7 +1311,10 @@ TOOLS: list[dict[str, Any]] = [
                 "model_path": {"type": "string", "description": ".mph 文件路径"},
                 "study": {"type": "string", "description": "可选研究名称，如 'Study 1'"},
                 "save_path": {"type": "string", "description": "求解后可选保存路径"},
-                "mode": {"type": "string", "description": "'batch'（默认，可硬终止）或 'mph'（需 COMSOL_ALLOW_INPROCESS_SOLVE=1）"},
+                "mode": {
+                    "type": "string",
+                    "description": "'batch'（默认，可硬终止）或 'mph'（需 COMSOL_ALLOW_INPROCESS_SOLVE=1）",
+                },
                 "build_geometry": {"type": "boolean", "description": "是否先构建几何，默认 true"},
                 "build_mesh": {"type": "boolean", "description": "是否先划分网格，默认 true"},
                 "reload": {"type": "boolean", "description": "是否强制重新加载模型"},

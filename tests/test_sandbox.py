@@ -2,6 +2,7 @@
 
 单人自用也要沙箱：同一个人开两个标签页跑同一个项目会互相覆盖 agent.st。
 """
+
 from __future__ import annotations
 
 import time
@@ -72,7 +73,8 @@ def test_two_sandboxes_do_not_share(_tmp_root):
     assert a.path != b.path
     assert a.read("agent.st") == "A"
     assert b.read("agent.st") == "B"
-    a.destroy(); b.destroy()
+    a.destroy()
+    b.destroy()
 
 
 def test_same_run_id_still_gets_distinct_dirs(_tmp_root):
@@ -80,7 +82,8 @@ def test_same_run_id_still_gets_distinct_dirs(_tmp_root):
     a = SB.Sandbox("same", _tmp_root).create()
     b = SB.Sandbox("same", _tmp_root).create()
     assert a.path != b.path
-    a.destroy(); b.destroy()
+    a.destroy()
+    b.destroy()
 
 
 # ------------------------------------------------------------ 越界 -------
@@ -203,6 +206,7 @@ def test_cleanup_orphans_only_removes_old(_tmp_root):
     fresh = SB.Sandbox("fresh", _tmp_root).create()
     stale = SB.Sandbox("stale", _tmp_root).create()
     import os
+
     old = time.time() - 10 * 3600
     os.utime(stale.path, (old, old))
     r = SB.cleanup_orphans(max_age_s=6 * 3600)
@@ -259,13 +263,31 @@ def test_source_files_include_source_code(_tmp_root):
 def test_self_check_passes():
     r = SB.self_check()
     assert r["ok"], r
-    for k in ("created", "under_sandbox_root", "main_copied", "spec_copied",
-              "lib_copied", "source_untouched", "isolated", "traversal_blocked",
-              "exists_traversal_blocked", "archived", "archive_outside_sandbox",
-              "archive_missing_is_none", "destroyed", "double_destroy_safe",
-              "ctx_entered", "ctx_destroyed", "ctx_destroys_on_exception",
-              "keep_survives", "escape_blocked", "orphan_keeps_fresh",
-              "orphan_removes_stale", "orphan_removed_count", "cleaned"):
+    for k in (
+        "created",
+        "under_sandbox_root",
+        "main_copied",
+        "spec_copied",
+        "lib_copied",
+        "source_untouched",
+        "isolated",
+        "traversal_blocked",
+        "exists_traversal_blocked",
+        "archived",
+        "archive_outside_sandbox",
+        "archive_missing_is_none",
+        "destroyed",
+        "double_destroy_safe",
+        "ctx_entered",
+        "ctx_destroyed",
+        "ctx_destroys_on_exception",
+        "keep_survives",
+        "escape_blocked",
+        "orphan_keeps_fresh",
+        "orphan_removes_stale",
+        "orphan_removed_count",
+        "cleaned",
+    ):
         assert r[k] is True, f"{k} = {r.get(k)}"
 
 
@@ -274,6 +296,5 @@ def test_self_check_leaves_no_residue(tmp_path, monkeypatch):
     monkeypatch.setattr(SB, "ROOT", tmp_path)
     SB.self_check()
     if SB.SANDBOX_ROOT.is_dir():
-        leftovers = [d.name for d in SB.SANDBOX_ROOT.iterdir()
-                     if d.name.startswith(("check-", "fresh-", "stale-"))]
+        leftovers = [d.name for d in SB.SANDBOX_ROOT.iterdir() if d.name.startswith(("check-", "fresh-", "stale-"))]
         assert not leftovers, f"自检留下残留：{leftovers}"

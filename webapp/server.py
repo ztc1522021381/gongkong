@@ -3,6 +3,7 @@
 写请求（POST）统一过 security.check_write；/api/run 有副作用，GET 也要过 check_read。
 接口抛出的异常在这里统一映射成状态码：404 / 403 / 400 / 500。
 """
+
 from __future__ import annotations
 
 import json
@@ -24,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
 PORT = 7860
 HOST = "127.0.0.1"
-MAX_BODY = 4 * 1024 * 1024   # 写请求体上限 4MB（题面/点表草案足够用）
+MAX_BODY = 4 * 1024 * 1024  # 写请求体上限 4MB（题面/点表草案足够用）
 SETTINGS = settings.PlatformSettings.from_env()
 MAX_CONCURRENT_REQUESTS = SETTINGS.max_concurrent_api
 MAX_CONCURRENT_SSE = SETTINGS.max_concurrent_sse
@@ -162,7 +163,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         # 模块化后的前端脚本：web/js/*.js。只允许 js 目录内的 .js，路径越界一律 404。
         if path.startswith("/js/"):
-            rel = path[len("/js/"):]
+            rel = path[len("/js/") :]
             if "/" in rel or "\\" in rel or not rel.endswith(".js") or rel.startswith("."):
                 self._fail(404, "not found")
                 return
@@ -191,11 +192,17 @@ class Handler(BaseHTTPRequestHandler):
             raw_target = params.get("target")
             eff_target = _pol.valid_target(direction or "plc", raw_target)
             if raw_target and str(raw_target).strip().lower() != eff_target:
-                identity.audit(ctx, "invalid_target_fallback", direction or "plc",
-                               f"raw={str(raw_target)[:64]} -> {eff_target}")
-            self._stream(params.get("task", "q1"), params.get("prompt") or None,
-                         direction, params.get("session") or None,
-                         ctx, eff_target)
+                identity.audit(
+                    ctx, "invalid_target_fallback", direction or "plc", f"raw={str(raw_target)[:64]} -> {eff_target}"
+                )
+            self._stream(
+                params.get("task", "q1"),
+                params.get("prompt") or None,
+                direction,
+                params.get("session") or None,
+                ctx,
+                eff_target,
+            )
             return
         fn = api.GET_ROUTES.get(path)
         if fn is None:
@@ -304,8 +311,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(status, payload)
 
     # ------------------------------------------------------------------ SSE --
-    def _stream(self, task: str, prompt: str | None = None, direction: str | None = None,
-                session: str | None = None, ctx=None, target: str | None = None) -> None:
+    def _stream(
+        self,
+        task: str,
+        prompt: str | None = None,
+        direction: str | None = None,
+        session: str | None = None,
+        ctx=None,
+        target: str | None = None,
+    ) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -320,12 +334,14 @@ class Handler(BaseHTTPRequestHandler):
         # 平台默认模型（没配自己的 key/反代）不预检 —— 自用不产生外部费用。
         try:
             from . import credits
+
             if llm_scope.needs_identity(str(ROOT)):
                 credits.precheck(ctx or identity.anonymous_context(session or "local"))
         except Exception as e:  # noqa: BLE001 - 额度不足要明确告诉前端
             msg = f"额度不足，无法运行：{e}" if "额度" in str(e) else f"额度检查失败：{e}"
-            self.wfile.write(("data: " + json.dumps({"kind": "fatal", "message": msg},
-                                                    ensure_ascii=False) + "\n\n").encode("utf-8"))
+            self.wfile.write(
+                ("data: " + json.dumps({"kind": "fatal", "message": msg}, ensure_ascii=False) + "\n\n").encode("utf-8")
+            )
             return
 
         # 方向必须是 available：建设中的方向不跑（没有验收器就没有结论）
@@ -335,15 +351,34 @@ class Handler(BaseHTTPRequestHandler):
 
                 d = D.get(direction)
                 if not d.available:
-                    self.wfile.write(("data: " + json.dumps({
-                        "kind": "fatal",
-                        "message": f"方向「{d.name}」建设中：{d.unavailable_reason or '尚未开放'}",
-                    }, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                    self.wfile.write(
+                        (
+                            "data: "
+                            + json.dumps(
+                                {
+                                    "kind": "fatal",
+                                    "message": f"方向「{d.name}」建设中：{d.unavailable_reason or '尚未开放'}",
+                                },
+                                ensure_ascii=False,
+                            )
+                            + "\n\n"
+                        ).encode("utf-8")
+                    )
                     return
             except Exception as e:  # noqa: BLE001 - 方向包坏了要报出来
-                self.wfile.write(("data: " + json.dumps({
-                    "kind": "fatal", "message": f"方向不可用：{type(e).__name__}: {e}",
-                }, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                self.wfile.write(
+                    (
+                        "data: "
+                        + json.dumps(
+                            {
+                                "kind": "fatal",
+                                "message": f"方向不可用：{type(e).__name__}: {e}",
+                            },
+                            ensure_ascii=False,
+                        )
+                        + "\n\n"
+                    ).encode("utf-8")
+                )
                 return
 
         q: "queue.Queue[dict]" = queue.Queue()
@@ -352,9 +387,8 @@ class Handler(BaseHTTPRequestHandler):
             t = threading.Thread(target=run_selftest_blocking, args=(q,), daemon=True)
         else:
             t = threading.Thread(
-                target=run_task_blocking,
-                args=(task, q, prompt, direction, session, ctx, target),
-                daemon=True)
+                target=run_task_blocking, args=(task, q, prompt, direction, session, ctx, target), daemon=True
+            )
         t.start()
 
         try:
@@ -399,10 +433,7 @@ def main() -> int:
 
     cur_settings = settings.PlatformSettings.from_env()
     bridge_cfg = _mc.load_bridge_config(ROOT)
-    has_live_mcp = any(
-        _pol.is_live_capable_mcp(c.enabled, c.direction, c.targets)
-        for c in _mc.load_mcp_servers(ROOT)
-    )
+    has_live_mcp = any(_pol.is_live_capable_mcp(c.enabled, c.direction, c.targets) for c in _mc.load_mcp_servers(ROOT))
     try:
         cur_settings.validate_for_listen(
             host,
@@ -434,6 +465,7 @@ def main() -> int:
             print(f"审计哈希链校验 OK（已校验 {ch_n} 行）")
     except Exception as e:  # noqa: BLE001 - 清理失败不能挡住启动
         sys.stderr.write(f"[web] 启动清理失败：{type(e).__name__}: {e}\n")
+
     # 每日定时保留期清理
     def _retention_loop() -> None:
         from . import retention
@@ -454,7 +486,9 @@ def main() -> int:
         print("   内网多人共用需要同时放宽 ALLOWED_HOSTS（见 deploy/README.md）。")
     srv = ThreadingHTTPServer((host, port), Handler)
     print(f"工业智能体初级: http://{host}:{port}")
-    print(f"认证模式: DSH_AUTH={identity.auth_mode()} | 默认角色: {identity.default_local_role()}（自助切换角色: {'开' if identity.role_switch_enabled() else '关'}）")
+    print(
+        f"认证模式: DSH_AUTH={identity.auth_mode()} | 默认角色: {identity.default_local_role()}（自助切换角色: {'开' if identity.role_switch_enabled() else '关'}）"
+    )
     if not identity.is_required():
         print(f"写接口令牌（curl / 脚本调 POST 时带 X-CSRF-Token）: {TOKEN}")
     print("Ctrl+C 退出")

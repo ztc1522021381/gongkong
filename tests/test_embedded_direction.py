@@ -6,6 +6,7 @@
   - 三态结论（编译失败/测试失败/无测试/缺外设/全通过）
   - 寄存器查询不编造地址
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -47,8 +48,7 @@ def test_parse_pio_test_bracket_format():
     )
     tests = T._parse_pio_test(text)
     assert len(tests) == 4
-    assert [t["id"] for t in tests] == ["test_add_basic", "test_add_zero",
-                                        "test_overflow", "test_skipped"]
+    assert [t["id"] for t in tests] == ["test_add_basic", "test_add_zero", "test_overflow", "test_skipped"]
     assert tests[0]["passed"] is True and tests[0]["skipped"] is False
     assert tests[2]["passed"] is False and tests[2]["skipped"] is False
     assert tests[3]["passed"] is False and tests[3]["skipped"] is True
@@ -67,8 +67,7 @@ def test_parse_pio_test_bare_format():
 
 def test_parse_pio_test_failure_with_assert_message():
     """失败时名字后带断言消息：file.c:6: test_bad: Expected 0 Was 1\t[FAILED]"""
-    text = ("test/test_fail.c:9: test_ok\t[PASSED]\n"
-            "test/test_fail.c:6: test_bad: Expected 0 Was 1\t[FAILED]\n")
+    text = "test/test_fail.c:9: test_ok\t[PASSED]\ntest/test_fail.c:6: test_bad: Expected 0 Was 1\t[FAILED]\n"
     tests = T._parse_pio_test(text)
     assert len(tests) == 2
     assert tests[0]["passed"] is True
@@ -109,33 +108,70 @@ def test_requirement_not_aborted_missing_test_is_unparseable():
 
 def test_decide_failed_test_beats_zero_requirements():
     """已抓到测试失败时，不能被「零需求」稀释成未判定。"""
-    rules = [{"id": "r1", "kind": "requirement", "name": "R1", "state": V.EXECUTED_FAIL,
-              "parse_error": None, "fails": [{"tag": "t1", "expected": "通过", "actual": "失败"}],
-              "checks": [], "trigger_seen_cycles": ["t1"], "expect_checked": True,
-              "structured": {}}]
-    d = J.decide(rules=rules, scenes=_good_scenes(), validate_ok=True, consistency_ok=True,
-                 compiler=_compiler(), static_findings=[], requirements_declared=0)
+    rules = [
+        {
+            "id": "r1",
+            "kind": "requirement",
+            "name": "R1",
+            "state": V.EXECUTED_FAIL,
+            "parse_error": None,
+            "fails": [{"tag": "t1", "expected": "通过", "actual": "失败"}],
+            "checks": [],
+            "trigger_seen_cycles": ["t1"],
+            "expect_checked": True,
+            "structured": {},
+        }
+    ]
+    d = J.decide(
+        rules=rules,
+        scenes=_good_scenes(),
+        validate_ok=True,
+        consistency_ok=True,
+        compiler=_compiler(),
+        static_findings=[],
+        requirements_declared=0,
+    )
     assert d["verdict"] == V.FAIL
     assert any("test_failed" in r for r in d["reasons"])
 
 
 def test_decide_failed_test_beats_missing_peripheral():
     """已抓到测试失败时，缺外设模型也不能稀释成未判定。"""
-    rules = [{"id": "r1", "kind": "requirement", "name": "R1", "state": V.EXECUTED_FAIL,
-              "parse_error": None, "fails": [{"tag": "t1", "expected": "通过", "actual": "失败"}],
-              "checks": [], "trigger_seen_cycles": ["t1"], "expect_checked": True,
-              "structured": {}}]
-    scenes = {"ran": True, "reason": "", "missing_peripherals": ["wifi"],
-              "results": [{"id": "t1", "passed": False, "skipped": False}]}
-    d = J.decide(rules=rules, scenes=scenes, validate_ok=True, consistency_ok=True,
-                 compiler=_compiler(), static_findings=[], requirements_declared=1)
+    rules = [
+        {
+            "id": "r1",
+            "kind": "requirement",
+            "name": "R1",
+            "state": V.EXECUTED_FAIL,
+            "parse_error": None,
+            "fails": [{"tag": "t1", "expected": "通过", "actual": "失败"}],
+            "checks": [],
+            "trigger_seen_cycles": ["t1"],
+            "expect_checked": True,
+            "structured": {},
+        }
+    ]
+    scenes = {
+        "ran": True,
+        "reason": "",
+        "missing_peripherals": ["wifi"],
+        "results": [{"id": "t1", "passed": False, "skipped": False}],
+    }
+    d = J.decide(
+        rules=rules,
+        scenes=scenes,
+        validate_ok=True,
+        consistency_ok=True,
+        compiler=_compiler(),
+        static_findings=[],
+        requirements_declared=1,
+    )
     assert d["verdict"] == V.FAIL
 
 
 def test_parse_pio_test_no_duplicate():
     """两种格式同时出现时同一个测试只记一次。"""
-    text = ("test/a.c:9: test_x\t[PASSED]\n"
-            "test/a.c:9:test_x  PASS\n")
+    text = "test/a.c:9: test_x\t[PASSED]\ntest/a.c:9:test_x  PASS\n"
     assert len(T._parse_pio_test(text)) == 1
 
 
@@ -145,9 +181,11 @@ def test_parse_pio_test_empty():
 
 
 def test_parse_gcc_diagnostics():
-    text = ("src/main.c:12:5: error: undeclared identifier 'x'\n"
-            "src/main.c:20:1: warning: unused variable 'y'\n"
-            "src/app.h:3: note: previous declaration\n")
+    text = (
+        "src/main.c:12:5: error: undeclared identifier 'x'\n"
+        "src/main.c:20:1: warning: unused variable 'y'\n"
+        "src/app.h:3: note: previous declaration\n"
+    )
     d = T._diagnostics(text)
     assert len(d) == 3
     assert d[0]["severity"] == "error" and d[0]["line"] == 12 and d[0]["col"] == 5
@@ -166,8 +204,10 @@ def test_parse_gcc_diagnostics_does_not_span_lines():
 
 
 def test_parse_cppcheck_findings():
-    text = ("src/main.c:12:5: error: Uninitialized variable [uninitvar]\n"
-            "src/main.c:30:1: style: Variable 'z' is assigned a value never used [unusedVariable]\n")
+    text = (
+        "src/main.c:12:5: error: Uninitialized variable [uninitvar]\n"
+        "src/main.c:30:1: style: Variable 'z' is assigned a value never used [unusedVariable]\n"
+    )
     f = T._parse_cppcheck(text)
     assert len(f) == 2
     assert f[0]["severity"] == "error" and f[0]["id"] == "uninitvar"
@@ -181,8 +221,7 @@ def test_requirement_pass_fail_uncovered():
         {"id": "REQ-2", "text": "溢出处理", "test_ids": ["t_bad"]},
         {"id": "REQ-3", "text": "没有测试", "test_ids": []},
     ]
-    tests = [{"id": "t_ok", "passed": True, "skipped": False},
-             {"id": "t_bad", "passed": False, "skipped": False}]
+    tests = [{"id": "t_ok", "passed": True, "skipped": False}, {"id": "t_bad", "passed": False, "skipped": False}]
     recs = J.requirement_records(reqs, tests)
     assert [r["state"] for r in recs] == [V.EXECUTED_PASS, V.EXECUTED_FAIL, V.UNCOVERED]
     assert recs[0]["expect_checked"] is True
@@ -213,10 +252,21 @@ def test_requirement_empty_text_is_unparseable():
 
 def test_requirement_record_has_verdict_fields():
     """记录必须带 verdict.py 期望的字段，否则 decide_verdict 会漏判。"""
-    recs = J.requirement_records([{"id": "R1", "text": "x", "test_ids": ["t"]}],
-                                 [{"id": "t", "passed": True, "skipped": False}])
-    for k in ("id", "kind", "name", "state", "parse_error", "fails", "checks",
-              "trigger_seen_cycles", "expect_checked", "structured"):
+    recs = J.requirement_records(
+        [{"id": "R1", "text": "x", "test_ids": ["t"]}], [{"id": "t", "passed": True, "skipped": False}]
+    )
+    for k in (
+        "id",
+        "kind",
+        "name",
+        "state",
+        "parse_error",
+        "fails",
+        "checks",
+        "trigger_seen_cycles",
+        "expect_checked",
+        "structured",
+    ):
         assert k in recs[0], k
 
 
@@ -226,8 +276,12 @@ def _good_scenes():
 
     judge.decide 会把它映射成 decide_verdict 认识的 results/mutants 结构。
     """
-    return {"ran": True, "reason": "", "missing_peripherals": [],
-            "results": [{"id": "t1", "passed": True, "skipped": False}]}
+    return {
+        "ran": True,
+        "reason": "",
+        "missing_peripherals": [],
+        "results": [{"id": "t1", "passed": True, "skipped": False}],
+    }
 
 
 def _compiler():
@@ -235,9 +289,18 @@ def _compiler():
 
 
 def _pass_rule():
-    return {"id": "r1", "kind": "requirement", "name": "R1", "state": V.EXECUTED_PASS,
-            "parse_error": None, "fails": [], "checks": [], "trigger_seen_cycles": ["t1"],
-            "expect_checked": True, "structured": {}}
+    return {
+        "id": "r1",
+        "kind": "requirement",
+        "name": "R1",
+        "state": V.EXECUTED_PASS,
+        "parse_error": None,
+        "fails": [],
+        "checks": [],
+        "trigger_seen_cycles": ["t1"],
+        "expect_checked": True,
+        "structured": {},
+    }
 
 
 def test_decide_zero_requirements_is_undetermined():
@@ -245,106 +308,242 @@ def test_decide_zero_requirements_is_undetermined():
 
     与 PLC 侧「空规则集不得通过」是同一类漏洞。
     """
-    d = J.decide(rules=[], scenes=_good_scenes(), validate_ok=True, consistency_ok=True,
-                 compiler=_compiler(), static_findings=[], requirements_declared=0)
+    d = J.decide(
+        rules=[],
+        scenes=_good_scenes(),
+        validate_ok=True,
+        consistency_ok=True,
+        compiler=_compiler(),
+        static_findings=[],
+        requirements_declared=0,
+    )
     assert d["verdict"] == V.UNDETERMINED
     assert any("requirements_missing" in r for r in d["reasons"])
 
 
 def test_decide_no_requirements_declared_param_is_undetermined():
     """requirements_declared 缺失（None）同样不得通过。"""
-    d = J.decide(rules=[], scenes=_good_scenes(), validate_ok=True, consistency_ok=True,
-                 compiler=_compiler(), static_findings=[])
+    d = J.decide(
+        rules=[], scenes=_good_scenes(), validate_ok=True, consistency_ok=True, compiler=_compiler(), static_findings=[]
+    )
     assert d["verdict"] == V.UNDETERMINED
     assert any("requirements_missing" in r for r in d["reasons"])
 
 
 def test_decide_all_pass_with_declared_requirements():
     """声明了需求且都被测试覆盖通过 → 通过。"""
-    d = J.decide(rules=[_pass_rule()], scenes=_good_scenes(), validate_ok=True,
-                 consistency_ok=True, compiler=_compiler(), static_findings=[],
-                 requirements_declared=1)
+    d = J.decide(
+        rules=[_pass_rule()],
+        scenes=_good_scenes(),
+        validate_ok=True,
+        consistency_ok=True,
+        compiler=_compiler(),
+        static_findings=[],
+        requirements_declared=1,
+    )
     assert d["verdict"] == V.PASS
 
 
 def test_decide_build_failed_is_fail():
-    d = J.decide(rules=[], scenes=_good_scenes(), validate_ok=False, consistency_ok=True,
-                 compiler=_compiler(), static_findings=[], requirements_declared=0)
+    d = J.decide(
+        rules=[],
+        scenes=_good_scenes(),
+        validate_ok=False,
+        consistency_ok=True,
+        compiler=_compiler(),
+        static_findings=[],
+        requirements_declared=0,
+    )
     assert d["verdict"] == V.FAIL
     assert any("build_failed" in r for r in d["reasons"])
 
 
 def test_decide_static_blocking_is_fail():
     """静态检查有 error 级别问题 → 未通过（编译通过不等于代码安全）。"""
-    rules = [{"id": "r1", "kind": "requirement", "name": "R1", "state": V.EXECUTED_PASS,
-              "parse_error": None, "fails": [], "checks": [], "trigger_seen_cycles": ["t1"],
-              "expect_checked": True, "structured": {}}]
-    findings = [{"file": "src/main.c", "line": 12, "severity": "error",
-                 "id": "uninitvar", "message": "Uninitialized variable"}]
-    d = J.decide(rules=rules, scenes=_good_scenes(), validate_ok=True, consistency_ok=True,
-                 compiler=_compiler(), static_findings=findings, requirements_declared=1)
+    rules = [
+        {
+            "id": "r1",
+            "kind": "requirement",
+            "name": "R1",
+            "state": V.EXECUTED_PASS,
+            "parse_error": None,
+            "fails": [],
+            "checks": [],
+            "trigger_seen_cycles": ["t1"],
+            "expect_checked": True,
+            "structured": {},
+        }
+    ]
+    findings = [
+        {"file": "src/main.c", "line": 12, "severity": "error", "id": "uninitvar", "message": "Uninitialized variable"}
+    ]
+    d = J.decide(
+        rules=rules,
+        scenes=_good_scenes(),
+        validate_ok=True,
+        consistency_ok=True,
+        compiler=_compiler(),
+        static_findings=findings,
+        requirements_declared=1,
+    )
     assert d["verdict"] == V.FAIL
     assert any("static_blocking" in r for r in d["reasons"])
 
 
 def test_decide_static_warning_is_not_fail():
     """警告级别只记录，不影响结论。"""
-    rules = [{"id": "r1", "kind": "requirement", "name": "R1", "state": V.EXECUTED_PASS,
-              "parse_error": None, "fails": [], "checks": [], "trigger_seen_cycles": ["t1"],
-              "expect_checked": True, "structured": {}}]
-    findings = [{"file": "src/main.c", "line": 3, "severity": "style",
-                 "id": "unusedVariable", "message": "unused"}]
-    d = J.decide(rules=rules, scenes=_good_scenes(), validate_ok=True, consistency_ok=True,
-                 compiler=_compiler(), static_findings=findings, requirements_declared=1)
+    rules = [
+        {
+            "id": "r1",
+            "kind": "requirement",
+            "name": "R1",
+            "state": V.EXECUTED_PASS,
+            "parse_error": None,
+            "fails": [],
+            "checks": [],
+            "trigger_seen_cycles": ["t1"],
+            "expect_checked": True,
+            "structured": {},
+        }
+    ]
+    findings = [{"file": "src/main.c", "line": 3, "severity": "style", "id": "unusedVariable", "message": "unused"}]
+    d = J.decide(
+        rules=rules,
+        scenes=_good_scenes(),
+        validate_ok=True,
+        consistency_ok=True,
+        compiler=_compiler(),
+        static_findings=findings,
+        requirements_declared=1,
+    )
     assert d["verdict"] == V.PASS
     assert any("static_advisory" in r for r in d["reasons"])
 
 
 def test_decide_uncovered_requirement_is_undetermined():
-    rules = [{"id": "r1", "kind": "requirement", "name": "R1", "state": V.UNCOVERED,
-              "parse_error": None, "fails": [], "checks": [], "trigger_seen_cycles": [],
-              "expect_checked": False, "structured": {}}]
-    d = J.decide(rules=rules, scenes=_good_scenes(), validate_ok=True, consistency_ok=True,
-                 compiler=_compiler(), static_findings=[], requirements_declared=1)
+    rules = [
+        {
+            "id": "r1",
+            "kind": "requirement",
+            "name": "R1",
+            "state": V.UNCOVERED,
+            "parse_error": None,
+            "fails": [],
+            "checks": [],
+            "trigger_seen_cycles": [],
+            "expect_checked": False,
+            "structured": {},
+        }
+    ]
+    d = J.decide(
+        rules=rules,
+        scenes=_good_scenes(),
+        validate_ok=True,
+        consistency_ok=True,
+        compiler=_compiler(),
+        static_findings=[],
+        requirements_declared=1,
+    )
     assert d["verdict"] == V.UNDETERMINED
 
 
 def test_decide_missing_peripheral_is_undetermined():
     """模拟器缺所需外设模型 → 未判定（不是通过）。"""
-    rules = [{"id": "r1", "kind": "requirement", "name": "R1", "state": V.EXECUTED_PASS,
-              "parse_error": None, "fails": [], "checks": [], "trigger_seen_cycles": ["t1"],
-              "expect_checked": True, "structured": {}}]
+    rules = [
+        {
+            "id": "r1",
+            "kind": "requirement",
+            "name": "R1",
+            "state": V.EXECUTED_PASS,
+            "parse_error": None,
+            "fails": [],
+            "checks": [],
+            "trigger_seen_cycles": ["t1"],
+            "expect_checked": True,
+            "structured": {},
+        }
+    ]
     scenes = {"ran": True, "reason": "", "missing_peripherals": ["wifi"], "results": []}
-    d = J.decide(rules=rules, scenes=scenes, validate_ok=True, consistency_ok=True,
-                 compiler=_compiler(), static_findings=[], requirements_declared=1)
+    d = J.decide(
+        rules=rules,
+        scenes=scenes,
+        validate_ok=True,
+        consistency_ok=True,
+        compiler=_compiler(),
+        static_findings=[],
+        requirements_declared=1,
+    )
     assert d["verdict"] == V.UNDETERMINED
     assert any("peripheral_model_missing" in r for r in d["reasons"])
 
 
 def test_decide_no_tests_run_is_undetermined():
-    rules = [{"id": "r1", "kind": "requirement", "name": "R1", "state": V.EXECUTED_PASS,
-              "parse_error": None, "fails": [], "checks": [], "trigger_seen_cycles": ["t1"],
-              "expect_checked": True, "structured": {}}]
-    d = J.decide(rules=rules, scenes={"ran": False, "reason": "没有跑测试", "results": []},
-                 validate_ok=True, consistency_ok=True, compiler=_compiler(),
-                 static_findings=[], requirements_declared=1)
+    rules = [
+        {
+            "id": "r1",
+            "kind": "requirement",
+            "name": "R1",
+            "state": V.EXECUTED_PASS,
+            "parse_error": None,
+            "fails": [],
+            "checks": [],
+            "trigger_seen_cycles": ["t1"],
+            "expect_checked": True,
+            "structured": {},
+        }
+    ]
+    d = J.decide(
+        rules=rules,
+        scenes={"ran": False, "reason": "没有跑测试", "results": []},
+        validate_ok=True,
+        consistency_ok=True,
+        compiler=_compiler(),
+        static_findings=[],
+        requirements_declared=1,
+    )
     assert d["verdict"] == V.UNDETERMINED
 
 
 def test_decide_timeout_is_undetermined():
-    d = J.decide(rules=[], scenes=_good_scenes(), validate_ok=True, consistency_ok=True,
-                 compiler=_compiler(), static_findings=[], requirements_declared=0, timeout=True)
+    d = J.decide(
+        rules=[],
+        scenes=_good_scenes(),
+        validate_ok=True,
+        consistency_ok=True,
+        compiler=_compiler(),
+        static_findings=[],
+        requirements_declared=0,
+        timeout=True,
+    )
     assert d["verdict"] == V.UNDETERMINED
     assert any("run_timeout" in r for r in d["reasons"])
 
 
 def test_decide_rule_count_mismatch_is_undetermined():
     """声明 3 条需求但只交回 1 条 → 未判定（防止少交就得通过）。"""
-    rules = [{"id": "r1", "kind": "requirement", "name": "R1", "state": V.EXECUTED_PASS,
-              "parse_error": None, "fails": [], "checks": [], "trigger_seen_cycles": ["t1"],
-              "expect_checked": True, "structured": {}}]
-    d = J.decide(rules=rules, scenes=_good_scenes(), validate_ok=True, consistency_ok=True,
-                 compiler=_compiler(), static_findings=[], requirements_declared=3)
+    rules = [
+        {
+            "id": "r1",
+            "kind": "requirement",
+            "name": "R1",
+            "state": V.EXECUTED_PASS,
+            "parse_error": None,
+            "fails": [],
+            "checks": [],
+            "trigger_seen_cycles": ["t1"],
+            "expect_checked": True,
+            "structured": {},
+        }
+    ]
+    d = J.decide(
+        rules=rules,
+        scenes=_good_scenes(),
+        validate_ok=True,
+        consistency_ok=True,
+        compiler=_compiler(),
+        static_findings=[],
+        requirements_declared=3,
+    )
     assert d["verdict"] == V.UNDETERMINED
 
 
@@ -405,4 +604,4 @@ def test_forbidden_tools_are_listed():
 def test_renode_peripherals_include_common_ones():
     for p in ("gpio", "uart", "tim", "spi", "i2c", "adc"):
         assert p in T.RENODE_PERIPHERALS
-    assert "wifi" not in T.RENODE_PERIPHERALS   # 射频协议栈不支持
+    assert "wifi" not in T.RENODE_PERIPHERALS  # 射频协议栈不支持

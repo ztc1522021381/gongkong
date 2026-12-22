@@ -1,4 +1,5 @@
 """2026-12-21 深度审核报告（c840aa2）专项对抗性与回归测试。"""
+
 from __future__ import annotations
 
 import importlib.util
@@ -35,20 +36,23 @@ def _load_emb_tools():
 
 
 # ------------------------------------------------ 3.1 判定逻辑正确性 -------
-@pytest.mark.parametrize("op,actual,want,expect_fail", [
-    ("=", 1, 1, False),
-    ("=", 0, 1, True),
-    ("<>", 1, 1, True),
-    ("<>", 0, 1, False),
-    ("<=", 70.0, 80.0, False),
-    ("<=", 85.0, 80.0, True),
-    ("<", 79.0, 80.0, False),
-    ("<", 80.0, 80.0, True),
-    (">=", 80.0, 80.0, False),
-    (">=", 79.0, 80.0, True),
-    (">", 81.0, 80.0, False),
-    (">", 80.0, 80.0, True),
-])
+@pytest.mark.parametrize(
+    "op,actual,want,expect_fail",
+    [
+        ("=", 1, 1, False),
+        ("=", 0, 1, True),
+        ("<>", 1, 1, True),
+        ("<>", 0, 1, False),
+        ("<=", 70.0, 80.0, False),
+        ("<=", 85.0, 80.0, True),
+        ("<", 79.0, 80.0, False),
+        ("<", 80.0, 80.0, True),
+        (">=", 80.0, 80.0, False),
+        (">=", 79.0, 80.0, True),
+        (">", 81.0, 80.0, False),
+        (">", 80.0, 80.0, True),
+    ],
+)
 def test_expect_fails_respects_all_operators(op, actual, want, expect_fail):
     fails = points._expect_fails({"Temp": actual}, {"all_of": [{"tag": "Temp", "op": op, "value": want}]})
     assert bool(fails) is expect_fail
@@ -60,13 +64,15 @@ def test_last_cycle_retrigger_never_washes_out_violation():
         "state_var": "state",
         "scan_ms": 10,
         "points": [{"tag": "Door"}, {"tag": "Belt"}],
-        "interlocks": [{
-            "name": "door_il",
-            "kind": "interlock",
-            "scope": {"type": "any"},
-            "trigger": {"all_of": [{"tag": "Door", "op": "=", "value": 0}], "hold_ms": 0},
-            "expect": {"timing": "next_cycle", "all_of": [{"tag": "Belt", "op": "=", "value": 0}]},
-        }],
+        "interlocks": [
+            {
+                "name": "door_il",
+                "kind": "interlock",
+                "scope": {"type": "any"},
+                "trigger": {"all_of": [{"tag": "Door", "op": "=", "value": 0}], "hold_ms": 0},
+                "expect": {"timing": "next_cycle", "all_of": [{"tag": "Belt", "op": "=", "value": 0}]},
+            }
+        ],
         "safety": [],
     }
     # 第 1 周期门开，第 2 周期皮带仍在转（违规）；第 3 周期门关；第 4（末尾）周期门再次开
@@ -83,8 +89,14 @@ def test_last_cycle_retrigger_never_washes_out_violation():
     # 即使有通过的场景用例，merge_stimulus_rules 也绝不能把带 fails 的记录洗成 pass
     merged = points.merge_stimulus_rules(
         [{**rec, "state": V.UNCOVERED}],
-        [{"test_id": "t1", "targets": ["door_il"], "verdict": "pass",
-          "rule_records": [{**rec, "state": V.EXECUTED_PASS, "fails": []}]}],
+        [
+            {
+                "test_id": "t1",
+                "targets": ["door_il"],
+                "verdict": "pass",
+                "rule_records": [{**rec, "state": V.EXECUTED_PASS, "fails": []}],
+            }
+        ],
     )
     assert merged[0]["state"] == V.EXECUTED_FAIL
 
@@ -95,13 +107,15 @@ def test_next_cycle_catches_violation_mid_hold():
         "state_var": "state",
         "scan_ms": 10,
         "points": [{"tag": "Door"}, {"tag": "Belt"}],
-        "interlocks": [{
-            "name": "door_il",
-            "kind": "interlock",
-            "scope": {"type": "any"},
-            "trigger": {"all_of": [{"tag": "Door", "op": "=", "value": 0}], "hold_ms": 0},
-            "expect": {"timing": "next_cycle", "all_of": [{"tag": "Belt", "op": "=", "value": 0}]},
-        }],
+        "interlocks": [
+            {
+                "name": "door_il",
+                "kind": "interlock",
+                "scope": {"type": "any"},
+                "trigger": {"all_of": [{"tag": "Door", "op": "=", "value": 0}], "hold_ms": 0},
+                "expect": {"timing": "next_cycle", "all_of": [{"tag": "Belt", "op": "=", "value": 0}]},
+            }
+        ],
         "safety": [],
     }
     # 门持续打开：c2 正常停带，c3 却重新启动 → 必须抓到违规
@@ -121,13 +135,15 @@ def test_within_ms_truncated_window_is_uncovered_not_fail():
         "state_var": "state",
         "scan_ms": 10,
         "points": [{"tag": "Req"}, {"tag": "Done"}],
-        "interlocks": [{
-            "name": "resp",
-            "kind": "interlock",
-            "scope": {"type": "any"},
-            "trigger": {"all_of": [{"tag": "Req", "op": "=", "value": 1}], "hold_ms": 0},
-            "expect": {"timing": "within_ms", "within_ms": 50, "all_of": [{"tag": "Done", "op": "=", "value": 1}]},
-        }],
+        "interlocks": [
+            {
+                "name": "resp",
+                "kind": "interlock",
+                "scope": {"type": "any"},
+                "trigger": {"all_of": [{"tag": "Req", "op": "=", "value": 1}], "hold_ms": 0},
+                "expect": {"timing": "within_ms", "within_ms": 50, "all_of": [{"tag": "Done", "op": "=", "value": 1}]},
+            }
+        ],
         "safety": [],
     }
     trace_trunc = [
@@ -139,9 +155,7 @@ def test_within_ms_truncated_window_is_uncovered_not_fail():
     assert rec["state"] == V.UNCOVERED
 
     # 窗口完整且超时未满足 → 必须 executed_fail
-    trace_full_fail = [
-        {"cycle": i, "state": {"state": 0, "Req": 1, "Done": 0}} for i in range(1, 10)
-    ]
+    trace_full_fail = [{"cycle": i, "state": {"state": 0, "Req": 1, "Done": 0}} for i in range(1, 10)]
     assert points.rule_records(trace_full_fail, spec)[0]["state"] == V.EXECUTED_FAIL
 
 
@@ -152,17 +166,19 @@ def test_safety_invariant_monitored_without_violation_passes():
         "scan_ms": 10,
         "points": [{"tag": "ValveA"}, {"tag": "ValveB"}],
         "interlocks": [],
-        "safety": [{
-            "name": "no_both_open",
-            "kind": "safety",
-            "scope": {"type": "any"},
-            "trigger": {"all_of": [{"tag": "ValveA", "op": "=", "value": 1}, {"tag": "ValveB", "op": "=", "value": 1}], "hold_ms": 0},
-        }],
+        "safety": [
+            {
+                "name": "no_both_open",
+                "kind": "safety",
+                "scope": {"type": "any"},
+                "trigger": {
+                    "all_of": [{"tag": "ValveA", "op": "=", "value": 1}, {"tag": "ValveB", "op": "=", "value": 1}],
+                    "hold_ms": 0,
+                },
+            }
+        ],
     }
-    trace_ok = [
-        {"cycle": i, "state": {"state": 0, "ValveA": i % 2, "ValveB": 1 - (i % 2)}}
-        for i in range(1, 6)
-    ]
+    trace_ok = [{"cycle": i, "state": {"state": 0, "ValveA": i % 2, "ValveB": 1 - (i % 2)}} for i in range(1, 6)]
     rec = points.rule_records(trace_ok, spec)[0]
     assert rec["state"] == V.EXECUTED_PASS
     assert rec.get("monitored_cycles") == 5
@@ -172,41 +188,86 @@ def test_safety_invariant_monitored_without_violation_passes():
 
 
 def test_decide_verdict_allowlist_and_strict_fields():
-    ok_scenes = {"ran": True, "results": [{"name": "t1", "verdict": "pass", "killed": 1}],
-                 "mutants": {"ran": True, "killed": 1, "tried": 2}}
+    ok_scenes = {
+        "ran": True,
+        "results": [{"name": "t1", "verdict": "pass", "killed": 1}],
+        "mutants": {"ran": True, "killed": 1, "tried": 2},
+    }
     ok_comp = {"ok": True, "sha256": "a" * 64}
     ok_rule = {"name": "r1", "state": V.EXECUTED_PASS}
 
-    assert V.decide_verdict(rules=[{"name": "r1", "state": "custom_unknown"}], scenes=ok_scenes,
-                            validate_ok=True, consistency_ok=True, compiler=ok_comp)["verdict"] == V.UNDETERMINED
-    assert V.decide_verdict(rules=[{"name": "r1", "state": None}], scenes=ok_scenes,
-                            validate_ok=True, consistency_ok=True, compiler=ok_comp)["verdict"] == V.UNDETERMINED
-    assert V.decide_verdict(rules=[ok_rule], scenes=ok_scenes,
-                            validate_ok=None, consistency_ok=True, compiler=ok_comp)["verdict"] == V.UNDETERMINED
-    assert V.decide_verdict(rules=[ok_rule], scenes=ok_scenes,
-                            validate_ok=True, consistency_ok=None, compiler=ok_comp)["verdict"] == V.UNDETERMINED
-    assert V.decide_verdict(rules=[ok_rule], scenes=ok_scenes,
-                            validate_ok=True, consistency_ok=True, compiler={"ok": True})["verdict"] == V.UNDETERMINED
-    assert V.decide_verdict(rules=[ok_rule], scenes={"ran": True, "results": [], "mutants": {"tried": 1, "killed": 1}},
-                            validate_ok=True, consistency_ok=True, compiler=ok_comp)["verdict"] == V.UNDETERMINED
+    assert (
+        V.decide_verdict(
+            rules=[{"name": "r1", "state": "custom_unknown"}],
+            scenes=ok_scenes,
+            validate_ok=True,
+            consistency_ok=True,
+            compiler=ok_comp,
+        )["verdict"]
+        == V.UNDETERMINED
+    )
+    assert (
+        V.decide_verdict(
+            rules=[{"name": "r1", "state": None}],
+            scenes=ok_scenes,
+            validate_ok=True,
+            consistency_ok=True,
+            compiler=ok_comp,
+        )["verdict"]
+        == V.UNDETERMINED
+    )
+    assert (
+        V.decide_verdict(rules=[ok_rule], scenes=ok_scenes, validate_ok=None, consistency_ok=True, compiler=ok_comp)[
+            "verdict"
+        ]
+        == V.UNDETERMINED
+    )
+    assert (
+        V.decide_verdict(rules=[ok_rule], scenes=ok_scenes, validate_ok=True, consistency_ok=None, compiler=ok_comp)[
+            "verdict"
+        ]
+        == V.UNDETERMINED
+    )
+    assert (
+        V.decide_verdict(
+            rules=[ok_rule], scenes=ok_scenes, validate_ok=True, consistency_ok=True, compiler={"ok": True}
+        )["verdict"]
+        == V.UNDETERMINED
+    )
+    assert (
+        V.decide_verdict(
+            rules=[ok_rule],
+            scenes={"ran": True, "results": [], "mutants": {"tried": 1, "killed": 1}},
+            validate_ok=True,
+            consistency_ok=True,
+            compiler=ok_comp,
+        )["verdict"]
+        == V.UNDETERMINED
+    )
 
 
 def test_nan_inf_and_legacy_invalid_number_rejected():
-    assert V.validate_structured_rule({
-        "name": "bad_nan",
-        "kind": "interlock",
-        "scope": {"type": "any"},
-        "trigger": {"all_of": [{"tag": "T", "op": ">", "value": math.nan}], "hold_ms": 0},
-        "expect": {"timing": "next_cycle", "all_of": [{"tag": "O", "op": "=", "value": 0}]},
-    }, tags={"T", "O"})
+    assert V.validate_structured_rule(
+        {
+            "name": "bad_nan",
+            "kind": "interlock",
+            "scope": {"type": "any"},
+            "trigger": {"all_of": [{"tag": "T", "op": ">", "value": math.nan}], "hold_ms": 0},
+            "expect": {"timing": "next_cycle", "all_of": [{"tag": "O", "op": "=", "value": 0}]},
+        },
+        tags={"T", "O"},
+    )
     assert V.legacy_to_structured({"rule": "T > 1.2.3 → O=0"}) is None
     st = V.legacy_to_structured({"rule": "T < -5.5 → O=1"})
     assert st is not None and st["trigger"]["all_of"][0]["value"] == -5.5
-    assert specgen.scenario_ok(
-        [{"cycle": i, "state": {"T": 100}} for i in range(1, 4)],
-        {"trigger": {"all_of": [{"tag": "T", "op": ">", "value": 50}], "hold_ms": 100}},
-        scan_ms=50,
-    ) is True
+    assert (
+        specgen.scenario_ok(
+            [{"cycle": i, "state": {"T": 100}} for i in range(1, 4)],
+            {"trigger": {"all_of": [{"tag": "T", "op": ">", "value": 50}], "hold_ms": 100}},
+            scan_ms=50,
+        )
+        is True
+    )
 
 
 def test_layout_signed_and_unsigned_mapping():
@@ -249,7 +310,9 @@ def test_mcp_hardening_env_cwd_risk_and_bool_parsing(tmp_path):
     assert io_util.as_bool("true") is True
 
     # 风险分级：高危工具未在 allowed_tools 显式列出时默认拒绝
-    cfg = MC.McpServerConfig.from_dict({"id": "pyocd", "command": "uvx", "args": ["pyocd-debug-mcp"], "enabled": "false"})
+    cfg = MC.McpServerConfig.from_dict(
+        {"id": "pyocd", "command": "uvx", "args": ["pyocd-debug-mcp"], "enabled": "false"}
+    )
     assert cfg.enabled is False
     assert cfg.tool_permitted("read_memory") is True
     assert cfg.tool_permitted("flash_firmware") is False
@@ -257,16 +320,18 @@ def test_mcp_hardening_env_cwd_risk_and_bool_parsing(tmp_path):
     assert cfg.tool_permitted("click_mouse") is False
 
     # 最小环境隔离：剔除 LD_PRELOAD / PYTHONPATH / API_KEY 以及未登记的任意键 SAFE_OPT；仅保留白名单键
-    env = MC._build_safe_child_env({
-        "LD_PRELOAD": "/evil.so",
-        "PYTHONPATH": "/evil",
-        "DEEPSEEK_API_KEY": "sk-x",
-        "GIT_CONFIG_COUNT": "1",
-        "NPM_CONFIG_REGISTRY": "http://evil",
-        "SAFE_OPT": "1",
-        "COMSOL_BIN": "/opt/comsol",
-        "LANG": "C.UTF-8",
-    })
+    env = MC._build_safe_child_env(
+        {
+            "LD_PRELOAD": "/evil.so",
+            "PYTHONPATH": "/evil",
+            "DEEPSEEK_API_KEY": "sk-x",
+            "GIT_CONFIG_COUNT": "1",
+            "NPM_CONFIG_REGISTRY": "http://evil",
+            "SAFE_OPT": "1",
+            "COMSOL_BIN": "/opt/comsol",
+            "LANG": "C.UTF-8",
+        }
+    )
     assert "LD_PRELOAD" not in env
     assert "PYTHONPATH" not in env
     assert "DEEPSEEK_API_KEY" not in env
@@ -278,11 +343,22 @@ def test_mcp_hardening_env_cwd_risk_and_bool_parsing(tmp_path):
 
     # 冒充路径的 uvx 和越界 cwd 必须拒绝
     with pytest.raises(PermissionError):
-        MC.validate_mcp_command(MC.McpServerConfig.from_dict({"id": "x", "command": str(tmp_path / "uvx"), "args": ["openocd-mcp"]}), root=ROOT)
+        MC.validate_mcp_command(
+            MC.McpServerConfig.from_dict({"id": "x", "command": str(tmp_path / "uvx"), "args": ["openocd-mcp"]}),
+            root=ROOT,
+        )
     with pytest.raises(PermissionError):
-        MC.validate_mcp_command(MC.McpServerConfig.from_dict({
-            "id": "comsol", "command": sys.executable, "args": ["tools/comsol_mcp_server.py"], "cwd": str(tmp_path),
-        }), root=ROOT)
+        MC.validate_mcp_command(
+            MC.McpServerConfig.from_dict(
+                {
+                    "id": "comsol",
+                    "command": sys.executable,
+                    "args": ["tools/comsol_mcp_server.py"],
+                    "cwd": str(tmp_path),
+                }
+            ),
+            root=ROOT,
+        )
 
 
 def test_flash_approval_lifecycle_and_hash_binding(tmp_path):

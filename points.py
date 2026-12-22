@@ -8,6 +8,7 @@
 
 所有函数都是纯函数，不碰文件系统（load 除外），方便单测。
 """
+
 from __future__ import annotations
 
 import json
@@ -167,16 +168,18 @@ def extract_logic(source: str, state_var: str, inputs: list[str], outputs: list[
             key = (cond, ",".join(effects))
             if key not in seen:
                 seen.add(key)
-                interlocks.append({
-                    "name": "、".join(refs) + " 触发",
-                    "when": "any",
-                    "points": refs,
-                    "cond": cond,
-                    "effect": "、".join(effects),
-                    "rule": f"{cond} → " + "、".join(effects),
-                    "action": "现场排查该输入后复位",
-                    "inferred": True,
-                })
+                interlocks.append(
+                    {
+                        "name": "、".join(refs) + " 触发",
+                        "when": "any",
+                        "points": refs,
+                        "cond": cond,
+                        "effect": "、".join(effects),
+                        "rule": f"{cond} → " + "、".join(effects),
+                        "action": "现场排查该输入后复位",
+                        "inferred": True,
+                    }
+                )
 
     used = set(re.findall(r"\b[A-Za-z_]\w*\b", body_no_vars))
     return {"steps": steps, "interlocks": interlocks, "unused_inputs": [t for t in inputs if t not in used]}
@@ -250,29 +253,52 @@ def spec_from_st(pid: str, title: str, source: str) -> dict:
 
     pts = []
     for i, n in enumerate(di):
-        pts.append({"tag": n, "addr": _addr("I", i), "dir": "DI", "type": "BOOL", "cn": n, "normal": 0, "inferred": True})
+        pts.append(
+            {"tag": n, "addr": _addr("I", i), "dir": "DI", "type": "BOOL", "cn": n, "normal": 0, "inferred": True}
+        )
     for i, n in enumerate(do):
         pts.append({"tag": n, "addr": _addr("Q", i), "dir": "DO", "type": "BOOL", "cn": n, "inferred": True})
     for i, n in enumerate(ai):
-        unit, lo, hi = ai_meta(n)   # 按名字猜量程/单位，猜不到留空
-        pts.append({"tag": n, "addr": _addr("AIW", i), "dir": "AI", "type": "REAL", "cn": n, "unit": unit, "min": lo, "max": hi, "normal": 0, "inferred": True})
+        unit, lo, hi = ai_meta(n)  # 按名字猜量程/单位，猜不到留空
+        pts.append(
+            {
+                "tag": n,
+                "addr": _addr("AIW", i),
+                "dir": "AI",
+                "type": "REAL",
+                "cn": n,
+                "unit": unit,
+                "min": lo,
+                "max": hi,
+                "normal": 0,
+                "inferred": True,
+            }
+        )
 
     m = re.search(r"CASE\s+([A-Za-z_]\w*)\s+OF", source, re.I)
     state_var = m.group(1) if m else ("state" if "state" in stvars else None)
     labels = sorted({int(x) for x in re.findall(r"^\s*(\d+)\s*:", source, re.M)}) if m else []
     di_tags = [p["tag"] for p in pts if p["dir"] == "DI"]
     do_tags = [p["tag"] for p in pts if p["dir"] == "DO"]
-    logic = extract_logic(source, state_var or "state", di_tags, do_tags) if m else {"steps": {}, "interlocks": [], "unused_inputs": di_tags}
+    logic = (
+        extract_logic(source, state_var or "state", di_tags, do_tags)
+        if m
+        else {"steps": {}, "interlocks": [], "unused_inputs": di_tags}
+    )
     steps = []
     for n in labels:
         lg = logic["steps"].get(n, {})
         trues = [a.split("=")[0] for a in lg.get("act", []) if a.endswith("=1") and not a.startswith("若")]
         name = "、".join(trues[:2]) + "开" if trues else f"步骤 {n}"
-        steps.append({
-            "n": n, "name": name, "inferred": True,
-            "act": "；".join(lg.get("act", [])) or "（没抽到赋值，请补）",
-            "cond": "；".join(lg.get("cond", [])) or "（没抽到跳转条件，请补）",
-        })
+        steps.append(
+            {
+                "n": n,
+                "name": name,
+                "inferred": True,
+                "act": "；".join(lg.get("act", [])) or "（没抽到赋值，请补）",
+                "cond": "；".join(lg.get("cond", [])) or "（没抽到跳转条件，请补）",
+            }
+        )
     if not steps:
         steps = [{"n": 0, "name": "运行", "act": "", "cond": "", "inferred": True}]
     for p in pts:
@@ -285,7 +311,15 @@ def spec_from_st(pid: str, title: str, source: str) -> dict:
     manual = []
     for p in pts:
         if p["dir"] == "DI":
-            manual.append({"tag": p["tag"], "label": p["tag"], "mode": "pulse" if _PULSE_HINT.search(p["tag"]) else "toggle", "width": 3, "inferred": True})
+            manual.append(
+                {
+                    "tag": p["tag"],
+                    "label": p["tag"],
+                    "mode": "pulse" if _PULSE_HINT.search(p["tag"]) else "toggle",
+                    "width": 3,
+                    "inferred": True,
+                }
+            )
         elif p["dir"] == "AI":
             manual.append({"tag": p["tag"], "label": p["tag"], "mode": "analog", "inferred": True})
 
@@ -298,9 +332,16 @@ def spec_from_st(pid: str, title: str, source: str) -> dict:
         "（本题没有点表与步序说明，以上 I/O 是从代码推断的，如有题面请补充到 task.md）"
     )
     return {
-        "id": pid, "title": title, "pou_hint": "", "scan_ms": 10,
-        "state_var": state_var or "state", "fault_vars": {},
-        "points": pts, "manual": manual, "steps": steps, "interlocks": logic["interlocks"],
+        "id": pid,
+        "title": title,
+        "pou_hint": "",
+        "scan_ms": 10,
+        "state_var": state_var or "state",
+        "fault_vars": {},
+        "points": pts,
+        "manual": manual,
+        "steps": steps,
+        "interlocks": logic["interlocks"],
         "devices": [
             {"id": "PLC", "type": "PLC", "name": "PLC 主控", "sub": "扫描 10 ms", "role": "controller"},
             {"id": "DI", "type": "input", "name": "数字量输入", "sub": f"{len(di)} 点", "role": "input"},
@@ -323,7 +364,7 @@ def parse_st_vars(source: str) -> dict[str, dict]:
         body = m.group(2)
         # 先剥注释
         body = re.sub(r"\(\*.*?\*\)", "", body, flags=re.S)
-        body = body.replace(";", "\n")   # 一行写多个声明（PumpOut : BOOL; MotorRun : BOOL;）也能逐条解析
+        body = body.replace(";", "\n")  # 一行写多个声明（PumpOut : BOOL; MotorRun : BOOL;）也能逐条解析
         for dm in _NAME_LIST.finditer(body):
             typ = dm.group(2)
             for name in dm.group(1).split(","):
@@ -499,8 +540,14 @@ def _rule_trigger_desc(trig: dict, state: dict) -> dict:
     mode = "all_of" if "all_of" in trig else "any_of"
     conds = trig.get(mode) or []
     first = conds[0] if conds else {}
-    return {"tag": first.get("tag"), "value": state.get(first.get("tag")), "op": first.get("op"),
-            "ref": first.get("value"), "mode": mode, "conds": conds}
+    return {
+        "tag": first.get("tag"),
+        "value": state.get(first.get("tag")),
+        "op": first.get("op"),
+        "ref": first.get("value"),
+        "mode": mode,
+        "conds": conds,
+    }
 
 
 def _rule_id(spec: dict, kind: str, name: str) -> str:
@@ -518,9 +565,7 @@ def _evaluate_one(rule: dict, kind: str, trace: list[dict], spec: dict, up_to: i
         stim_ids = [
             str(t.get("id") or t.get("name"))
             for t in (spec.get("tests") or [])
-            if isinstance(t, dict)
-            and name in (t.get("targets") or [])
-            and (t.get("id") or t.get("name"))
+            if isinstance(t, dict) and name in (t.get("targets") or []) and (t.get("id") or t.get("name"))
         ]
     rec = {
         "id": _rule_id(spec, kind, name),
@@ -570,9 +615,14 @@ def _evaluate_one(rule: dict, kind: str, trace: list[dict], spec: dict, up_to: i
             elif m_rg:
                 scope = {"type": "state_range", "lo": int(m_rg.group(1)), "hi": int(m_rg.group(2))}
             structured = {
-                "name": name, "kind": "safety", "human": rule.get("rule", ""), "scope": scope,
+                "name": name,
+                "kind": "safety",
+                "human": rule.get("rule", ""),
+                "scope": scope,
                 "trigger": {"all_of": [{"tag": v, "op": "=", "value": int(x)} for v, x in pairs], "hold_ms": 0},
-                "action_hint": rule.get("action", ""), "severity": "safety", "legacy_derived": True,
+                "action_hint": rule.get("action", ""),
+                "severity": "safety",
+                "legacy_derived": True,
             }
     else:
         structured = _v.legacy_to_structured({**rule, "kind": kind})
@@ -620,8 +670,9 @@ def _evaluate_one(rule: dict, kind: str, trace: list[dict], spec: dict, up_to: i
             return rec
         hit = _trigger_hit(st, trig) if in_scope else False
         if hit is None:
-            missing = [c.get("tag") for c in (trig.get("all_of") or trig.get("any_of") or [])
-                       if st.get(c.get("tag")) is None]
+            missing = [
+                c.get("tag") for c in (trig.get("all_of") or trig.get("any_of") or []) if st.get(c.get("tag")) is None
+            ]
             rec["parse_error"] = f"变量 {', '.join(str(m) for m in missing)} 不在程序轨迹里，这条规则永远触发不到"
             rec["state"] = _v.UNPARSEABLE
             return rec
@@ -641,11 +692,17 @@ def _evaluate_one(rule: dict, kind: str, trace: list[dict], spec: dict, up_to: i
             if len(seen) < 20:
                 seen.append(t["cycle"])
             actual = {c.get("tag"): st.get(c.get("tag")) for c in (trig.get("all_of") or trig.get("any_of") or [])}
-            rec["checks"].append({"cycle": t["cycle"], "trigger": _rule_trigger_desc(trig, st), "fails": [],
-                                  "actual": actual})
+            rec["checks"].append(
+                {"cycle": t["cycle"], "trigger": _rule_trigger_desc(trig, st), "fails": [], "actual": actual}
+            )
             rec["expect_checked"] = True
-            rec["fails"].append({"tag": "/".join(actual.keys()), "expected": "不允许出现",
-                                 "actual": "、".join(f"{k}={v}" for k, v in actual.items())})
+            rec["fails"].append(
+                {
+                    "tag": "/".join(actual.keys()),
+                    "expected": "不允许出现",
+                    "actual": "、".join(f"{k}={v}" for k, v in actual.items()),
+                }
+            )
             break
 
         if timing == "same_cycle":
@@ -782,7 +839,7 @@ def merge_stimulus_rules(base_records: list[dict], test_results: list[dict]) -> 
             t_verdict = str(t.get("verdict") or "")
             for tr_rec in t.get("rule_records") or []:
                 same_id = bool(rec.get("id") and tr_rec.get("id") == rec.get("id"))
-                same_kn = (tr_rec.get("kind") == rec.get("kind") and tr_rec.get("name") == rec.get("name"))
+                same_kn = tr_rec.get("kind") == rec.get("kind") and tr_rec.get("name") == rec.get("name")
                 if same_id or same_kn:
                     matched_recs.append((tid, t_verdict, tr_rec))
 
@@ -885,7 +942,7 @@ def _events_from_records(records: list[dict], kind: str) -> list[dict]:
                 "points": rec.get("points") or [],
                 "fails": [],
                 "action": rec.get("action") or "",
-                "severity": rec["state"],          # unparseable | uncovered
+                "severity": rec["state"],  # unparseable | uncovered
                 "state": rec["state"],
                 "rule_id": rec["id"],
                 "error": rec.get("parse_error") or rec.get("note") or "",
@@ -977,6 +1034,7 @@ def summarize(trace: list[dict], spec: dict, violations: list[dict] | None = Non
 
 # ---- 安全规则：不看程序"有没有响应"，直接扫轨迹判有没有出现不允许的状态 ----
 
+
 def parse_safety(rule: str):
     """两种写法：
       "FillValve=1 AND DrainValve=1"          互斥：这些输出不允许同时为该值（AND/且/和/+ 连接）
@@ -1002,9 +1060,16 @@ def safety_events(trace: list[dict], spec: dict, up_to: int | None = None) -> li
 def ai_meta(name: str) -> tuple[str, float, float]:
     """按变量名猜模拟量的单位/量程（猜不出就留空、0–100），标 inferred 让人改。"""
     rules = [
-        (r"Temp|温度", "°C", 0, 600), (r"Press|压力", "kPa", 0, 1000), (r"Level|液位|料位", "%", 0, 100),
-        (r"Flow|流量", "m³/h", 0, 200), (r"Speed|Rpm|转速", "rpm", 0, 3000), (r"Current|Amp|电流", "A", 0, 100),
-        (r"Volt|电压", "V", 0, 400), (r"Hum|湿度", "%RH", 0, 100), (r"Ph\b", "pH", 0, 14), (r"Weight|重量", "kg", 0, 5000),
+        (r"Temp|温度", "°C", 0, 600),
+        (r"Press|压力", "kPa", 0, 1000),
+        (r"Level|液位|料位", "%", 0, 100),
+        (r"Flow|流量", "m³/h", 0, 200),
+        (r"Speed|Rpm|转速", "rpm", 0, 3000),
+        (r"Current|Amp|电流", "A", 0, 100),
+        (r"Volt|电压", "V", 0, 400),
+        (r"Hum|湿度", "%RH", 0, 100),
+        (r"Ph\b", "pH", 0, 14),
+        (r"Weight|重量", "kg", 0, 5000),
     ]
     for pat, unit, lo, hi in rules:
         if re.search(pat, name, re.I):
@@ -1017,7 +1082,7 @@ if __name__ == "__main__":
 
     import registry
 
-    for pid in (sys.argv[1:] or ["q1", "q2", "q3"]):
+    for pid in sys.argv[1:] or ["q1", "q2", "q3"]:
         spec = registry.load_spec(pid)
         src = registry.load_source(pid)
         print(pid, json.dumps(check_consistency(spec, src), ensure_ascii=False))

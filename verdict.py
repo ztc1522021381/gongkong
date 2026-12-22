@@ -24,6 +24,7 @@
 
 禁止再出现 bool(independent.ran) 作为「独立验证成立」的充分条件。
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -64,9 +65,7 @@ ACCEPTANCE_VERSION = 3
 
 # 旧散文的解析正则（只用于把老规则迁移成结构化，判定本身只读结构化字段）
 # 严格限定合法数值格式，支持负数，使用 (?!\d|\.) 拒绝 1.2.3 这类非法串（P2-18）
-_LEGACY_COND = re.compile(
-    r"([A-Za-z_]\w*)\s*(=|<>|>|<|>=|<=)\s*(-?\d+(?:\.\d+)?)(?![\d.])\s*(?:持续\s*(\d+)s?)?\s*→"
-)
+_LEGACY_COND = re.compile(r"([A-Za-z_]\w*)\s*(=|<>|>|<|>=|<=)\s*(-?\d+(?:\.\d+)?)(?![\d.])\s*(?:持续\s*(\d+)s?)?\s*→")
 _LEGACY_EXPECT = re.compile(r"([A-Za-z_]\w*)\s*(=|<>|>|<|>=|<=)\s*(-?\d+(?:\.\d+)?)(?![\d.])")
 _LEGACY_WHEN_EQ = re.compile(r"^state\s*=\s*(-?\d+)$", re.I)
 _LEGACY_WHEN_RANGE = re.compile(r"^state\s+(-?\d+)\s*[–\-~]\s*(-?\d+)$", re.I)
@@ -280,6 +279,7 @@ def legacy_to_structured(rule: dict) -> dict | None:
 
 def render_rule(structured: dict) -> str:
     """结构化 → 给人看的中文渲染（写回只读字段 rule，兼容老界面）。"""
+
     def _c(c):
         v = c.get("value")
         if isinstance(v, float) and math.isfinite(v) and v.is_integer():
@@ -387,7 +387,9 @@ def decide_verdict(
     if expected_rule_count is not None and len(rules or []) != int(expected_rule_count):
         return {
             "verdict": UNDETERMINED,
-            "reasons": [f"rules_count_mismatch:规格声明 {int(expected_rule_count)} 条，判定器交回 {len(rules or [])} 条"],
+            "reasons": [
+                f"rules_count_mismatch:规格声明 {int(expected_rule_count)} 条，判定器交回 {len(rules or [])} 条"
+            ],
         }
     # 任何空规则集一律未判定（包括 expected_rule_count=0 的空真边界）
     if not rules:

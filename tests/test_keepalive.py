@@ -3,6 +3,7 @@
 HTTP/1.1 会复用连接：如果 403 时不消费 body，残留字节会被当成下一条请求的开头，
 浏览器里就表现为"点完这个按钮，后面那个按钮莫名失灵"。
 """
+
 import http.client
 import json
 import threading
@@ -46,8 +47,12 @@ def test_oversized_body_rejected(server):
     host, port = server.server_address[:2]
     conn = http.client.HTTPConnection(host, port, timeout=15)
     try:
-        conn.request("POST", "/api/replay", body=b"x" * 16, headers={"Content-Type": "application/json",
-                                                                    "Content-Length": str(5 * 1024 * 1024)})
+        conn.request(
+            "POST",
+            "/api/replay",
+            body=b"x" * 16,
+            headers={"Content-Type": "application/json", "Content-Length": str(5 * 1024 * 1024)},
+        )
         r = conn.getresponse()
         r.read()
         assert r.status in (413, 400)

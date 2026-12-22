@@ -27,6 +27,7 @@ Protocol notes:
   * stdout carries JSON-RPC only; diagnostics go to stderr.
   * tools/call returns {"content": [...], "isError": bool}, matching MCP 2024-11-05.
 """
+
 from __future__ import annotations
 
 import json

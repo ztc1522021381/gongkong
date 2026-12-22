@@ -1,4 +1,5 @@
 """结果类型契约（results.py）——纯函数，不需要编译器。"""
+
 import json
 
 import pytest
@@ -37,10 +38,10 @@ def test_unknown_type_rejected():
 
 def test_missing_required_field_rejected():
     with pytest.raises(R.ResultError) as e:
-        R.make("table", "x", columns=["a"])      # 缺 rows
+        R.make("table", "x", columns=["a"])  # 缺 rows
     assert "rows" in str(e.value)
     with pytest.raises(R.ResultError) as e:
-        R.make("verdict", "x")                   # 缺 verdict
+        R.make("verdict", "x")  # 缺 verdict
     assert "verdict" in str(e.value)
 
 
@@ -79,7 +80,7 @@ def test_svg_javascript_href_stripped():
 
 
 def test_svg_foreignobject_stripped():
-    dirty = '<svg><foreignObject><body><script>alert(1)</script></body></foreignObject></svg>'
+    dirty = "<svg><foreignObject><body><script>alert(1)</script></body></foreignObject></svg>"
     r = R.make("diagram", "d", format="svg", content=dirty)
     assert "foreignobject" not in r["data"]["content"].lower()
 
@@ -152,21 +153,40 @@ def test_write_artifact_validates(tmp_path):
 # ------------------------------------------------------ PLC 产物构造 ------
 def _spec():
     return {
-        "state_var": "state", "scan_ms": 10,
-        "points": [{"tag": "Start", "addr": "I0.0", "dir": "DI", "type": "BOOL", "cn": "启动"},
-                   {"tag": "Motor", "addr": "Q0.0", "dir": "DO", "type": "BOOL", "cn": "电机"}],
+        "state_var": "state",
+        "scan_ms": 10,
+        "points": [
+            {"tag": "Start", "addr": "I0.0", "dir": "DI", "type": "BOOL", "cn": "启动"},
+            {"tag": "Motor", "addr": "Q0.0", "dir": "DO", "type": "BOOL", "cn": "电机"},
+        ],
     }
 
 
 def test_plc_artifacts_shape():
-    trace = [{"cycle": 1, "state": {"Start": 1, "Motor": 1, "state": 0}},
-             {"cycle": 2, "state": {"Start": 0, "Motor": 1, "state": 0}}]
-    acc = {"run_id": "r1", "verdict": "undetermined", "verdict_cn": "未判定",
-           "verdict_reason": ["rule_uncovered:安全门"], "rules_summary": {"rules_total": 1},
-           "rules_declared": 1, "content_sha256": "ab" * 32, "acceptance_version": 2}
-    arts = R.plc_artifacts(task_id="q1", source="PROGRAM Main\nEND_PROGRAM", spec=_spec(),
-                           trace=trace, acceptance=acc, verdict="undetermined",
-                           reasons=["rule_uncovered:安全门"], rules=[{"name": "安全门", "state": "uncovered"}])
+    trace = [
+        {"cycle": 1, "state": {"Start": 1, "Motor": 1, "state": 0}},
+        {"cycle": 2, "state": {"Start": 0, "Motor": 1, "state": 0}},
+    ]
+    acc = {
+        "run_id": "r1",
+        "verdict": "undetermined",
+        "verdict_cn": "未判定",
+        "verdict_reason": ["rule_uncovered:安全门"],
+        "rules_summary": {"rules_total": 1},
+        "rules_declared": 1,
+        "content_sha256": "ab" * 32,
+        "acceptance_version": 2,
+    }
+    arts = R.plc_artifacts(
+        task_id="q1",
+        source="PROGRAM Main\nEND_PROGRAM",
+        spec=_spec(),
+        trace=trace,
+        acceptance=acc,
+        verdict="undetermined",
+        reasons=["rule_uncovered:安全门"],
+        rules=[{"name": "安全门", "state": "uncovered"}],
+    )
     kinds = [a["type"] for a in arts]
     assert kinds == ["code", "table", "timeseries", "verdict", "acceptance"]
     for a in arts:
@@ -184,14 +204,29 @@ def test_plc_artifacts_shape():
 def test_plc_artifacts_without_source_or_trace():
     """没源码、没轨迹时只产出结论与验收包，不产出空 code/timeseries。"""
     acc = {"run_id": "r1", "verdict": "undetermined"}
-    arts = R.plc_artifacts(task_id="q1", source="", spec={"points": []}, trace=None,
-                           acceptance=acc, verdict="undetermined", reasons=["no_source"], rules=[])
+    arts = R.plc_artifacts(
+        task_id="q1",
+        source="",
+        spec={"points": []},
+        trace=None,
+        acceptance=acc,
+        verdict="undetermined",
+        reasons=["no_source"],
+        rules=[],
+    )
     assert [a["type"] for a in arts] == ["verdict", "acceptance"]
 
 
 def test_plc_artifacts_all_serializable():
     """产物要能进 JSON（前端按类型渲染，不能有不可序列化的东西）。"""
-    arts = R.plc_artifacts(task_id="q1", source="x", spec=_spec(),
-                           trace=[{"cycle": 1, "state": {"Start": 1}}],
-                           acceptance={"run_id": "r1"}, verdict="fail", reasons=[], rules=[])
+    arts = R.plc_artifacts(
+        task_id="q1",
+        source="x",
+        spec=_spec(),
+        trace=[{"cycle": 1, "state": {"Start": 1}}],
+        acceptance={"run_id": "r1"},
+        verdict="fail",
+        reasons=[],
+        rules=[],
+    )
     json.dumps(arts, ensure_ascii=False)

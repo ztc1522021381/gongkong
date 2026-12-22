@@ -6,6 +6,7 @@
   3. 当 `verdict != 'pass'` 时，若 `require_verified=True` 直接拒绝导出（fail-closed）；
      否则仅允许作为草稿导出，并在文件头与返回值中醒目标记 `DRAFT_ONLY_NOT_VERIFIED`。
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -90,10 +91,12 @@ def export_to_scl(
     ]
     if not verified:
         header_lines.append(" * WARNING        : NOT OFFLINE-VERIFIED. Do NOT download to real PLC!")
-    header_lines.extend([
-        " * ===================================================================== *)",
-        "",
-    ])
+    header_lines.extend(
+        [
+            " * ===================================================================== *)",
+            "",
+        ]
+    )
     scl_text = "\n".join(header_lines) + src.rstrip() + "\n"
     safe_pid = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in project_id) or "program"
     suffix = "" if verified else "_DRAFT"

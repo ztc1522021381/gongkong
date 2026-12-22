@@ -7,6 +7,7 @@
 4. 所有工具同步实现，由 agent loop 用 asyncio.to_thread 包起来 ——
    因为 plc.exe 是阻塞子进程，硬 async 化只会自找麻烦。
 """
+
 from __future__ import annotations
 
 import json
@@ -22,12 +23,12 @@ from typing import Any, Callable
 # 这些操作永远不会出现在工具表里。答辩时的设计声明。
 FORBIDDEN = frozenset(
     {
-        "write_plc",       # 直接写真实 PLC
-        "force_device",    # 强制设备点位
-        "mouse_click",     # 模拟鼠标
+        "write_plc",  # 直接写真实 PLC
+        "force_device",  # 强制设备点位
+        "mouse_click",  # 模拟鼠标
         "keyboard_input",  # 模拟键盘
-        "delete_file",     # 删文件
-        "shell",           # 任意命令
+        "delete_file",  # 删文件
+        "shell",  # 任意命令
     }
 )
 
@@ -46,8 +47,8 @@ class SpecError(RuntimeError):
 @dataclass
 class ToolResult:
     ok: bool
-    content: str                # 给模型看的
-    data: dict = field(default_factory=dict)   # 给 UI / 断言看的
+    content: str  # 给模型看的
+    data: dict = field(default_factory=dict)  # 给 UI / 断言看的
 
     def as_message(self, call_id: str, name: str) -> dict:
         return {
@@ -62,7 +63,7 @@ class ToolResult:
 class Tool:
     name: str
     description: str
-    parameters: dict            # JSON Schema
+    parameters: dict  # JSON Schema
     fn: Callable[..., ToolResult]
 
     def schema(self) -> dict:
@@ -151,7 +152,7 @@ class ToolBox:
 
         审计以前只在内存里，run.bat 却提示 projects\\audit.jsonl —— 现在真的写文件。
         """
-        rows = self.audit[self._audit_dumped:]
+        rows = self.audit[self._audit_dumped :]
         if not rows:
             return 0
         path = Path(path)
@@ -261,8 +262,7 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
                 errors.append({"code": code, **loc, "message": msg})
 
             summary = "\n".join(
-                f"- {e.get('line','?')}:{e.get('col','?')} [{e['code']}] {e['message']}"
-                for e in errors[:12]
+                f"- {e.get('line', '?')}:{e.get('col', '?')} [{e['code']}] {e['message']}" for e in errors[:12]
             )
             return ToolResult(
                 False,
@@ -281,9 +281,7 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
             ),
             parameters={
                 "type": "object",
-                "properties": {
-                    "source": {"type": "string", "description": "完整的 ST 源码"}
-                },
+                "properties": {"source": {"type": "string", "description": "完整的 ST 源码"}},
                 "required": ["source"],
             },
             fn=validate_st,
@@ -372,17 +370,18 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
                     for var, want in wanted.items():
                         got = _lookup(cur, var)
                         if got != want:
-                            violations.append(
-                                {"cycle": int(cyc), "var": var, "expected": want, "actual": got}
-                            )
+                            violations.append({"cycle": int(cyc), "var": var, "expected": want, "actual": got})
 
             # 独立判据（阶段 C）：不看 agent 自己写的 expect，按点表里的联锁规则和安全规则扫全程。
             # 点表读不出来必须报错，不能静默跳过 —— 否则「不看模型自己说」这条规则就不成立。
             try:
                 spec, spec_src = box.resolve_spec()
             except SpecError as e:
-                return ToolResult(False, f"点表不可用，独立判定无法执行：{e}",
-                                  {"violations": [], "independent": {"ran": False, "error": str(e)}})
+                return ToolResult(
+                    False,
+                    f"点表不可用，独立判定无法执行：{e}",
+                    {"violations": [], "independent": {"ran": False, "error": str(e)}},
+                )
             import points as _points
             import verdict as _verdict
 
@@ -397,19 +396,48 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
                     il_events = _points.interlock_events(trace, spec)
                     sf_events = _points.safety_events(trace, spec)
                 except Exception as e:  # noqa: BLE001 - 规则写坏了要报出来，不能当通过
-                    return ToolResult(False, f"独立判定执行失败：{type(e).__name__}: {e}",
-                                      {"violations": [], "independent": {"ran": False, "source": spec_src, "error": str(e)}})
+                    return ToolResult(
+                        False,
+                        f"独立判定执行失败：{type(e).__name__}: {e}",
+                        {"violations": [], "independent": {"ran": False, "source": spec_src, "error": str(e)}},
+                    )
                 for e in il_events:
                     if e["severity"] == "violation" and e["fails"]:
                         f = e["fails"][0]
-                        violations.append({"cycle": e["cycle"], "kind": "interlock", "name": e["name"], "var": f["tag"], "expected": f["expected"], "actual": f["actual"]})
+                        violations.append(
+                            {
+                                "cycle": e["cycle"],
+                                "kind": "interlock",
+                                "name": e["name"],
+                                "var": f["tag"],
+                                "expected": f["expected"],
+                                "actual": f["actual"],
+                            }
+                        )
                 for s in sf_events:
                     if s.get("severity") == "violation":
-                        if s.get("error"):   # 规则里的变量不在轨迹里：这条规则永远触发不到，算违约报出来
-                            violations.append({"cycle": s["cycle"], "kind": "safety_rule", "name": s.get("name") or "安全规则",
-                                               "var": "", "expected": "规则可执行", "actual": s["error"]})
+                        if s.get("error"):  # 规则里的变量不在轨迹里：这条规则永远触发不到，算违约报出来
+                            violations.append(
+                                {
+                                    "cycle": s["cycle"],
+                                    "kind": "safety_rule",
+                                    "name": s.get("name") or "安全规则",
+                                    "var": "",
+                                    "expected": "规则可执行",
+                                    "actual": s["error"],
+                                }
+                            )
                         else:
-                            violations.append({"cycle": s["cycle"], "kind": "safety", "name": s["name"], "var": "/".join((s.get("actual") or {}).keys()), "expected": "不允许出现", "actual": "、".join(f"{k}={v}" for k, v in (s.get("actual") or {}).items())})
+                            violations.append(
+                                {
+                                    "cycle": s["cycle"],
+                                    "kind": "safety",
+                                    "name": s["name"],
+                                    "var": "/".join((s.get("actual") or {}).keys()),
+                                    "expected": "不允许出现",
+                                    "actual": "、".join(f"{k}={v}" for k, v in (s.get("actual") or {}).items()),
+                                }
+                            )
                 # ran 只表示「判定器被调用过」，绝不再作为「验证成立」的充分条件
                 independent.update({"ran": True})
                 independent.update(_verdict.rule_counts(rule_recs))
@@ -439,7 +467,9 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
             ind_line = (
                 _verdict.rules_line(rule_recs)
                 if independent["ran"]
-                else "独立判定：未执行（" + str(independent.get("note") or independent.get("error") or "没有点表") + "）"
+                else "独立判定：未执行（"
+                + str(independent.get("note") or independent.get("error") or "没有点表")
+                + "）"
             )
 
             if ok and not blocking:
@@ -460,10 +490,21 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
                     )
                     + f"\n{ind_line}\n关键轨迹：\n{_fmt_trace(compact)}"
                 )
-            return ToolResult(ok and not blocking, msg,
-                              {"trace": compact, "violations": violations, "pou": pou, "cycles": cycles,
-                               "independent": independent, "verdict": sim_verdict,
-                               "rules": rule_recs, "rules_summary": counts, "rules_blocking": blocking})
+            return ToolResult(
+                ok and not blocking,
+                msg,
+                {
+                    "trace": compact,
+                    "violations": violations,
+                    "pou": pou,
+                    "cycles": cycles,
+                    "independent": independent,
+                    "verdict": sim_verdict,
+                    "rules": rule_recs,
+                    "rules_summary": counts,
+                    "rules_blocking": blocking,
+                },
+            )
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -530,8 +571,13 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
         return ToolResult(
             True,
             f"已保存到 {p.name}（{len(source)} 字符）。这是候选版，界面点「接受修改」才会替换 main.st。{tail}",
-            {"path": str(p), "candidate": True, "last_sim_verdict": last,
-             "sim_source_matched": matched_sim, "accepted_verified": bool(matched_sim and last == "pass")},
+            {
+                "path": str(p),
+                "candidate": True,
+                "last_sim_verdict": last,
+                "sim_source_matched": matched_sim,
+                "accepted_verified": bool(matched_sim and last == "pass"),
+            },
         )
 
     box.register(

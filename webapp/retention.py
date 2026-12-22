@@ -6,6 +6,7 @@
   3. 审计层（archive_audit 按记录所属月份归档 + manifest + 只读 + audit_anchors 锚点延续哈希链）
 固件快照（cap_snapshots）：按租户独立配额，跳过所有 pending/approved 在途审批单引用的快照。
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -119,9 +120,7 @@ def archive_audit(max_days: int = policy.RETENTION_DAYS_AUDIT, *, root: Path | N
             if arch_file.exists():
                 existing_sha = _sha256_file(arch_file)
                 if existing_sha != expected_sha:
-                    raise RuntimeError(
-                        f"归档文件冲突且内容哈希不匹配（疑似篡改或碰撞）：{arch_file.name}"
-                    )
+                    raise RuntimeError(f"归档文件冲突且内容哈希不匹配（疑似篡改或碰撞）：{arch_file.name}")
                 fsha = existing_sha
             else:
                 with arch_file.open("x", encoding="utf-8", newline="\n") as fh:
@@ -158,9 +157,7 @@ def archive_audit(max_days: int = policy.RETENTION_DAYS_AUDIT, *, root: Path | N
                     os.fsync(fh.fileno())
                 _make_readonly(man_file)
 
-            last_anchor = c.execute(
-                "SELECT anchor_hash FROM audit_anchors ORDER BY id DESC LIMIT 1"
-            ).fetchone()
+            last_anchor = c.execute("SELECT anchor_hash FROM audit_anchors ORDER BY id DESC LIMIT 1").fetchone()
             prev_anchor = str(last_anchor["anchor_hash"] or "") if last_anchor else ""
             anchor_hash = hashlib.sha256(
                 f"{prev_anchor}|{batch[-1]['id']}|{batch[-1].get('row_hash') or ''}|{fsha}|{len(batch)}".encode("utf-8")
@@ -169,8 +166,16 @@ def archive_audit(max_days: int = policy.RETENTION_DAYS_AUDIT, *, root: Path | N
                 "INSERT INTO audit_anchors"
                 " (archived_at,end_audit_id,end_row_hash,row_count,archive_file,archive_sha256,prev_anchor_hash,anchor_hash)"
                 " VALUES(?,?,?,?,?,?,?,?)",
-                (time.time(), batch[-1]["id"], batch[-1].get("row_hash") or "", len(batch),
-                 str(arch_file), fsha, prev_anchor, anchor_hash),
+                (
+                    time.time(),
+                    batch[-1]["id"],
+                    batch[-1].get("row_hash") or "",
+                    len(batch),
+                    str(arch_file),
+                    fsha,
+                    prev_anchor,
+                    anchor_hash,
+                ),
             )
             out["archive_files"].append(str(arch_file))
             out["manifests"].append(str(man_file))
@@ -187,9 +192,7 @@ def _active_snapshot_paths() -> set[str]:
     try:
         I.init_db()
         with I._LOCK, I._db() as c:
-            has_tbl = c.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='flash_approvals'"
-            ).fetchone()
+            has_tbl = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flash_approvals'").fetchone()
             if not has_tbl:
                 return protected
             rows = c.execute(
@@ -231,13 +234,12 @@ def cap_snapshots(max_keep: int = policy.MAX_OUT_SNAPSHOTS, *, root: Path | None
         snaps.sort(key=lambda pair: pair[0], reverse=True)
         for _, old_dir in snaps[max_keep:]:
             # 若目录下任一文件被在途审批单引用则跳过
-            is_active = any(
-                str(f.resolve()) in protected for f in old_dir.rglob("*") if f.is_file()
-            )
+            is_active = any(str(f.resolve()) in protected for f in old_dir.rglob("*") if f.is_file())
             if is_active:
                 out["skipped_active"] += 1
                 continue
             try:
+
                 def _onexc(func, target, exc):  # noqa: ARG001
                     os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
                     func(target)

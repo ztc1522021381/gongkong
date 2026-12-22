@@ -1,4 +1,5 @@
 """v17.4 严谨审查全部 PoC 断点回归测试（A-1..A-9, B-1..B-6, R8）。"""
+
 from __future__ import annotations
 
 import hashlib

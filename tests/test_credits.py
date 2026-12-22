@@ -3,6 +3,7 @@
 重点：额度用尽必须是**未判定**，不是未通过 —— 程序没跑完，
 不能因为没钱就说它错。
 """
+
 from __future__ import annotations
 
 import pytest
@@ -86,7 +87,7 @@ def test_precheck_blocks_after_debt():
 def test_precheck_caps_estimated_at_run_cap():
     """预估用量超过单次上限时，按上限预检（不是按预估）。"""
     c = _ctx()
-    C.grant(c, C.RUN_CAP)      # 刚好够上限
+    C.grant(c, C.RUN_CAP)  # 刚好够上限
     assert C.precheck(c, C.RUN_CAP * 100) == C.RUN_CAP
 
 
@@ -101,7 +102,7 @@ def test_token_rate():
     assert C.tokens_to_credits(1000) == 1.0
     assert C.tokens_to_credits(2500) == 2.5
     assert C.tokens_to_credits(0) == 0.0
-    assert C.tokens_to_credits(-100) == 0.0     # 负数归零，不退钱
+    assert C.tokens_to_credits(-100) == 0.0  # 负数归零，不退钱
 
 
 def test_cpu_rate():
@@ -169,9 +170,21 @@ def test_exhausted_reason_is_undetermined_style():
 def test_self_check_passes():
     r = C.self_check()
     assert r["ok"], r
-    for k in ("starts_zero", "precheck_blocks_empty", "grant_adds",
-              "precheck_passes_after_grant", "charge_subtracts", "can_go_negative",
-              "precheck_blocks_after_debt", "ledger_matches_balance", "token_rate",
-              "cpu_rate", "usage_total", "anonymous_exempt", "tenant_isolated",
-              "reason_is_undetermined_style", "cleaned"):
+    for k in (
+        "starts_zero",
+        "precheck_blocks_empty",
+        "grant_adds",
+        "precheck_passes_after_grant",
+        "charge_subtracts",
+        "can_go_negative",
+        "precheck_blocks_after_debt",
+        "ledger_matches_balance",
+        "token_rate",
+        "cpu_rate",
+        "usage_total",
+        "anonymous_exempt",
+        "tenant_isolated",
+        "reason_is_undetermined_style",
+        "cleaned",
+    ):
         assert r[k] is True, f"{k} = {r.get(k)}"

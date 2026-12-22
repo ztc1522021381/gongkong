@@ -7,6 +7,7 @@
   python cli.py --demo                  # 内置演示：跑一个完整闭环
   python cli.py --project q1 "..."      # 绑定到某个项目的点表：独立联锁/安全判定会生效
 """
+
 from __future__ import annotations
 
 import argparse
@@ -26,7 +27,7 @@ import run_plc
 from tools import ToolBox, build_toolbox
 
 AUDIT = HERE / "out" / "audit.jsonl"
-SCRATCH = HERE / "projects" / "scratch"   # 没有 main.st，不会出现在项目列表里
+SCRATCH = HERE / "projects" / "scratch"  # 没有 main.st，不会出现在项目列表里
 
 
 # ------------------------------------------------------------------ render ---
@@ -189,7 +190,7 @@ async def interactive(verbose: bool, max_turns: int, project: str | None = None)
             break
         if task == "/audit":
             for a in box.audit[-20:]:
-                print(f"  {'ok' if a['ok'] else 'NG'} {a['tool']}  {a.get('note','')}")
+                print(f"  {'ok' if a['ok'] else 'NG'} {a['tool']}  {a.get('note', '')}")
             continue
 
         ag.messages = [{"role": "system", "content": ag.system_prompt}]

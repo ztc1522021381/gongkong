@@ -1,4 +1,4 @@
-﻿"""阶段 1 验收：新增一个方向只加目录、不改内核。
+"""阶段 1 验收：新增一个方向只加目录、不改内核。
 
 这个脚本在**不改任何内核代码**的前提下，往 directions/ 里放一个临时方向包，
 然后验证：
@@ -9,6 +9,7 @@
 
 跑完自动清理，不留痕迹。
 """
+
 from __future__ import annotations
 
 import json
@@ -60,15 +61,21 @@ def main() -> int:
             check("available 但无 judge 被拒", "验收器" in str(e) or "judge" in str(e), str(e)[:80])
 
         # 3. 补上 judge → 变成 available
-        write_manifest({
-            "status": "available", "prompt": "prompt.md", "judge": "judge.py",
-            "icon": "◆", "theme": {"primary": "#123456"},
-            "welcome": "探针欢迎语", "suggestions": ["试一下"],
-            "disclaimer": "探针免责声明",
-            "tools": [{"name": "probe_tool"}],
-            "views": [{"id": "probe_view", "name": "探针视图", "renderer": "table"}],
-            "renderers": ["table", "verdict"],
-        })
+        write_manifest(
+            {
+                "status": "available",
+                "prompt": "prompt.md",
+                "judge": "judge.py",
+                "icon": "◆",
+                "theme": {"primary": "#123456"},
+                "welcome": "探针欢迎语",
+                "suggestions": ["试一下"],
+                "disclaimer": "探针免责声明",
+                "tools": [{"name": "probe_tool"}],
+                "views": [{"id": "probe_view", "name": "探针视图", "renderer": "table"}],
+                "renderers": ["table", "verdict"],
+            }
+        )
         (TMP / "judge.py").write_text(
             "import sys, pathlib\n"
             "_R = pathlib.Path(__file__).resolve().parents[2]\n"
@@ -76,7 +83,8 @@ def main() -> int:
             "import verdict as V\n"
             "def decide(**kw):\n"
             "    return V.decide_verdict(**kw)\n",
-            encoding="utf-8")
+            encoding="utf-8",
+        )
         D._cache = None
         dirs = D.load_all(refresh=True)
         d = dirs[TMP_ID]
@@ -89,14 +97,22 @@ def main() -> int:
 
         # 4. 探针的 judge 能调用统一三态
         import importlib.util
+
         spec = importlib.util.spec_from_file_location("_probe_judge", TMP / "judge.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        r = mod.decide(rules=[{"name": "r", "state": "executed_pass"}],
-                       scenes={"ran": True, "results": [{"name": "t", "verdict": "pass", "killed": 1}],
-                               "mutants": {"ran": True, "killed": 1, "tried": 3}},
-                       validate_ok=True, consistency_ok=True,
-                       compiler={"ok": True, "sha256": "ab" * 32}, expected_rule_count=1)
+        r = mod.decide(
+            rules=[{"name": "r", "state": "executed_pass"}],
+            scenes={
+                "ran": True,
+                "results": [{"name": "t", "verdict": "pass", "killed": 1}],
+                "mutants": {"ran": True, "killed": 1, "tried": 3},
+            },
+            validate_ok=True,
+            consistency_ok=True,
+            compiler={"ok": True, "sha256": "ab" * 32},
+            expected_rule_count=1,
+        )
         check("探针 judge 走统一三态", r["verdict"] == "pass", str(r))
 
         # 5. 默认方向不受影响
@@ -115,4 +131,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

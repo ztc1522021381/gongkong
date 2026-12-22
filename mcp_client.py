@@ -13,6 +13,7 @@
   2. 所有工具经 namespace 前缀 `mcp__<server>__<tool>` 暴露，支持 allowed_tools / blocked_tools 过滤。
   3. 每个服务与每次工具调用都有严格超时，结束时无条件回收子进程。
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -320,8 +321,12 @@ def _glob_cubeide() -> list[str]:
     for base in (Path("C:/ST"), Path("D:/ST"), Path("C:/Program Files/STMicroelectronics")):
         if base.is_dir():
             for d in sorted(base.glob("STM32CubeIDE*"), reverse=True):
-                for rel in ("STM32CubeIDE/stm32cubeidec.exe", "STM32CubeIDE/stm32cubeide.exe",
-                            "stm32cubeidec.exe", "stm32cubeide"):
+                for rel in (
+                    "STM32CubeIDE/stm32cubeidec.exe",
+                    "STM32CubeIDE/stm32cubeide.exe",
+                    "stm32cubeidec.exe",
+                    "stm32cubeide",
+                ):
                     cand = d / rel
                     if cand.exists():
                         out.append(str(cand))
@@ -364,14 +369,22 @@ def probe_stm32_toolchains(custom: dict[str, Any] | None = None) -> dict[str, An
             ],
         ),
         "pyocd": _probe_exe(str(cfg.get("pyocd") or ""), ["pyocd.exe", "pyocd"], []),
-        "openocd": _probe_exe(str(cfg.get("openocd") or ""), ["openocd.exe", "openocd"], [
-            r"C:\Program Files\OpenOCD\bin\openocd.exe",
-        ]),
+        "openocd": _probe_exe(
+            str(cfg.get("openocd") or ""),
+            ["openocd.exe", "openocd"],
+            [
+                r"C:\Program Files\OpenOCD\bin\openocd.exe",
+            ],
+        ),
         "probe_rs": _probe_exe(str(cfg.get("probe_rs") or ""), ["probe-rs.exe", "probe-rs"], []),
-        "jlink": _probe_exe(str(cfg.get("jlink") or ""), ["JLink.exe", "JLinkExe"], [
-            r"C:\Program Files\SEGGER\JLink\JLink.exe",
-            r"C:\Program Files (x86)\SEGGER\JLink\JLink.exe",
-        ]),
+        "jlink": _probe_exe(
+            str(cfg.get("jlink") or ""),
+            ["JLink.exe", "JLinkExe"],
+            [
+                r"C:\Program Files\SEGGER\JLink\JLink.exe",
+                r"C:\Program Files (x86)\SEGGER\JLink\JLink.exe",
+            ],
+        ),
         "arm_gdb": _probe_exe("", ["arm-none-eabi-gdb.exe", "arm-none-eabi-gdb", "gdb-multiarch"], []),
         "uvx": _probe_exe("", ["uvx.exe", "uvx"], []),
         "npx": _probe_exe("", ["npx.cmd", "npx"], []),
@@ -386,8 +399,13 @@ def probe_stm32_toolchains(custom: dict[str, Any] | None = None) -> dict[str, An
 def _glob_comsol_bins() -> tuple[list[str], list[str]]:
     exes: list[str] = []
     batches: list[str] = []
-    for base in (Path("C:/Program Files/COMSOL"), Path("D:/Program Files/COMSOL"),
-                 Path("E:/Program Files/COMSOL"), Path("C:/COMSOL"), Path("D:/COMSOL")):
+    for base in (
+        Path("C:/Program Files/COMSOL"),
+        Path("D:/Program Files/COMSOL"),
+        Path("E:/Program Files/COMSOL"),
+        Path("C:/COMSOL"),
+        Path("D:/COMSOL"),
+    ):
         if not base.is_dir():
             continue
         for vd in sorted(base.glob("COMSOL*"), reverse=True):
@@ -463,29 +481,104 @@ def inject_comsol_env(
 
 # ---------------- 配置持久化（按租户隔离）：config/mcp.json 或 out/tenants/<tid>/config/ ----------------
 _TENANT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-_SHELL_BASENAMES = frozenset({
-    "sh", "sh.exe", "bash", "bash.exe", "zsh", "dash", "fish", "ksh", "csh", "tcsh",
-    "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
-    "wscript", "wscript.exe", "cscript", "cscript.exe", "mshta", "mshta.exe",
-    "rundll32", "rundll32.exe", "env", "env.exe", "perl", "perl.exe",
-    "ruby", "ruby.exe", "awk", "gawk", "sed", "xargs", "node", "node.exe",
-})
-_DANGEROUS_FLAGS = frozenset({
-    "-c", "-e", "/c", "/k", "-command", "-encodedcommand", "-enc", "--eval",
-    "-exec", "--exec", "-m", "--command", "--execute",
-})
+_SHELL_BASENAMES = frozenset(
+    {
+        "sh",
+        "sh.exe",
+        "bash",
+        "bash.exe",
+        "zsh",
+        "dash",
+        "fish",
+        "ksh",
+        "csh",
+        "tcsh",
+        "cmd",
+        "cmd.exe",
+        "powershell",
+        "powershell.exe",
+        "pwsh",
+        "pwsh.exe",
+        "wscript",
+        "wscript.exe",
+        "cscript",
+        "cscript.exe",
+        "mshta",
+        "mshta.exe",
+        "rundll32",
+        "rundll32.exe",
+        "env",
+        "env.exe",
+        "perl",
+        "perl.exe",
+        "ruby",
+        "ruby.exe",
+        "awk",
+        "gawk",
+        "sed",
+        "xargs",
+        "node",
+        "node.exe",
+    }
+)
+_DANGEROUS_FLAGS = frozenset(
+    {
+        "-c",
+        "-e",
+        "/c",
+        "/k",
+        "-command",
+        "-encodedcommand",
+        "-enc",
+        "--eval",
+        "-exec",
+        "--exec",
+        "-m",
+        "--command",
+        "--execute",
+    }
+)
 _PKG_RUNNERS = frozenset({"uvx", "uvx.exe", "npx", "npx.cmd", "npx.exe"})
 _SAFE_CHILD_ENV_KEYS = (
-    "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE",
-    "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "PYTHONUTF8", "PYTHONIOENCODING",
+    "PATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "LANG",
+    "LC_ALL",
+    "PYTHONUTF8",
+    "PYTHONIOENCODING",
 )
-_BLOCKED_CHILD_ENV_KEYS = frozenset({
-    "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
-    "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONUSERBASE",
-    "NODE_OPTIONS", "NODE_PATH", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL",
-    "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PATH", "COMSPEC", "SHELL",
-    "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "API_KEY",
-})
+_BLOCKED_CHILD_ENV_KEYS = frozenset(
+    {
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "PYTHONUSERBASE",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "UV_INDEX_URL",
+        "UV_EXTRA_INDEX_URL",
+        "PIP_INDEX_URL",
+        "PIP_EXTRA_INDEX_URL",
+        "PATH",
+        "COMSPEC",
+        "SHELL",
+        "DEEPSEEK_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "API_KEY",
+    }
+)
 _HIGH_RISK_TOOL_RE = re.compile(
     r"(flash|erase|wipe|program|write_mem|write_reg|mem_write|unlock|option_byte|"
     r"mass_erase|chip_erase|debug_exec|shell|exec_cmd|run_command|powershell|bash)",
@@ -498,12 +591,14 @@ _DESKTOP_TOOL_RE = re.compile(
 _MAX_HTTP_RESPONSE_BYTES = 10 * 1024 * 1024
 _MAX_STDIO_LINE_BYTES = 4 * 1024 * 1024
 _MAX_STDERR_LINES = 40
-_METADATA_HOSTNAMES = frozenset({
-    "metadata.google.internal",
-    "metadata.goog",
-    "metadata.azure.com",
-    "instance-data",
-})
+_METADATA_HOSTNAMES = frozenset(
+    {
+        "metadata.google.internal",
+        "metadata.goog",
+        "metadata.azure.com",
+        "instance-data",
+    }
+)
 
 
 def _safe_bool(v: Any, default: bool = False) -> bool:
@@ -616,7 +711,7 @@ def _preset_command_allowed(cfg: McpServerConfig) -> bool:
     cmd_str = (cfg.command or "").strip()
     cmd_path_obj = Path(cmd_str)
     cmd_name = cmd_path_obj.name.lower()
-    is_bare_name = (cmd_str == cmd_name)
+    is_bare_name = cmd_str == cmd_name
     args = list(cfg.args)
     for p in ALL_MCP_PRESETS:
         pcmd = str(p.get("command") or "").strip()
@@ -959,11 +1054,15 @@ class McpStdioClient:
         self._err_reader = threading.Thread(target=self._read_stderr, daemon=True)
         self._err_reader.start()
 
-        init = self._request("initialize", {
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": CLIENT_INFO,
-        }, timeout=min(self.cfg.timeout_s, 30.0))
+        init = self._request(
+            "initialize",
+            {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": CLIENT_INFO,
+            },
+            timeout=min(self.cfg.timeout_s, 30.0),
+        )
         self.server_info = dict(init.get("serverInfo") or {})
         self._notify("notifications/initialized", {})
         return init
@@ -1036,8 +1135,9 @@ class McpStdioClient:
             self._seq += 1
             msg_id = self._seq
             self._pending[msg_id] = resp_q
-            payload = json.dumps({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params},
-                                 ensure_ascii=False)
+            payload = json.dumps(
+                {"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params}, ensure_ascii=False
+            )
             try:
                 self.proc.stdin.write(payload + "\n")
                 self.proc.stdin.flush()
@@ -1114,11 +1214,14 @@ class McpHttpClient:
     def start(self) -> dict[str, Any]:
         if not self.cfg.url:
             raise McpError(f"HTTP MCP 服务 {self.cfg.id} 缺少 url")
-        init = self._request("initialize", {
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": CLIENT_INFO,
-        })
+        init = self._request(
+            "initialize",
+            {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": CLIENT_INFO,
+            },
+        )
         self.server_info = dict(init.get("serverInfo") or {})
         try:
             self._post({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
@@ -1147,7 +1250,9 @@ class McpHttpClient:
                 if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
                     raise McpError(f"HTTP MCP {self.cfg.id} 禁止访问链路本地/未指定地址：{host!r}")
                 if ip.is_private and not literal_loopback and not self.cfg.allow_private:
-                    raise McpError(f"HTTP MCP {self.cfg.id} 禁止访问私网地址：{host!r}（确需内网请设 allow_private: true）")
+                    raise McpError(
+                        f"HTTP MCP {self.cfg.id} 禁止访问私网地址：{host!r}（确需内网请设 allow_private: true）"
+                    )
                 pinned_ips = {str(ip)}
             except ValueError:
                 # P1-9 + B-4：域名先做 DNS 解析并逐 IP 校验，连接阶段核对实际对端 IP（防 DNS rebinding TOCTOU）

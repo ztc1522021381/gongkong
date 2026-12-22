@@ -1,4 +1,5 @@
 """第二轮复测报告（T1–T2 / R1–R15）真实契约回归测试（不 mock 关键契约条件）。"""
+
 from __future__ import annotations
 
 import importlib.util

@@ -13,6 +13,7 @@
   DEEPSEEK_BASE_URL=http://127.0.0.1:18080
   DEEPSEEK_API_KEY=local
 """
+
 from __future__ import annotations
 
 import argparse
@@ -93,7 +94,11 @@ def dsh_render_prompt(payload: dict) -> str:
             "不需要调用工具时，直接输出自然语言结论。\n"
         )
 
-    sys_parts = [str(m.get("content") or "").strip() for m in messages if m.get("role") == "system" and str(m.get("content") or "").strip()]
+    sys_parts = [
+        str(m.get("content") or "").strip()
+        for m in messages
+        if m.get("role") == "system" and str(m.get("content") or "").strip()
+    ]
     if sys_parts:
         parts.append("## 系统指令（最高优先级，必须遵守）\n" + "\n\n".join(sys_parts))
 
@@ -108,19 +113,16 @@ def dsh_render_prompt(payload: dict) -> str:
             text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
             if len(text) > CFG.tool_chars:
                 text = text[: CFG.tool_chars] + f"\n…（已截断，原长 {len(text)} 字符）"
-            parts.append(f"### 工具结果 [{m.get('name','')}]\n{text}")
+            parts.append(f"### 工具结果 [{m.get('name', '')}]\n{text}")
         elif role == "assistant":
             txt = content or ""
             calls = m.get("tool_calls") or []
             if calls:
                 for c in calls:
                     fn = c.get("function") or {}
-                    txt += (
-                        "\n@@CALL@@ "
-                        + json.dumps(
-                            {"name": fn.get("name"), "arguments": _try_json(fn.get("arguments"))},
-                            ensure_ascii=False,
-                        )
+                    txt += "\n@@CALL@@ " + json.dumps(
+                        {"name": fn.get("name"), "arguments": _try_json(fn.get("arguments"))},
+                        ensure_ascii=False,
                     )
             parts.append(f"### 助手\n{txt}")
         else:
@@ -351,9 +353,7 @@ def sse(payload: dict, chunks: Iterator[dict]) -> Iterator[bytes]:
             body = json.dumps(args, ensure_ascii=False)
             # 分片发送，模拟真实流
             for i in range(0, len(body), 64):
-                yield frame(
-                    {"tool_calls": [{"index": tool_index, "function": {"arguments": body[i : i + 64]}}]}
-                )
+                yield frame({"tool_calls": [{"index": tool_index, "function": {"arguments": body[i : i + 64]}}]})
             tool_index += 1
 
     yield frame({}, "tool_calls" if tool_index else "stop")
@@ -411,9 +411,7 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 {
                     "object": "list",
-                    "data": [
-                        {"id": m, "object": "model", "owned_by": "local-proxy"} for m in CFG.models
-                    ],
+                    "data": [{"id": m, "object": "model", "owned_by": "local-proxy"} for m in CFG.models],
                 },
             )
             return
@@ -437,11 +435,16 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": {"message": "invalid Content-Length", "type": "invalid_request_error"}})
             return
         if n < 0 or n > _MAX_PROXY_BODY:
-            self._json(413 if n > _MAX_PROXY_BODY else 400, {"error": {"message": "invalid body size", "type": "invalid_request_error"}})
+            self._json(
+                413 if n > _MAX_PROXY_BODY else 400,
+                {"error": {"message": "invalid body size", "type": "invalid_request_error"}},
+            )
             return
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if ctype != "application/json":
-            self._json(415, {"error": {"message": "Content-Type must be application/json", "type": "invalid_request_error"}})
+            self._json(
+                415, {"error": {"message": "Content-Type must be application/json", "type": "invalid_request_error"}}
+            )
             return
         try:
             payload = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
@@ -578,10 +581,16 @@ def main() -> int:
     if args.key:
         print("[proxy] WARN: --key 会暴露在进程列表，建议改用环境变量 PROXY_UPSTREAM_KEY", file=sys.stderr)
     if CFG.host not in ("127.0.0.1", "localhost", "::1") and not (os.environ.get("PROXY_ALLOW_REMOTE") == "1"):
-        print(f"[proxy] 拒绝启动：默认仅允许监听 127.0.0.1（当前 {CFG.host}；确需远程请显式设 PROXY_ALLOW_REMOTE=1）", file=sys.stderr)
+        print(
+            f"[proxy] 拒绝启动：默认仅允许监听 127.0.0.1（当前 {CFG.host}；确需远程请显式设 PROXY_ALLOW_REMOTE=1）",
+            file=sys.stderr,
+        )
         return 2
     if CFG.dsh:
-        print("[proxy] WARN: --dsh 模式需在 dsh profile 中禁用 shell/文件工具，否则提示词注入可能绕过 ToolBox", file=sys.stderr)
+        print(
+            "[proxy] WARN: --dsh 模式需在 dsh profile 中禁用 shell/文件工具，否则提示词注入可能绕过 ToolBox",
+            file=sys.stderr,
+        )
 
     if CFG.dsh:
         CFG.dsh_cli = args.dsh_cli or _find_dsh()

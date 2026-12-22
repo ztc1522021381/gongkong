@@ -12,6 +12,7 @@ Everything here is pure Python plus the optional llvmlite dependency. The
 compiler (`plc.exe`) is the only external binary. No C toolchain, no linker,
 and no network access are required.
 """
+
 from __future__ import annotations
 
 import json
@@ -86,8 +87,7 @@ def _need_plc() -> Path:
     except ImportError as e:
         if not plc.exists():
             raise RuntimeError(
-                f"plc compiler not found at {plc}. Download RuSTy v1.0.8 "
-                "into bin/ or dsh-plugin/engine/."
+                f"plc compiler not found at {plc}. Download RuSTy v1.0.8 into bin/ or dsh-plugin/engine/."
             ) from e
     return plc
 
@@ -158,10 +158,7 @@ def _parse_diagnostics(raw: str) -> list[dict]:
 def _summary(errors: list[dict]) -> str:
     if not errors:
         return "OK: syntax and type checks passed."
-    lines = [
-        f"- line {e.get('line', '?')}:{e.get('column', '?')} [{e['code']}] {e['message']}"
-        for e in errors[:15]
-    ]
+    lines = [f"- line {e.get('line', '?')}:{e.get('column', '?')} [{e['code']}] {e['message']}" for e in errors[:15]]
     more = "" if len(errors) <= 15 else f"\n- ... and {len(errors) - 15} more"
     return "check failed:\n" + "\n".join(lines) + more
 
@@ -280,9 +277,7 @@ def _evaluate(trace: list[dict], expect: dict) -> list[dict]:
         for name, want in (wanted or {}).items():
             got = _lookup(state, name)
             if got != want:
-                violations.append(
-                    {"cycle": cycle, "variable": name, "expected": want, "actual": got}
-                )
+                violations.append({"cycle": cycle, "variable": name, "expected": want, "actual": got})
     return violations
 
 

@@ -25,6 +25,7 @@
 环境变量 DSH_AUTH=off 时退化成「匿名单租户」（默认租户 default），
 本机开发、CI、CLI 工具不受影响。生产部署必须设 DSH_AUTH=required。
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -46,7 +47,7 @@ DB_PATH = ROOT / "out" / "platform.db"
 DEFAULT_TENANT = "default"
 
 # 会话有效期
-SESSION_TTL = 12 * 3600.0        # 12 小时
+SESSION_TTL = 12 * 3600.0  # 12 小时
 SESSION_COOKIE = "dsh_session"
 
 # 口令哈希：PBKDF2-HMAC-SHA256，迭代数取 OWASP 2023 建议的 600k 的 1/10
@@ -109,9 +110,13 @@ class Context:
         return (self.tenant_id, self.session_id, *parts)
 
     def as_dict(self) -> dict:
-        return {"tenant_id": self.tenant_id, "user_id": self.user_id,
-                "session_id": self.session_id, "is_anonymous": self.is_anonymous,
-                "role": normalize_role(self.role)}
+        return {
+            "tenant_id": self.tenant_id,
+            "user_id": self.user_id,
+            "session_id": self.session_id,
+            "is_anonymous": self.is_anonymous,
+            "role": normalize_role(self.role),
+        }
 
 
 def anonymous_context(session_id: str = "", role: str | None = None) -> Context:
@@ -123,8 +128,7 @@ def anonymous_context(session_id: str = "", role: str | None = None) -> Context:
 
     sid = session_id or "local"
     eff_role = normalize_role(role) if role is not None else _state.get_role(sid, default_local_role())
-    return Context(tenant_id=DEFAULT_TENANT, user_id="anonymous",
-                   session_id=sid, is_anonymous=True, role=eff_role)
+    return Context(tenant_id=DEFAULT_TENANT, user_id="anonymous", session_id=sid, is_anonymous=True, role=eff_role)
 
 
 # ------------------------------------------------------------------ 库 -----
@@ -255,23 +259,21 @@ def init_db() -> None:
         if "row_hash" not in cols:
             c.execute("ALTER TABLE audit ADD COLUMN row_hash TEXT NOT NULL DEFAULT ''")
         try:
-            c.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_prev_hash"
-                " ON audit(prev_hash) WHERE prev_hash != ''"
-            )
+            c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_prev_hash ON audit(prev_hash) WHERE prev_hash != ''")
         except sqlite3.IntegrityError:
             # 历史旧库若已存在并发分叉行，保留兼容不阻塞启动（新写入由文件锁 + BEGIN IMMEDIATE 串行化）
             pass
-        c.execute("INSERT OR IGNORE INTO tenants(tenant_id,name,created_at) VALUES(?,?,?)",
-                  (DEFAULT_TENANT, "默认租户", time.time()))
+        c.execute(
+            "INSERT OR IGNORE INTO tenants(tenant_id,name,created_at) VALUES(?,?,?)",
+            (DEFAULT_TENANT, "默认租户", time.time()),
+        )
         _INIT_DONE_FOR = db_key
 
 
 # --------------------------------------------------------------- 口令 ------
 def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
     salt = salt or secrets.token_hex(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"),
-                            salt.encode("utf-8"), PBKDF2_ROUNDS)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), PBKDF2_ROUNDS)
     return dk.hex(), salt
 
 
@@ -285,12 +287,12 @@ def verify_password(password: str, pw_hash: str, pw_salt: str) -> bool:
 def create_tenant(tenant_id: str, name: str) -> None:
     init_db()
     with _LOCK, _conn() as c:
-        c.execute("INSERT OR IGNORE INTO tenants(tenant_id,name,created_at) VALUES(?,?,?)",
-                  (tenant_id, name, time.time()))
+        c.execute(
+            "INSERT OR IGNORE INTO tenants(tenant_id,name,created_at) VALUES(?,?,?)", (tenant_id, name, time.time())
+        )
 
 
-def create_user(tenant_id: str, username: str, password: str,
-                role: str = "member", user_id: str | None = None) -> str:
+def create_user(tenant_id: str, username: str, password: str, role: str = "member", user_id: str | None = None) -> str:
     """建账户。返回 user_id。重名（同租户内）抛 ValueError。"""
     init_db()
     create_tenant(tenant_id, tenant_id)
@@ -299,9 +301,9 @@ def create_user(tenant_id: str, username: str, password: str,
     with _LOCK, _conn() as c:
         try:
             c.execute(
-                "INSERT INTO users(user_id,tenant_id,username,pw_hash,pw_salt,role,created_at)"
-                " VALUES(?,?,?,?,?,?,?)",
-                (uid, tenant_id, username, pw_hash, pw_salt, role, time.time()))
+                "INSERT INTO users(user_id,tenant_id,username,pw_hash,pw_salt,role,created_at) VALUES(?,?,?,?,?,?,?)",
+                (uid, tenant_id, username, pw_hash, pw_salt, role, time.time()),
+            )
         except sqlite3.IntegrityError as e:
             raise ValueError(f"租户 {tenant_id} 下用户名 {username} 已存在") from e
     return uid
@@ -315,8 +317,8 @@ def authenticate(tenant_id: str, username: str, password: str) -> str | None:
     init_db()
     with _conn() as c:
         row = c.execute(
-            "SELECT user_id,pw_hash,pw_salt FROM users WHERE tenant_id=? AND username=?",
-            (tenant_id, username)).fetchone()
+            "SELECT user_id,pw_hash,pw_salt FROM users WHERE tenant_id=? AND username=?", (tenant_id, username)
+        ).fetchone()
     if not row:
         # 即使用户不存在也算一次哈希，抹掉时序差异
         hash_password(password, "dummy-salt-for-timing")
@@ -340,9 +342,9 @@ def create_session(tenant_id: str, user_id: str, user_agent: str = "") -> str:
             c.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
             _LAST_SESSION_GC = now
         c.execute(
-            "INSERT INTO sessions(session_id,tenant_id,user_id,created_at,expires_at,user_agent)"
-            " VALUES(?,?,?,?,?,?)",
-            (_session_key(sid), tenant_id, user_id, now, now + SESSION_TTL, user_agent[:200]))
+            "INSERT INTO sessions(session_id,tenant_id,user_id,created_at,expires_at,user_agent) VALUES(?,?,?,?,?,?)",
+            (_session_key(sid), tenant_id, user_id, now, now + SESSION_TTL, user_agent[:200]),
+        )
     return sid
 
 
@@ -366,15 +368,20 @@ def resolve_session(session_id: str) -> Context | None:
             "SELECT s.tenant_id,s.user_id,s.expires_at,u.role"
             " FROM sessions s INNER JOIN users u ON u.user_id=s.user_id"
             " WHERE s.session_id=?",
-            (sk,)).fetchone()
+            (sk,),
+        ).fetchone()
         if not row:
             return None
         if row["expires_at"] < now:
             c.execute("DELETE FROM sessions WHERE session_id=?", (sk,))
             return None
-    return Context(tenant_id=row["tenant_id"], user_id=row["user_id"],
-                   session_id=sk[:16], is_anonymous=False,
-                   role=normalize_role(row["role"]))
+    return Context(
+        tenant_id=row["tenant_id"],
+        user_id=row["user_id"],
+        session_id=sk[:16],
+        is_anonymous=False,
+        role=normalize_role(row["role"]),
+    )
 
 
 def destroy_session(session_id: str) -> None:
@@ -408,7 +415,7 @@ def context_from_request(headers: dict, session_hint: str = "") -> Context:
     for part in cookie.split(";"):
         kv = part.strip()
         if kv.startswith(SESSION_COOKIE + "="):
-            sid = kv[len(SESSION_COOKIE) + 1:].strip()
+            sid = kv[len(SESSION_COOKIE) + 1 :].strip()
             break
     ctx = resolve_session(sid)
     if ctx is None:
@@ -417,8 +424,16 @@ def context_from_request(headers: dict, session_hint: str = "") -> Context:
 
 
 # --------------------------------------------------------------- 审计 ------
-def _audit_hash(prev_hash: str, tenant_id: str, user_id: str, direction: str,
-                action: str, target: str, detail: str, created_at: float) -> str:
+def _audit_hash(
+    prev_hash: str,
+    tenant_id: str,
+    user_id: str,
+    direction: str,
+    action: str,
+    target: str,
+    detail: str,
+    created_at: float,
+) -> str:
     payload = f"{prev_hash}|{tenant_id}|{user_id}|{direction}|{action}|{target}|{detail}|{created_at:.6f}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -436,8 +451,9 @@ def audit_chain_status() -> bool:
     return _AUDIT_CHAIN_OK
 
 
-def audit_in_tx(c: sqlite3.Connection, ctx: Context, action: str, target: str = "",
-                detail: str = "", direction: str = "") -> str:
+def audit_in_tx(
+    c: sqlite3.Connection, ctx: Context, action: str, target: str = "", detail: str = "", direction: str = ""
+) -> str:
     """在调用方已持有的写锁与 SQLite 事务内追加一条哈希链审计记录（A-4）。
 
     要求调用方已在 `with runtime.file_lock(DB_PATH.parent / "audit.lock"), _LOCK, _db() as c:`
@@ -461,8 +477,7 @@ def audit_in_tx(c: sqlite3.Connection, ctx: Context, action: str, target: str = 
     return row_hash
 
 
-def audit(ctx: Context, action: str, target: str = "", detail: str = "",
-          direction: str = "") -> None:
+def audit(ctx: Context, action: str, target: str = "", detail: str = "", direction: str = "") -> None:
     """全平台一份追加表，跨进程文件锁 + BEGIN IMMEDIATE + SHA-256 防篡改哈希链（P0-4/P1-5/A6/A-4）。"""
     import runtime as _rt
 
@@ -493,7 +508,9 @@ def verify_audit_chain() -> tuple[bool, int, str]:
         if str(a["prev_anchor_hash"] or "") != prev_anchor:
             return False, 0, f"audit_anchor id={a['id']} prev_anchor_hash mismatch"
         expect_ah = hashlib.sha256(
-            f"{prev_anchor}|{a['end_audit_id']}|{a['end_row_hash']}|{a['archive_sha256']}|{a['row_count']}".encode("utf-8")
+            f"{prev_anchor}|{a['end_audit_id']}|{a['end_row_hash']}|{a['archive_sha256']}|{a['row_count']}".encode(
+                "utf-8"
+            )
         ).hexdigest()
         if str(a["anchor_hash"] or "") != expect_ah:
             return False, 0, f"audit_anchor id={a['id']} anchor_hash mismatch"
@@ -518,8 +535,14 @@ def verify_audit_chain() -> tuple[bool, int, str]:
         if str(r["prev_hash"] or "") != prev:
             return False, checked, f"audit id={r['id']} prev_hash mismatch"
         expect = _audit_hash(
-            prev, str(r["tenant_id"]), str(r["user_id"]), str(r["direction"] or ""),
-            str(r["action"]), str(r["target"] or ""), str(r["detail"] or ""), float(r["created_at"]),
+            prev,
+            str(r["tenant_id"]),
+            str(r["user_id"]),
+            str(r["direction"] or ""),
+            str(r["action"]),
+            str(r["target"] or ""),
+            str(r["detail"] or ""),
+            float(r["created_at"]),
         )
         if rh != expect:
             return False, checked, f"audit id={r['id']} row_hash mismatch"
@@ -535,7 +558,8 @@ def audit_rows(ctx: Context, limit: int = 100) -> list[dict]:
         rows = c.execute(
             "SELECT id,user_id,direction,action,target,detail,created_at FROM audit"
             " WHERE tenant_id=? ORDER BY created_at DESC LIMIT ?",
-            (ctx.tenant_id, limit)).fetchall()
+            (ctx.tenant_id, limit),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 

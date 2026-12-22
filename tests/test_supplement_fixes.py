@@ -1,4 +1,5 @@
 """补充审查意见（N1–N13 / M10–M22 / R9–R10 / P2）PoC 对抗回归测试。"""
+
 from __future__ import annotations
 
 import importlib.util
@@ -78,7 +79,9 @@ def test_n3_empty_allowed_roots_and_dangerous_exts_blocked(tmp_path):
     ws.mkdir()
     (ws / "foo.c").write_text("int a;", encoding="utf-8")
     box_empty = DB.build_embedded_toolbox(
-        ws, root_dir=ROOT, bridge_cfg={"enabled": True, "allow_flash": False, "allowed_roots": []},
+        ws,
+        root_dir=ROOT,
+        bridge_cfg={"enabled": True, "allow_flash": False, "allowed_roots": []},
     )
     r = box_empty.call("stm32_read_ext_file", {"path": str(ws / "foo.c")})
     assert r.ok is False
@@ -86,7 +89,9 @@ def test_n3_empty_allowed_roots_and_dangerous_exts_blocked(tmp_path):
     ext = tmp_path / "ext"
     ext.mkdir()
     box = DB.build_embedded_toolbox(
-        ws, root_dir=ROOT, bridge_cfg={"enabled": True, "allow_flash": False, "allowed_roots": [str(ext)]},
+        ws,
+        root_dir=ROOT,
+        bridge_cfg={"enabled": True, "allow_flash": False, "allowed_roots": [str(ext)]},
     )
     for bad in ("CMakeLists.txt", "platformio.ini", "build.cmake"):
         res = box.call("stm32_write_ext_file", {"path": bad, "content": "evil"})
@@ -127,7 +132,9 @@ def test_n5_chunked_multi_token_rejected_and_503_no_attribute_error():
         acquired = [server._REQ_SEM.acquire(blocking=False) for _ in range(server.MAX_CONCURRENT_REQUESTS)]
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
-                s.sendall(f"GET /api/directions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode())
+                s.sendall(
+                    f"GET /api/directions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode()
+                )
                 resp503 = s.recv(4096).decode("utf-8", errors="replace")
             assert "503" in resp503.splitlines()[0]
         finally:
@@ -148,7 +155,9 @@ def test_n6_m12_unknown_and_dangerous_mcp_tools_denied_by_default(tmp_path):
 
     # ToolBox.register 遇到单个 forbidden mcp__ 工具仅跳过并审计，不炸掉整个工具箱
     box = tools_mod.ToolBox(tmp_path, plc_exe=tmp_path / "fake.exe")
-    res = box.register(tools_mod.Tool("mcp__bad__shell", "bad", {"type": "object"}, lambda: tools_mod.ToolResult(True, "")))
+    res = box.register(
+        tools_mod.Tool("mcp__bad__shell", "bad", {"type": "object"}, lambda: tools_mod.ToolResult(True, ""))
+    )
     assert res is False
     assert "mcp__bad__shell" not in box.tools
     with pytest.raises(ValueError):
@@ -188,7 +197,7 @@ def test_n7_st_state_machine_lexer_and_llvm_ir_allowlist():
     with pytest.raises(run_plc.UnsafeStError):
         run_plc.check_ir_safety("declare i32 @system(ptr)")
     with pytest.raises(run_plc.UnsafeStError):
-        run_plc.check_ir_safety("call void asm sideeffect \"nop\", \"\"()")
+        run_plc.check_ir_safety('call void asm sideeffect "nop", ""()')
     run_plc.check_ir_safety("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)")
 
 
@@ -200,17 +209,37 @@ def test_n8_float32_tolerance_and_n9_safety_merge():
     assert V.legacy_to_structured({"rule": "T > 1.2.3 → O=0"}) is None
 
     # 安全违规在无关场景里绝不能因存在 targeted 用例而被洗白
-    base = [{
-        "id": "sf-1", "kind": "safety", "name": "no_short",
-        "state": V.EXECUTED_PASS, "fails": [], "stimulus_test_ids": ["t_targeted"],
-    }]
+    base = [
+        {
+            "id": "sf-1",
+            "kind": "safety",
+            "name": "no_short",
+            "state": V.EXECUTED_PASS,
+            "fails": [],
+            "stimulus_test_ids": ["t_targeted"],
+        }
+    ]
     test_results = [
-        {"test_id": "t_targeted", "verdict": "pass", "rule_records": [
-            {"id": "sf-1", "kind": "safety", "name": "no_short", "state": V.EXECUTED_PASS, "fails": []}
-        ]},
-        {"test_id": "t_unrelated", "verdict": "fail", "rule_records": [
-            {"id": "sf-1", "kind": "safety", "name": "no_short", "state": V.EXECUTED_FAIL, "fails": [{"tag": "A/B"}]}
-        ]},
+        {
+            "test_id": "t_targeted",
+            "verdict": "pass",
+            "rule_records": [
+                {"id": "sf-1", "kind": "safety", "name": "no_short", "state": V.EXECUTED_PASS, "fails": []}
+            ],
+        },
+        {
+            "test_id": "t_unrelated",
+            "verdict": "fail",
+            "rule_records": [
+                {
+                    "id": "sf-1",
+                    "kind": "safety",
+                    "name": "no_short",
+                    "state": V.EXECUTED_FAIL,
+                    "fails": [{"tag": "A/B"}],
+                }
+            ],
+        },
     ]
     merged = points.merge_stimulus_rules(base, test_results)
     assert merged[0]["state"] == V.EXECUTED_FAIL
@@ -218,9 +247,14 @@ def test_n8_float32_tolerance_and_n9_safety_merge():
     # killed: None 必须判 undetermined
     d = V.decide_verdict(
         rules=[{"name": "r1", "state": V.EXECUTED_PASS}],
-        scenes={"ran": True, "results": [{"name": "t1", "verdict": "pass", "killed": 1}],
-                "mutants": {"tried": 2, "killed": None}},
-        validate_ok=True, consistency_ok=True, compiler={"ok": True, "sha256": "a" * 64},
+        scenes={
+            "ran": True,
+            "results": [{"name": "t1", "verdict": "pass", "killed": 1}],
+            "mutants": {"tried": 2, "killed": None},
+        },
+        validate_ok=True,
+        consistency_ok=True,
+        compiler={"ok": True, "sha256": "a" * 64},
     )
     assert d["verdict"] == V.UNDETERMINED
 

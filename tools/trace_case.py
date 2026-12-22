@@ -3,6 +3,7 @@
 
 用法：python tools/trace_case.py <pid> <用例名或id> [cycles]
 """
+
 from __future__ import annotations
 
 import sys
@@ -33,17 +34,38 @@ def main() -> int:
         st = x["state"]
         key = (st.get(sv), tuple(sorted((k, v) for k, v in st.items() if k != sv)))
         if key != prev:
-            vals = "  ".join(f"{k}={v}" for k, v in st.items() if k in
-                              ("state", "DrumFwd", "Heater", "AlarmLamp", "InletValve", "FillValve",
-                               "DrainValve", "Fault", "BeltRun", "LampRed", "FeedValve", "VentValve",
-                               "ESD_Trip", "AlarmHorn", "tSpin", "tHigh"))
+            vals = "  ".join(
+                f"{k}={v}"
+                for k, v in st.items()
+                if k
+                in (
+                    "state",
+                    "DrumFwd",
+                    "Heater",
+                    "AlarmLamp",
+                    "InletValve",
+                    "FillValve",
+                    "DrainValve",
+                    "Fault",
+                    "BeltRun",
+                    "LampRed",
+                    "FeedValve",
+                    "VentValve",
+                    "ESD_Trip",
+                    "AlarmHorn",
+                    "tSpin",
+                    "tHigh",
+                )
+            )
             print(f"c{x['cycle']:>4}  {vals}")
             prev = key
     recs = points.rule_records(tr, spec)
     print()
     for r in recs:
-        print(f"[{r['state']:14}] {r['name']:20} seen={r['trigger_seen_cycles'][:6]} "
-              f"checked={r['expect_checked']} fails={len(r['fails'])} {r.get('parse_error') or r.get('note') or ''}")
+        print(
+            f"[{r['state']:14}] {r['name']:20} seen={r['trigger_seen_cycles'][:6]} "
+            f"checked={r['expect_checked']} fails={len(r['fails'])} {r.get('parse_error') or r.get('note') or ''}"
+        )
     return 0
 
 

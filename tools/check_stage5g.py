@@ -4,6 +4,7 @@
   A. 没配 config/llm.json（平台默认模型）→ 账户区隐藏、无登录遮罩、能直接运行
   B. 配了 key/反代 + DSH_AUTH=required   → 账户区显示、未登录弹登录框、登录后能跑
 """
+
 from __future__ import annotations
 
 import json
@@ -21,13 +22,22 @@ ROOT = Path(__file__).resolve().parent.parent
 PY = sys.executable
 # Node 只在需要跑浏览器检查时才用；路径从环境变量取，不写死本机目录
 NODE = os.environ.get("GK_NODE") or shutil.which("node") or ""
-BROWSER = next((p for p in (
-    os.environ.get("GK_BROWSER") or "",
-    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    "/usr/bin/chromium", "/usr/bin/google-chrome", "/usr/bin/microsoft-edge",
-) if p and Path(p).exists()), None)
+BROWSER = next(
+    (
+        p
+        for p in (
+            os.environ.get("GK_BROWSER") or "",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "/usr/bin/chromium",
+            "/usr/bin/google-chrome",
+            "/usr/bin/microsoft-edge",
+        )
+        if p and Path(p).exists()
+    ),
+    None,
+)
 
 fails: list[str] = []
 
@@ -39,7 +49,11 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 def free_port() -> int:
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
 
 
 def get(base: str, path: str):
@@ -81,10 +95,15 @@ def main() -> int:
             cfg.unlink()
         port = free_port()
         base = f"http://127.0.0.1:{port}"
-        env = dict(os.environ); env["DSH_AUTH"] = "required"
-        p = subprocess.Popen([PY, "-u", str(ROOT / "web.py"), f"--port={port}"],
-                             cwd=str(ROOT), stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, env=env)
+        env = dict(os.environ)
+        env["DSH_AUTH"] = "required"
+        p = subprocess.Popen(
+            [PY, "-u", str(ROOT / "web.py"), f"--port={port}"],
+            cwd=str(ROOT),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+        )
         procs.append(p)
         wait_up(base)
 
@@ -93,38 +112,55 @@ def main() -> int:
         scope = d.get("scope") or {}
         check("A. 没配 key 时 scope=self", scope.get("scope") == "self", f"{scope.get('scope')}")
         check("A. 没配 key 时 needs_identity=false", scope.get("needs_identity") is False)
-        check("A. 没配 key 时 required=false（即使 DSH_AUTH=required）",
-              d.get("required") is False, f"required={d.get('required')}")
+        check(
+            "A. 没配 key 时 required=false（即使 DSH_AUTH=required）",
+            d.get("required") is False,
+            f"required={d.get('required')}",
+        )
 
         st, _ = get(base, "/api/projects")
         check("A. 没配 key 时业务接口不需要登录（200）", st == 200, f"{st}")
 
         st, body = get(base, "/api/balance/vendor")
         v = json.loads(body) if st == 200 else {}
-        check("A. 没配 key 时查厂商余额明确说不需要",
-              v.get("ok") is False and "默认模型" in (v.get("reason") or ""), f"{v.get('reason')}")
+        check(
+            "A. 没配 key 时查厂商余额明确说不需要",
+            v.get("ok") is False and "默认模型" in (v.get("reason") or ""),
+            f"{v.get('reason')}",
+        )
 
         # 页面：账户区必须隐藏
         st, html = get(base, "/")
-        check("A. 页面有账户区容器但默认隐藏",
-              'id="acctBox"' in html and 'style="display:none"' in html)
+        check("A. 页面有账户区容器但默认隐藏", 'id="acctBox"' in html and 'style="display:none"' in html)
 
-        p.terminate(); p.wait(timeout=10); procs.remove(p)
+        p.terminate()
+        p.wait(timeout=10)
+        procs.remove(p)
 
         # ================= B. 配了自己的 key/反代 =================
         cfg.parent.mkdir(parents=True, exist_ok=True)
-        cfg.write_text(json.dumps({
-            "base_url": "http://127.0.0.1:18080",   # 本机反代也算「其他模型」
-            "api_key": "sk-through-proxy",
-            "model": "deepseek-chat",
-            "name": "我的反代",
-        }, ensure_ascii=False), encoding="utf-8")
+        cfg.write_text(
+            json.dumps(
+                {
+                    "base_url": "http://127.0.0.1:18080",  # 本机反代也算「其他模型」
+                    "api_key": "sk-through-proxy",
+                    "model": "deepseek-chat",
+                    "name": "我的反代",
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
 
         port = free_port()
         base = f"http://127.0.0.1:{port}"
-        p = subprocess.Popen([PY, "-u", str(ROOT / "web.py"), f"--port={port}"],
-                             cwd=str(ROOT), stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, env=env)
+        p = subprocess.Popen(
+            [PY, "-u", str(ROOT / "web.py"), f"--port={port}"],
+            cwd=str(ROOT),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+        )
         procs.append(p)
         wait_up(base)
 
@@ -135,8 +171,10 @@ def main() -> int:
         check("B. 配了 key 时 needs_identity=true", scope.get("needs_identity") is True)
         check("B. 配了 key 时 needs_login_ui=true", scope.get("needs_login_ui") is True)
         check("B. 配了 key 时 needs_balance_ui=true", scope.get("needs_balance_ui") is True)
-        check("B. 本机反代也算外部（不按地址判断）",
-              scope.get("base_url", "").startswith("http://127.0.0.1") and scope.get("needs_identity") is True)
+        check(
+            "B. 本机反代也算外部（不按地址判断）",
+            scope.get("base_url", "").startswith("http://127.0.0.1") and scope.get("needs_identity") is True,
+        )
         check("B. 配了 key 时 required=true", d.get("required") is True, f"required={d.get('required')}")
 
         st, body = get(base, "/api/projects")
@@ -149,6 +187,7 @@ def main() -> int:
 
         # 建账户 + 登录（写接口要 CSRF token）
         import re
+
         st, html = get(base, "/")
         m = re.search(r'name="csrf-token"\s+content="([^"]+)"', html or "")
         token = m.group(1) if m else ""
@@ -156,6 +195,7 @@ def main() -> int:
         sys.path.insert(0, str(ROOT))
         from webapp import identity as I
         from webapp import credits as C
+
         I.DB_PATH = db
         I.init_db()
         with I._LOCK, I._conn() as c:
@@ -167,10 +207,10 @@ def main() -> int:
 
         req = urllib.request.Request(
             base + "/api/auth/login",
-            data=json.dumps({"tenant": "scope-test", "username": "me",
-                             "password": "pw-me"}).encode("utf-8"),
-            method="POST", headers={"Content-Type": "application/json",
-                                    "X-CSRF-Token": token})
+            data=json.dumps({"tenant": "scope-test", "username": "me", "password": "pw-me"}).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json", "X-CSRF-Token": token},
+        )
         cookie = ""
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
@@ -192,20 +232,25 @@ def main() -> int:
 
         st, body = get_auth("/api/auth/me")
         me = json.loads(body) if st == 200 else {}
-        check("B. 登录后能看到余额", me.get("balance") is not None and abs(me["balance"] - 88.0) < 0.01,
-              f"balance={me.get('balance')}")
-        check("B. 余额只在配了 key 时才有（scope 正确）",
-              (me.get("scope") or {}).get("needs_balance_ui") is True)
+        check(
+            "B. 登录后能看到余额",
+            me.get("balance") is not None and abs(me["balance"] - 88.0) < 0.01,
+            f"balance={me.get('balance')}",
+        )
+        check("B. 余额只在配了 key 时才有（scope 正确）", (me.get("scope") or {}).get("needs_balance_ui") is True)
 
         st, body = get_auth("/api/balance/vendor")
         v = json.loads(body) if st == 200 else {}
-        check("B. 反代没有余额接口 → 明确说查不了（不编数字）",
-              v.get("ok") is False and v.get("total") is None,
-              f"ok={v.get('ok')} total={v.get('total')} reason={str(v.get('reason'))[:50]}")
-        check("B. 查不了时列出支持的厂商", "deepseek" in (v.get("supported") or []),
-              f"{v.get('supported')}")
+        check(
+            "B. 反代没有余额接口 → 明确说查不了（不编数字）",
+            v.get("ok") is False and v.get("total") is None,
+            f"ok={v.get('ok')} total={v.get('total')} reason={str(v.get('reason'))[:50]}",
+        )
+        check("B. 查不了时列出支持的厂商", "deepseek" in (v.get("supported") or []), f"{v.get('supported')}")
 
-        p.terminate(); p.wait(timeout=10); procs.remove(p)
+        p.terminate()
+        p.wait(timeout=10)
+        procs.remove(p)
     finally:
         for p in procs:
             p.terminate()
@@ -216,9 +261,11 @@ def main() -> int:
         # 保险：残留进程会占住端口让下一个检查卡住
         if procs:
             try:
-                subprocess.run(["taskkill", "/F", "/T", "/PID",
-                                ",".join(str(p.pid) for p in procs)],
-                               capture_output=True, timeout=15)
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", ",".join(str(p.pid) for p in procs)],
+                    capture_output=True,
+                    timeout=15,
+                )
             except Exception:  # noqa: BLE001
                 pass
         # 还原配置与库
@@ -230,6 +277,7 @@ def main() -> int:
         try:
             sys.path.insert(0, str(ROOT))
             from webapp import identity as I
+
             I.DB_PATH = db
             if db.exists():
                 with I._LOCK, I._conn() as c:

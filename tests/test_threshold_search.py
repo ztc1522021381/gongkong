@@ -1,4 +1,5 @@
 """阈值自搜索：剪枝规则、保留判定、打分可复现。"""
+
 import pytest
 
 import threshold_search as ts
@@ -47,11 +48,11 @@ def test_prune_accepts_template_only():
 
 
 def test_decide_keep_rules():
-    assert ts.decide_keep(50, 60, 40, 40, False)[0] is True        # 训练提高、盲测不降 → 保留
-    assert ts.decide_keep(50, 60, 40, 39, False)[0] is False       # 盲测下降 → 撤回
-    assert ts.decide_keep(50, 49, 40, 40, False)[0] is False       # 训练下降 → 撤回
-    assert ts.decide_keep(50, 50, 40, 40, False)[0] is False       # 没提高又不是只改模板 → 撤回
-    assert ts.decide_keep(50, 50, 40, 40, True)[0] is True         # 只改模板、分数不变 → 保留
+    assert ts.decide_keep(50, 60, 40, 40, False)[0] is True  # 训练提高、盲测不降 → 保留
+    assert ts.decide_keep(50, 60, 40, 39, False)[0] is False  # 盲测下降 → 撤回
+    assert ts.decide_keep(50, 49, 40, 40, False)[0] is False  # 训练下降 → 撤回
+    assert ts.decide_keep(50, 50, 40, 40, False)[0] is False  # 没提高又不是只改模板 → 撤回
+    assert ts.decide_keep(50, 50, 40, 40, True)[0] is True  # 只改模板、分数不变 → 保留
 
 
 def test_evaluate_is_deterministic():

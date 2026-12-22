@@ -2,6 +2,7 @@
 
 不需要 plc.exe：plc_exe 传一个假路径，被测的分支都在碰编译器之前就返回。
 """
+
 import json
 
 import pytest
@@ -26,7 +27,7 @@ def test_save_file_stays_inside_project(box, tmp_path):
     assert not (tmp_path.parent / "evil.st").exists()
 
 
-@pytest.mark.parametrize("bad", [0, -1, MAX_SIM_CYCLES + 1, 10 ** 9])
+@pytest.mark.parametrize("bad", [0, -1, MAX_SIM_CYCLES + 1, 10**9])
 def test_cycles_out_of_range_rejected(box, bad):
     r = box.call("simulate_st", {"source": "PROGRAM Main\nEND_PROGRAM\n", "cycles": bad})
     assert not r.ok and "cycles" in r.content

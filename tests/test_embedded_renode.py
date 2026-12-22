@@ -2,6 +2,7 @@
 
 真跑 Renode 的部分在 Linux CI job 里；这里验证解析、契约与「缺外设必须报出来」的逻辑。
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -15,8 +16,7 @@ if str(ROOT) not in sys.path:
 
 
 def _load():
-    spec = importlib.util.spec_from_file_location(
-        "emb_renode_test", ROOT / "directions" / "embedded" / "renode.py")
+    spec = importlib.util.spec_from_file_location("emb_renode_test", ROOT / "directions" / "embedded" / "renode.py")
     m = importlib.util.module_from_spec(spec)
     sys.modules["emb_renode_test"] = m
     try:
@@ -74,8 +74,16 @@ def test_supports_empty_is_ok():
 
 def test_model_types_include_real_ones():
     """模型清单必须包含 stm32f4 平台实测到的类型。"""
-    for t in ("STM32_GPIOPort", "STM32_UART", "STM32_Timer", "STM32SPI",
-              "STM32F4_EXTI", "STM32F4_RCC", "NVIC", "CortexM"):
+    for t in (
+        "STM32_GPIOPort",
+        "STM32_UART",
+        "STM32_Timer",
+        "STM32SPI",
+        "STM32F4_EXTI",
+        "STM32F4_RCC",
+        "NVIC",
+        "CortexM",
+    ):
         assert t in R.RENODE_MODEL_TYPES, f"模型清单缺 {t}"
 
 
@@ -92,13 +100,12 @@ def test_unknown_platform_is_reported():
     r = R.list_peripherals("no-such-board")
     assert r["ok"] is False
     assert "unknown platform" in (r["reason"] or "")
-    assert r["known_platforms"]          # 要告诉调用方有哪些平台可用
+    assert r["known_platforms"]  # 要告诉调用方有哪些平台可用
 
 
 def test_run_firmware_unknown_platform_before_renode_check(monkeypatch):
     """平台名错时不用先查 Renode —— 直接报平台未知。"""
-    monkeypatch.setattr(R, "renode_status", lambda: {"ok": False, "reason": "missing",
-                                                     "path": None, "version": None})
+    monkeypatch.setattr(R, "renode_status", lambda: {"ok": False, "reason": "missing", "path": None, "version": None})
     r = R.run_firmware(Path(__file__), platform="no-such-board")
     assert r["ok"] is False
     assert "unknown platform" in (r["reason"] or "")
@@ -107,32 +114,34 @@ def test_run_firmware_unknown_platform_before_renode_check(monkeypatch):
 # ------------------------------------------------------ run_firmware 契约 ---
 def test_run_firmware_without_renode_reports_unavailable(monkeypatch):
     """没有 Renode 时必须如实报不可用，不能假装跑过。"""
-    monkeypatch.setattr(R, "renode_status", lambda: {"ok": False, "reason": "missing",
-                                                     "path": None, "version": None})
+    monkeypatch.setattr(R, "renode_status", lambda: {"ok": False, "reason": "missing", "path": None, "version": None})
     r = R.run_firmware(Path(__file__), platform="stm32f4")
     assert r["ok"] is False
     assert "renode_unavailable" in (r["reason"] or "")
 
 
 def test_run_firmware_missing_elf(monkeypatch):
-    monkeypatch.setattr(R, "renode_status", lambda: {"ok": True, "reason": None,
-                                                     "path": "/fake/renode", "version": "1.17.1"})
+    monkeypatch.setattr(
+        R, "renode_status", lambda: {"ok": True, "reason": None, "path": "/fake/renode", "version": "1.17.1"}
+    )
     r = R.run_firmware(Path("/definitely/not/here.elf"), platform="stm32f4")
     assert r["ok"] is False
     assert "elf_not_found" in (r["reason"] or "")
 
 
 def test_run_firmware_unknown_platform(monkeypatch):
-    monkeypatch.setattr(R, "renode_status", lambda: {"ok": True, "reason": None,
-                                                     "path": "/fake/renode", "version": "1.17.1"})
+    monkeypatch.setattr(
+        R, "renode_status", lambda: {"ok": True, "reason": None, "path": "/fake/renode", "version": "1.17.1"}
+    )
     r = R.run_firmware(Path(__file__), platform="no-such-board")
     assert r["ok"] is False
     assert "unknown platform" in (r["reason"] or "")
 
 
 def test_run_firmware_known_platform_but_no_elf(monkeypatch):
-    monkeypatch.setattr(R, "renode_status", lambda: {"ok": True, "reason": None,
-                                                     "path": "/fake/renode", "version": "1.17.1"})
+    monkeypatch.setattr(
+        R, "renode_status", lambda: {"ok": True, "reason": None, "path": "/fake/renode", "version": "1.17.1"}
+    )
     r = R.run_firmware(Path("/definitely/not/here.elf"), platform="stm32f4")
     assert r["ok"] is False
     assert "elf_not_found" in (r["reason"] or "")
@@ -148,8 +157,9 @@ def test_missing_peripheral_patterns_cover_real_renode_errors():
 def test_reading_shape_has_required_fields():
     """探针读数必须带 name/peripheral/offset/value，缺字段前端没法渲染。"""
     # 直接检查构造逻辑：模拟一段输出
-    out = ('@@LOADED@@\n@@RAN@@\n@@PROBE0@@ODR\n0x00000020\n@@DONE@@\n')
+    out = "@@LOADED@@\n@@RAN@@\n@@PROBE0@@ODR\n0x00000020\n@@DONE@@\n"
     import re
+
     after = out.split("@@PROBE0@@", 1)[1]
     seg = after.split("@@PROBE", 1)[0].split("@@DONE@@", 1)[0]
     m = re.search(r"(-?0x[0-9a-fA-F]+|-?\d+)", seg)

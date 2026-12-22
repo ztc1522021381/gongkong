@@ -5,6 +5,7 @@ No C compiler, no linker, no interpreter. Pure Python + llvmlite.
 Usage:
     python run_plc.py samples/ok.st --cycles 5
 """
+
 from __future__ import annotations
 
 import argparse
@@ -165,9 +166,7 @@ def check_st_safety(st_text: str) -> None:
     stripped = strip_st_comments_and_strings(st_text)
     m = _ST_FORBIDDEN_RE.search(stripped)
     if m:
-        raise UnsafeStError(
-            f"ST 源码含禁止的底层/外部语法 {m.group(0)!r}，出于安全限制拒绝本地 MCJIT 执行"
-        )
+        raise UnsafeStError(f"ST 源码含禁止的底层/外部语法 {m.group(0)!r}，出于安全限制拒绝本地 MCJIT 执行")
 
 
 def check_ir_safety(ir_text: str) -> None:
@@ -178,9 +177,7 @@ def check_ir_safety(ir_text: str) -> None:
     for m in _IR_DECLARE_RE.finditer(text):
         sym = m.group(1)
         if not sym.startswith(_ALLOWED_IR_INTRINSIC_PREFIXES):
-            raise UnsafeStError(
-                f"LLVM IR 含未授权的外部声明 @{sym}，拒绝加载至 MCJIT"
-            )
+            raise UnsafeStError(f"LLVM IR 含未授权的外部声明 @{sym}，拒绝加载至 MCJIT")
 
 
 def _minimal_env() -> dict[str, str]:

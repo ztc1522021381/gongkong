@@ -1,4 +1,5 @@
 """项目注册表的边界：项目名白名单、例题保护、写入不越界。"""
+
 import json
 
 import pytest
@@ -105,15 +106,22 @@ def test_accept_and_rollback_candidate(projects, tmp_path, monkeypatch):
     # 直接传入伪造 gate（未经落盘与哈希校验）必须被拒绝
     with pytest.raises(PermissionError):
         registry.accept_agent_code("mine", gate={"verdict": "pass", "run_id": "forged"})
-    assert (projects / "mine" / "agent.st").exists()          # 未验收不动 main.st
+    assert (projects / "mine" / "agent.st").exists()  # 未验收不动 main.st
 
     pkg = V.build_acceptance(
-        run_id="r1", project_id="mine",
-        started_at="2026-12-07T00:00:00Z", finished_at="2026-12-07T00:00:01Z",
-        verdict=V.PASS, verdict_reason=["all_rules_executed_pass"],
+        run_id="r1",
+        project_id="mine",
+        started_at="2026-12-07T00:00:00Z",
+        finished_at="2026-12-07T00:00:01Z",
+        verdict=V.PASS,
+        verdict_reason=["all_rules_executed_pass"],
         artifacts={"code_sha256": V.sha256_text(cand_src)},
-        rules=[], scenes={"ran": True}, consistency={"ok": True},
-        validate={"ok": True}, agent={"finished": True}, expected_rule_count=0,
+        rules=[],
+        scenes={"ran": True},
+        consistency={"ok": True},
+        validate={"ok": True},
+        agent={"finished": True},
+        expected_rule_count=0,
     )
     # 仅有内存包但未在服务端落盘 → 拒绝
     with pytest.raises(PermissionError):
@@ -148,8 +156,11 @@ def test_accept_force_writes_audit(projects, tmp_path, monkeypatch):
 def test_save_spec_rejects_unparseable_rule(projects):
     d = make_project(projects, "mine")
     spec = {
-        "id": "mine", "title": "mine", "points": [{"tag": "Start", "dir": "DI", "type": "BOOL"}],
-        "steps": [], "safety": [],
+        "id": "mine",
+        "title": "mine",
+        "points": [{"tag": "Start", "dir": "DI", "type": "BOOL"}],
+        "steps": [],
+        "safety": [],
         "interlocks": [{"name": "气缸未复位", "when": "state=0", "rule": "CylDown=0 时禁止启动"}],
     }
     with pytest.raises(registry.SpecRuleError):
@@ -161,11 +172,15 @@ def test_save_spec_rejects_unparseable_rule(projects):
 def test_save_spec_backfills_structured(projects):
     make_project(projects, "mine")
     spec = {
-        "id": "mine", "title": "mine",
-        "points": [{"tag": "SafetyDoor", "dir": "DI", "type": "BOOL"},
-                   {"tag": "BeltRun", "dir": "DO", "type": "BOOL"},
-                   {"tag": "LampRed", "dir": "DO", "type": "BOOL"}],
-        "steps": [], "safety": [],
+        "id": "mine",
+        "title": "mine",
+        "points": [
+            {"tag": "SafetyDoor", "dir": "DI", "type": "BOOL"},
+            {"tag": "BeltRun", "dir": "DO", "type": "BOOL"},
+            {"tag": "LampRed", "dir": "DO", "type": "BOOL"},
+        ],
+        "steps": [],
+        "safety": [],
         "interlocks": [{"name": "安全门", "when": "any", "rule": "SafetyDoor=0 → 下一周期 BeltRun=0、LampRed=1"}],
     }
     saved = registry.save_spec("mine", spec)
@@ -179,11 +194,18 @@ def test_save_spec_backfills_structured(projects):
 def test_save_spec_rejects_empty_expect(projects):
     make_project(projects, "mine")
     spec = {
-        "id": "mine", "title": "mine",
+        "id": "mine",
+        "title": "mine",
         "points": [{"tag": "A", "dir": "DI", "type": "BOOL"}, {"tag": "B", "dir": "DO", "type": "BOOL"}],
-        "steps": [], "safety": [],
-        "interlocks": [{"name": "空期望", "trigger": {"all_of": [{"tag": "A", "op": "=", "value": 1}]},
-                        "expect": {"timing": "next_cycle", "all_of": []}}],
+        "steps": [],
+        "safety": [],
+        "interlocks": [
+            {
+                "name": "空期望",
+                "trigger": {"all_of": [{"tag": "A", "op": "=", "value": 1}]},
+                "expect": {"timing": "next_cycle", "all_of": []},
+            }
+        ],
     }
     with pytest.raises(registry.SpecRuleError):
         registry.save_spec("mine", spec)
@@ -192,11 +214,18 @@ def test_save_spec_rejects_empty_expect(projects):
 def test_save_spec_rejects_unknown_tag(projects):
     make_project(projects, "mine")
     spec = {
-        "id": "mine", "title": "mine",
+        "id": "mine",
+        "title": "mine",
         "points": [{"tag": "A", "dir": "DI", "type": "BOOL"}],
-        "steps": [], "safety": [],
-        "interlocks": [{"name": "幽灵", "trigger": {"all_of": [{"tag": "Ghost", "op": "=", "value": 1}]},
-                        "expect": {"timing": "next_cycle", "all_of": [{"tag": "A", "op": "=", "value": 0}]}}],
+        "steps": [],
+        "safety": [],
+        "interlocks": [
+            {
+                "name": "幽灵",
+                "trigger": {"all_of": [{"tag": "Ghost", "op": "=", "value": 1}]},
+                "expect": {"timing": "next_cycle", "all_of": [{"tag": "A", "op": "=", "value": 0}]},
+            }
+        ],
     }
     with pytest.raises(registry.SpecRuleError):
         registry.save_spec("mine", spec)

@@ -12,6 +12,7 @@
   9. identity.py 严禁明文会话兜底 OR session_id=?
  10. PROBE_SERIAL_RE 严格拒绝空白与命令行选项注入
 """
+
 from __future__ import annotations
 
 import ast
@@ -27,37 +28,43 @@ if str(ROOT) not in sys.path:
 import policy  # noqa: E402
 import verdict  # noqa: E402
 
-EXPECTED_ENTRY_POINTS = frozenset({
-    "web_http_sse",
-    "cli.py",
-    "eval.py",
-    "mcp_server.py",
-    "dsh-plugin/engine/bridge.py",
-    "dsh-plugin/engine/simulator.py",
-    "proxy.py",
-    "tools/comsol_mcp_server.py",
-    "third_party_mcp",
-    "tools/check_scripts",
-    "embedded_desktop_bridge",
-})
+EXPECTED_ENTRY_POINTS = frozenset(
+    {
+        "web_http_sse",
+        "cli.py",
+        "eval.py",
+        "mcp_server.py",
+        "dsh-plugin/engine/bridge.py",
+        "dsh-plugin/engine/simulator.py",
+        "proxy.py",
+        "tools/comsol_mcp_server.py",
+        "third_party_mcp",
+        "tools/check_scripts",
+        "embedded_desktop_bridge",
+    }
+)
 
 # 允许直接调用 subprocess.Popen/run 的基础设施文件（其余生产代码含入口 tools/ 必须经 runtime.exec_cmd）
-SUBPROCESS_ALLOWLIST = frozenset({
-    "runtime.py",
-    "mcp_client.py",  # 双向 stdio JSON-RPC，已接入 runtime.attach_job / kill_tree / start_new_session
-})
+SUBPROCESS_ALLOWLIST = frozenset(
+    {
+        "runtime.py",
+        "mcp_client.py",  # 双向 stdio JSON-RPC，已接入 runtime.attach_job / kill_tree / start_new_session
+    }
+)
 
-KNOWN_DECISIONS = frozenset({
-    "forbidden",
-    "deny_by_default",
-    "allow_read",
-    "require_allowlist",
-    "require_snapshot_approval",
-    "allow_sandbox_only",
-    "allow_sandbox_exec",
-    "disabled_use_firmware_snapshot",
-    "disabled_by_default",
-})
+KNOWN_DECISIONS = frozenset(
+    {
+        "forbidden",
+        "deny_by_default",
+        "allow_read",
+        "require_allowlist",
+        "require_snapshot_approval",
+        "allow_sandbox_only",
+        "allow_sandbox_exec",
+        "disabled_use_firmware_snapshot",
+        "disabled_by_default",
+    }
+)
 
 
 def _pyproject_version() -> str:
@@ -130,7 +137,8 @@ def main() -> int:
 
     # 5. 源码 AST 静态红线检查（含登记在 ENTRY_POINTS 的 tools/ 入口脚本，N12）
     py_targets = [
-        p for p in ROOT.rglob("*.py")
+        p
+        for p in ROOT.rglob("*.py")
         if not any(part in (".venv", "__pycache__", "tests", ".git") for part in p.parts)
         and p.name != "check_governance.py"
     ]
@@ -147,9 +155,7 @@ def main() -> int:
             continue
         is_entry_tool = rel in EXPECTED_ENTRY_POINTS
         is_prod = is_entry_tool or not (
-            rel.startswith("tools/")
-            or rel in ("test_bridge.py", "selftest.py")
-            or rel.startswith("tests/")
+            rel.startswith("tools/") or rel in ("test_bridge.py", "selftest.py") or rel.startswith("tests/")
         )
         file_calls = called_by_file.setdefault(rel, set())
         for node in ast.walk(tree):
@@ -173,7 +179,9 @@ def main() -> int:
                         errors.append(
                             f"{rel}:{node.lineno}: 生产代码禁止绕过 runtime.exec_cmd 直接调用 subprocess.{node.func.attr}"
                         )
-            elif rel.startswith(("directions/", "webapp/")) and isinstance(node, ast.arg) and node.arg == "confirm_flash":
+            elif (
+                rel.startswith(("directions/", "webapp/")) and isinstance(node, ast.arg) and node.arg == "confirm_flash"
+            ):
                 errors.append(f"{rel}:{node.lineno}: 检测到已废除的自审批形参 confirm_flash")
 
     # 6. A1/A-7 安全关键函数**指定模块**可达性检查（防同名函数或死分支蒙混过关）

@@ -10,6 +10,7 @@
 
 判定方式：对比 v15 基线（c662107）与当前 HEAD，看内核文件有没有变动。
 """
+
 from __future__ import annotations
 
 import subprocess
@@ -33,17 +34,32 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 def git(*args: str) -> str:
-    r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", env=env)
+    r = subprocess.run(
+        ["git", "-C", str(ROOT), *args], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env
+    )
     return (r.stdout or "").strip()
 
 
 def main() -> int:
     print("=== 1. 阶段 3 期间内核文件是否被改 ===")
     changed = [f for f in git("diff", "--name-only", STAGE3_BASE, "HEAD").split("\n") if f]
-    kernel = [f for f in changed if not f.startswith(("directions/", "tests/", "tools/", "docs/",
-                                                       "deploy/", ".github/", ".gitignore",
-                                                       "README.md", "START-HERE.md"))]
+    kernel = [
+        f
+        for f in changed
+        if not f.startswith(
+            (
+                "directions/",
+                "tests/",
+                "tools/",
+                "docs/",
+                "deploy/",
+                ".github/",
+                ".gitignore",
+                "README.md",
+                "START-HERE.md",
+            )
+        )
+    ]
     print(f"  阶段 3 共改 {len(changed)} 个文件，其中内核/外壳 {len(kernel)} 个：")
     for f in kernel:
         print(f"    {f}")
@@ -70,9 +86,13 @@ def main() -> int:
     modified_kernel = [f for f in kernel if f not in added]
     added_kernel = [f for f in kernel if f in added]
     unexpected = [f for f in modified_kernel if f not in allowed_modified]
-    check("阶段 3 之后修改的内核文件都有明确理由", not unexpected,
-          f"预期外：{unexpected}" if unexpected else
-          f"修改 {len(modified_kernel)} 个（全部有据可查），新增 {len(added_kernel)} 个模块")
+    check(
+        "阶段 3 之后修改的内核文件都有明确理由",
+        not unexpected,
+        f"预期外：{unexpected}"
+        if unexpected
+        else f"修改 {len(modified_kernel)} 个（全部有据可查），新增 {len(added_kernel)} 个模块",
+    )
     if added_kernel:
         print(f"  新增的内核模块（不属于「改内核」）：{added_kernel}")
     for f in modified_kernel:
@@ -80,33 +100,48 @@ def main() -> int:
 
     print("\n=== 2. 关键内核文件在阶段 3 之后是否被动过 ===")
     # 判定链与方向框架的核心 —— 这些一动就要重新论证，不能悄悄改
-    untouched = ["agent.py", "verdict.py", "directions.py", "results.py", "llm.py",
-                 "registry.py", "points.py", "run_plc.py", "tools.py", "selftest.py",
-                 "compiler_probe.py"]
+    untouched = [
+        "agent.py",
+        "verdict.py",
+        "directions.py",
+        "results.py",
+        "llm.py",
+        "registry.py",
+        "points.py",
+        "run_plc.py",
+        "tools.py",
+        "selftest.py",
+        "compiler_probe.py",
+    ]
     moved = [f for f in untouched if f in changed]
-    check("判定链与方向框架核心零改动", not moved,
-          f"被改了：{moved}" if moved else f"{len(untouched)} 个核心文件都没动")
+    check(
+        "判定链与方向框架核心零改动", not moved, f"被改了：{moved}" if moved else f"{len(untouched)} 个核心文件都没动"
+    )
 
     print("\n=== 3. PLC 金样例是否受影响 ===")
     # 阶段 3 期间 tests/ 下新增的都是嵌入式相关，PLC 金样例文件本身不能被改
     plc_golden = "tests/test_golden_verdict_chain.py"
     golden_changed = plc_golden in changed
-    check("PLC 判定链金样例未被改动", not golden_changed,
-          "被改了" if golden_changed else "tests/test_golden_verdict_chain.py 未动")
+    check(
+        "PLC 判定链金样例未被改动",
+        not golden_changed,
+        "被改了" if golden_changed else "tests/test_golden_verdict_chain.py 未动",
+    )
 
     golden_json = "tests/golden/verdict_chain.json"
-    check("金样例快照未被改动", golden_json not in changed,
-          "被改了" if golden_json in changed else "tests/golden/verdict_chain.json 未动")
+    check(
+        "金样例快照未被改动",
+        golden_json not in changed,
+        "被改了" if golden_json in changed else "tests/golden/verdict_chain.json 未动",
+    )
 
     print("\n=== 4. 嵌入式方向是否只靠 directions/ 目录 ===")
     emb = [f for f in changed if f.startswith("directions/embedded/")]
     print(f"  directions/embedded/ 下 {len(emb)} 个文件：")
     for f in emb:
         print(f"    {f}")
-    check("嵌入式方向包自带 judge.py（无验收器不得上架）",
-          "directions/embedded/judge.py" in emb)
-    check("嵌入式方向包自带 prompt.md（提示词不写死在 agent.py）",
-          "directions/embedded/prompt.md" in emb)
+    check("嵌入式方向包自带 judge.py（无验收器不得上架）", "directions/embedded/judge.py" in emb)
+    check("嵌入式方向包自带 prompt.md（提示词不写死在 agent.py）", "directions/embedded/prompt.md" in emb)
     check("嵌入式方向包自带工具适配器", "directions/embedded/tools.py" in emb)
 
     print("\n=== 5. 方向包之间不能互相 import ===")

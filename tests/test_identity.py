@@ -5,6 +5,7 @@
   2. 租户隔离：跨租户拿不到别人的会话与审计
   3. 匿名模式（DSH_AUTH=off）兼容单机/CLI
 """
+
 from __future__ import annotations
 
 
@@ -17,7 +18,7 @@ from webapp import identity as I
 def _tmp_db(tmp_path, monkeypatch):
     """每个用例用独立的库，不污染 out/platform.db。"""
     monkeypatch.setattr(I, "DB_PATH", tmp_path / "platform.db")
-    monkeypatch.setattr(I, "PBKDF2_ROUNDS", 1000)   # 测试里不需要 20 万轮
+    monkeypatch.setattr(I, "PBKDF2_ROUNDS", 1000)  # 测试里不需要 20 万轮
     monkeypatch.delenv("DSH_AUTH", raising=False)
     I.init_db()
 
@@ -44,7 +45,7 @@ def test_password_hash_not_reversible():
 
 def test_hash_length_is_sha256():
     h, _ = I.hash_password("x")
-    assert len(h) == 64   # sha256 hex
+    assert len(h) == 64  # sha256 hex
 
 
 # ------------------------------------------------------------ 账户 --------
@@ -173,7 +174,7 @@ def test_anonymous_context_when_auth_off(monkeypatch):
     ctx = I.context_from_request({}, "tab-1")
     assert ctx.is_anonymous is True
     assert ctx.tenant_id == I.DEFAULT_TENANT
-    assert ctx.session_id == "tab-1"      # 标签页隔离仍有效
+    assert ctx.session_id == "tab-1"  # 标签页隔离仍有效
 
 
 def test_required_mode_rejects_without_cookie(monkeypatch):
@@ -221,14 +222,24 @@ def test_cookie_parsing_case_insensitive_header(monkeypatch):
 def test_self_check_passes():
     r = I.self_check()
     assert r["ok"], r
-    for k in ("db", "pw_roundtrip", "pw_reject_wrong", "const_time", "auth_ok",
-              "auth_reject", "auth_unknown_user", "session_roundtrip",
-              "session_unknown", "session_destroyed", "tenant_isolated", "cleaned"):
+    for k in (
+        "db",
+        "pw_roundtrip",
+        "pw_reject_wrong",
+        "const_time",
+        "auth_ok",
+        "auth_reject",
+        "auth_unknown_user",
+        "session_roundtrip",
+        "session_unknown",
+        "session_destroyed",
+        "tenant_isolated",
+        "cleaned",
+    ):
         assert r[k] is True, f"{k} = {r.get(k)}"
 
 
 def test_default_tenant_exists_after_init():
     with I._conn() as c:
-        row = c.execute("SELECT name FROM tenants WHERE tenant_id=?",
-                        (I.DEFAULT_TENANT,)).fetchone()
+        row = c.execute("SELECT name FROM tenants WHERE tenant_id=?", (I.DEFAULT_TENANT,)).fetchone()
     assert row is not None

@@ -28,6 +28,7 @@
     DSH_LLM_SCOPE=external 强制当其他模型（登录 + 额度）
     不设                   按 config/llm.json 是否存在自动判断
 """
+
 from __future__ import annotations
 
 import json
@@ -105,7 +106,14 @@ def current_scope(root_dir: str) -> dict:
     try:
         return describe(root_dir)
     except Exception:  # noqa: BLE001 - 分类失败不能让它崩，保守处理
-        return {"scope": SCOPE_EXTERNAL, "needs_identity": True,
-                "needs_login_ui": True, "needs_balance_ui": True,
-                "has_custom_model": True, "base_url": "", "model": "", "name": "",
-                "label": "其他模型（分类失败，保守处理）"}
+        return {
+            "scope": SCOPE_EXTERNAL,
+            "needs_identity": True,
+            "needs_login_ui": True,
+            "needs_balance_ui": True,
+            "has_custom_model": True,
+            "base_url": "",
+            "model": "",
+            "name": "",
+            "label": "其他模型（分类失败，保守处理）",
+        }

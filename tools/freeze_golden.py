@@ -4,6 +4,7 @@
 只在**故意**改判定口径时重跑，且必须在提交信息里写明原因。
 「测试红了就重跑这个」等于把护栏拆掉。
 """
+
 from __future__ import annotations
 
 import json
@@ -29,17 +30,17 @@ def main() -> int:
         sf = spec.get("safety") or []
         counts[pid] = len(il) + len(sf)
         rules[pid] = [
-            {"name": r.get("name"), "kind": "interlock",
-             "scope": (r.get("scope") or {}).get("type", "any"),
-             "timing": (r.get("expect") or {}).get("timing"),
-             "hold_ms": (r.get("trigger") or {}).get("hold_ms", 0),
-             "trigger_mode": "any_of" if "any_of" in (r.get("trigger") or {}) else "all_of",
-             "structured": bool(r.get("trigger"))}
+            {
+                "name": r.get("name"),
+                "kind": "interlock",
+                "scope": (r.get("scope") or {}).get("type", "any"),
+                "timing": (r.get("expect") or {}).get("timing"),
+                "hold_ms": (r.get("trigger") or {}).get("hold_ms", 0),
+                "trigger_mode": "any_of" if "any_of" in (r.get("trigger") or {}) else "all_of",
+                "structured": bool(r.get("trigger")),
+            }
             for r in il
-        ] + [
-            {"name": r.get("name"), "kind": "safety", "structured": bool(r.get("trigger"))}
-            for r in sf
-        ]
+        ] + [{"name": r.get("name"), "kind": "safety", "structured": bool(r.get("trigger"))} for r in sf]
 
     snap = {
         "frozen_at": "2026-12-05",

@@ -8,6 +8,7 @@
 每题有独立时限（默认 330s），超时立刻打印降级提示并进入下一题，
 不会把整场演示拖死。结果写 out/drill.json。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -77,7 +78,10 @@ async def main() -> int:
 
     out = HERE / "out" / "drill.json"
     out.parent.mkdir(exist_ok=True)
-    out.write_text(json.dumps({"rows": rows, "total_seconds": total, "pass": f"{ok}/{len(rows)}"}, ensure_ascii=False, indent=1), encoding="utf-8")
+    out.write_text(
+        json.dumps({"rows": rows, "total_seconds": total, "pass": f"{ok}/{len(rows)}"}, ensure_ascii=False, indent=1),
+        encoding="utf-8",
+    )
     print(f"明细: {out}")
     return 0 if ok == len(rows) else 1
 

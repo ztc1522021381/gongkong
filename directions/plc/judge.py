@@ -13,6 +13,7 @@
     build_package(...) -> dict
         返回 acceptance-v2 结构的验收包
 """
+
 from __future__ import annotations
 
 import sys

@@ -9,6 +9,7 @@ sys.path 最前面，`import layout` 命中的就是本文件自己，于是变�
 （circular import，Field 取不到）。这里改成把根目录 layout.py 按文件路径加载成
 独立模块对象，再把符号拷出来，绕开 sys.path 名字冲突。
 """
+
 from __future__ import annotations
 
 import importlib.util

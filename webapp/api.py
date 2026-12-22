@@ -5,6 +5,7 @@
 - 找不到项目抛 FileNotFoundError（404），越权抛 PermissionError（403），
   参数不对抛 ValueError（400），其它异常 500。映射在 server.py 里统一做。
 """
+
 from __future__ import annotations
 
 import sys
@@ -32,7 +33,12 @@ LLM_JSON = ROOT / "config" / "llm.json"
 LLM_PRESETS = [
     {"name": "DSH 代理（默认）", "base_url": "http://127.0.0.1:18080", "model": "deepseek-chat", "key": "local"},
     {"name": "DeepSeek 官方", "base_url": "https://api.deepseek.com", "model": "deepseek-chat", "key": ""},
-    {"name": "通义千问", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-plus", "key": ""},
+    {
+        "name": "通义千问",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "model": "qwen-plus",
+        "key": "",
+    },
     {"name": "智谱 GLM", "base_url": "https://open.bigmodel.cn/api/paas/v4", "model": "glm-4-flash", "key": ""},
     {"name": "Kimi", "base_url": "https://api.moonshot.cn/v1", "model": "moonshot-v1-8k", "key": ""},
     {"name": "OpenAI", "base_url": "https://api.openai.com/v1", "model": "gpt-4o-mini", "key": ""},
@@ -163,8 +169,7 @@ def auth_me(params: dict, ctx) -> dict:
         # 自用模型没有余额概念（不产生外部费用）
         "balance": None if (ctx.is_anonymous or not scope["needs_identity"]) else C.balance(ctx),
         "run_cap": C.RUN_CAP,
-        "rates": {"tokens_per_credit": C.TOKENS_PER_CREDIT,
-                  "cpu_seconds_per_credit": C.CPU_SECONDS_PER_CREDIT},
+        "rates": {"tokens_per_credit": C.TOKENS_PER_CREDIT, "cpu_seconds_per_credit": C.CPU_SECONDS_PER_CREDIT},
     }
 
 
@@ -223,15 +228,18 @@ def auth_login(body: dict, user_agent: str = "") -> tuple[dict, str]:
     if uid is None:
         _record_login_fail(rl_keys)
         safe_tenant = "".join(ch for ch in tenant if ch.isalnum() or ch in ("_", "-"))[:32] or "invalid"
-        I.audit(I.Context(safe_tenant, "unknown", "login-fail", is_anonymous=True, role=I.ROLE_USER),
-                "login_failed", username[:64], f"登录失败 ip={client_ip[:45]}")
+        I.audit(
+            I.Context(safe_tenant, "unknown", "login-fail", is_anonymous=True, role=I.ROLE_USER),
+            "login_failed",
+            username[:64],
+            f"登录失败 ip={client_ip[:45]}",
+        )
         raise PermissionError("租户、用户名或口令不对")
     _clear_login_fail(rl_keys)
     role = I.get_user_role(uid)
     sid = I.create_session(tenant, uid, user_agent)
     sec_attr = "; Secure" if body.get("_is_https") else ""
-    cookie = (f"{I.SESSION_COOKIE}={sid}; Path=/; HttpOnly; SameSite=Lax{sec_attr}; "
-              f"Max-Age={int(I.SESSION_TTL)}")
+    cookie = f"{I.SESSION_COOKIE}={sid}; Path=/; HttpOnly; SameSite=Lax{sec_attr}; Max-Age={int(I.SESSION_TTL)}"
     # 响应体内绝不回传原始 session_id（保护 HttpOnly 会话令牌）
     safe_sid = I._session_key(sid)[:16]
     ctx = I.Context(tenant, uid, safe_sid, role=role)
@@ -248,7 +256,7 @@ def auth_logout(body: dict, user_agent: str = "") -> tuple[dict, str]:
     for part in (cookie or "").split(";"):
         kv = part.strip()
         if kv.startswith(I.SESSION_COOKIE + "="):
-            sid = kv[len(I.SESSION_COOKIE) + 1:].strip()
+            sid = kv[len(I.SESSION_COOKIE) + 1 :].strip()
             break
     if sid:
         ctx = I.resolve_session(sid)
@@ -270,9 +278,7 @@ def balance_vendor(params: dict | None = None) -> dict:
 
     scope = llm_scope.current_scope(str(ROOT))
     if not scope["needs_identity"]:
-        return {"ok": False, "provider": "none",
-                "reason": "平台默认模型没有厂商账户，无需查余额",
-                "scope": scope}
+        return {"ok": False, "provider": "none", "reason": "平台默认模型没有厂商账户，无需查余额", "scope": scope}
     return VB.query_current(str(ROOT))
 
 
@@ -281,10 +287,7 @@ def directions(params: dict | None = None) -> dict:
     import directions as D
     import policy as _pol
 
-    targets = {
-        d: [{"id": k, "label": lbl} for k, lbl in rows]
-        for d, rows in _pol.TARGETS_BY_DIRECTION.items()
-    }
+    targets = {d: [{"id": k, "label": lbl} for k, lbl in rows] for d, rows in _pol.TARGETS_BY_DIRECTION.items()}
     return {"directions": D.list_public(), "default": D.default_id(), "targets": targets}
 
 
@@ -315,18 +318,21 @@ def runs_list(params: dict) -> dict:
     rows = store.list_runs(ctx, 50)
     out = []
     for r in rows:
-        out.append({
-            "run_id": r["run_id"],
-            "project_id": r["project_id"],
-            "verdict": r["verdict"],
-            "verdict_cn": {"pass": "通过", "fail": "未通过",
-                           "undetermined": "未判定"}.get(r["verdict"], r["verdict"]),
-            "verdict_reason": (r.get("reason") or "").split("；") if r.get("reason") else [],
-            "started_at": r.get("started_at"),
-            "finished_at": r.get("finished_at"),
-            "vertical": r.get("direction"),
-            "artifacts": len(store.list_artifacts(ctx, r["run_id"])),
-        })
+        out.append(
+            {
+                "run_id": r["run_id"],
+                "project_id": r["project_id"],
+                "verdict": r["verdict"],
+                "verdict_cn": {"pass": "通过", "fail": "未通过", "undetermined": "未判定"}.get(
+                    r["verdict"], r["verdict"]
+                ),
+                "verdict_reason": (r.get("reason") or "").split("；") if r.get("reason") else [],
+                "started_at": r.get("started_at"),
+                "finished_at": r.get("finished_at"),
+                "vertical": r.get("direction"),
+                "artifacts": len(store.list_artifacts(ctx, r["run_id"])),
+            }
+        )
     return {"runs": out, "session": ctx.session_id, "tenant": ctx.tenant_id}
 
 
@@ -344,9 +350,12 @@ def acceptance_latest(params: dict) -> dict:
     ctx = _ctx(params)
     pid = params.get("task") or None
     pkg = store.latest_acceptance(ctx, pid)
-    return {"package": pkg, "verdict": (pkg or {}).get("verdict"),
-            "verdict_cn": V.VERDICT_CN.get((pkg or {}).get("verdict"), "无验收记录"),
-            "rules_summary": (pkg or {}).get("rules_summary")}
+    return {
+        "package": pkg,
+        "verdict": (pkg or {}).get("verdict"),
+        "verdict_cn": V.VERDICT_CN.get((pkg or {}).get("verdict"), "无验收记录"),
+        "rules_summary": (pkg or {}).get("rules_summary"),
+    }
 
 
 def acceptance_get(params: dict) -> dict:
@@ -366,7 +375,7 @@ def acceptance_get(params: dict) -> dict:
     ctx = _ctx(params)
     pkg = store.read_acceptance(ctx, rid)
     if pkg is None:
-        pkg = V.load_acceptance(ROOT, rid)      # 兼容老数据
+        pkg = V.load_acceptance(ROOT, rid)  # 兼容老数据
     if pkg is None:
         raise FileNotFoundError(f"没有验收包 {rid}")
     return {"package": pkg}
@@ -544,7 +553,9 @@ def mcp_config_save(body: dict) -> dict:
                     ctx,
                     "bridge_allowed_roots_change",
                     f"{tid}:{rkey}",
-                    _json.dumps({"before": before_bridge.get(rkey), "after": after_bridge.get(rkey)}, ensure_ascii=False),
+                    _json.dumps(
+                        {"before": before_bridge.get(rkey), "after": after_bridge.get(rkey)}, ensure_ascii=False
+                    ),
                 )
         if before_bridge.get("enabled") != after_bridge.get("enabled"):
             I.audit(
@@ -583,9 +594,7 @@ def mcp_test(body: dict) -> dict:
     if not isinstance(raw, dict):
         raise FileNotFoundError(f"当前租户未保存 MCP 服务：{sid_target}")
     cfg = mcp_client.McpServerConfig.from_dict({**raw, "enabled": True})
-    cfg = mcp_client.inject_comsol_env(
-        cfg, mcp_client.load_bridge_config(ROOT, tenant_id=tid), fallback_root=ROOT
-    )
+    cfg = mcp_client.inject_comsol_env(cfg, mcp_client.load_bridge_config(ROOT, tenant_id=tid), fallback_root=ROOT)
     mcp_client.validate_mcp_command(cfg, root=ROOT)
     res = mcp_client.probe_mcp_server(cfg, strict_allowlist=True, root=ROOT)
     I.audit(ctx, "mcp_test", cfg.id, f"ok={res.get('ok')} ms={res.get('ms')}")
@@ -624,7 +633,7 @@ def signal_analyze(body: dict) -> dict:
     except (TypeError, ValueError):
         cursor = 0
     res = signal_mod.analyze(kind, cursor)
-    res.pop("frames", None)          # 整段原始帧走 /api/signal/datasets 一次性拉，这里只回特征
+    res.pop("frames", None)  # 整段原始帧走 /api/signal/datasets 一次性拉，这里只回特征
     return res
 
 
@@ -749,8 +758,14 @@ def spec_draft_start(body: dict) -> dict:
         return {"error": "这个项目正在生成，等它完成或先取消", "conflict": True}
     cancel_ev = threading.Event()
     job = {
-        "pid": pid, "t0": time.time(), "done": False, "cancelled": False,
-        "cancel_event": cancel_ev, "draft": None, "diff": None, "error": None,
+        "pid": pid,
+        "t0": time.time(),
+        "done": False,
+        "cancelled": False,
+        "cancel_event": cancel_ev,
+        "draft": None,
+        "diff": None,
+        "error": None,
     }
     state.set_job(sid, pid, job)
 
@@ -848,7 +863,7 @@ def spec_save(body: dict) -> dict:
     stvars = points.parse_st_vars(registry.load_source(pid))
     for r in spec.get("safety") or []:
         if r.get("trigger"):
-            continue          # 结构化规则由 registry.save_spec 统一校验
+            continue  # 结构化规则由 registry.save_spec 统一校验
         p = points.parse_safety(r.get("rule", ""))
         if not p:
             bad.append(f"「{r.get('name')}」写法不对")
@@ -864,7 +879,9 @@ def spec_save(body: dict) -> dict:
     _, warns = registry.check_rules(pid, saved)
     from . import identity as I
 
-    I.audit(_ctx(body), "spec_save", pid, f"rules={len(saved.get('interlocks') or []) + len(saved.get('safety') or [])}")
+    I.audit(
+        _ctx(body), "spec_save", pid, f"rules={len(saved.get('interlocks') or []) + len(saved.get('safety') or [])}"
+    )
     return {"ok": True, "id": pid, "inferred": bool(saved.get("inferred")), "spec": saved, "warnings": warns}
 
 
@@ -980,7 +997,7 @@ def project_delete(body: dict) -> dict:
     from . import identity as I
 
     pid = _pid(body.get("id"))
-    ok = registry.delete_project(pid)   # 例题 / 坏 spec 抛 PermissionError（403）
+    ok = registry.delete_project(pid)  # 例题 / 坏 spec 抛 PermissionError（403）
     if ok:
         replay.clear_faults(pid)  # 项目没了，台账里它的记录也一起清，别留旧账
         I.audit(_ctx(body), "project_delete", pid, "deleted")
@@ -1050,43 +1067,47 @@ POST_ROUTES = {
     "/api/project/delete": project_delete,
 }
 for _act in ("accept", "rollback", "restore"):
-    POST_ROUTES["/api/code/" + _act] = (lambda act: (lambda body, ctx=None: code_action(act, body, ctx)))(_act)
+    POST_ROUTES["/api/code/" + _act] = (lambda act: lambda body, ctx=None: code_action(act, body, ctx))(_act)
 
 # 不需要身份的接口（登录前也可访问）
 PUBLIC_GET = frozenset({"/api/auth/status", "/api/directions"})
 PUBLIC_POST = frozenset({"/api/auth/login", "/api/auth/logout"})
 
 # 仅管理员可调用的读接口（普通用户一律 403 拦截，防止读取敏感配置/密钥）
-ADMIN_GET = frozenset({
-    "/api/mcp/config",
-    "/api/flash/approvals",
-    "/api/balance/vendor",
-})
+ADMIN_GET = frozenset(
+    {
+        "/api/mcp/config",
+        "/api/flash/approvals",
+        "/api/balance/vendor",
+    }
+)
 
 # 仅管理员可调用的写接口（普通用户一律 403 拦截）
-ADMIN_POST = frozenset({
-    "/api/mcp/config",
-    "/api/mcp/test",
-    "/api/flash/approve",
-    "/api/flash/deny",
-    "/api/llm/config",
-    "/api/llm/config/reset",
-    "/api/llm/test",
-    "/api/task/save",
-    "/api/project/delete",
-    "/api/spec/save",
-    "/api/spec/apply",
-    "/api/spec/restore",
-    "/api/code/save",
-    "/api/code/accept",
-    "/api/code/rollback",
-    "/api/code/restore",
-    "/api/export/tia_scl",
-    "/api/faults/clear",
-    "/api/tune/start",
-    "/api/tune/reset",
-    "/api/signal/inject",
-})
+ADMIN_POST = frozenset(
+    {
+        "/api/mcp/config",
+        "/api/mcp/test",
+        "/api/flash/approve",
+        "/api/flash/deny",
+        "/api/llm/config",
+        "/api/llm/config/reset",
+        "/api/llm/test",
+        "/api/task/save",
+        "/api/project/delete",
+        "/api/spec/save",
+        "/api/spec/apply",
+        "/api/spec/restore",
+        "/api/code/save",
+        "/api/code/accept",
+        "/api/code/rollback",
+        "/api/code/restore",
+        "/api/export/tia_scl",
+        "/api/faults/clear",
+        "/api/tune/start",
+        "/api/tune/reset",
+        "/api/signal/inject",
+    }
+)
 
 
 def _with_ctx(fn):
@@ -1099,11 +1120,13 @@ def _with_ctx(fn):
     刻意不用 functools.wraps：它会复制原函数签名（1 个参数），
     让 inspect 看到与实际行为不符的签名，掩盖「这个接口其实收 ctx」这件事。
     """
+
     def wrapper(params, ctx=None):
         # 把上下文塞进 params，函数内部用 _ctx(params) 取
         p = dict(params or {})
         p["_ctx"] = ctx
         return fn(p)
+
     wrapper.__name__ = getattr(fn, "__name__", "route")
     wrapper.__doc__ = getattr(fn, "__doc__", None)
     return wrapper
