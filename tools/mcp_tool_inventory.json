@@ -3,39 +3,1662 @@
   "description": "gongkong 外部 MCP 与内置工具治理清单（与 policy.py 单一事实来源校验一致；未登记工具一律 deny_by_default）",
   "default_unknown_policy": "deny",
   "tools": [
-    {"server": "builtin", "name": "validate_st", "effects": ["exec_host"], "decision": "allow_sandbox_exec"},
-    {"server": "builtin", "name": "explain_error", "effects": ["read_host"], "decision": "allow_read"},
-    {"server": "builtin", "name": "simulate_st", "effects": ["exec_host"], "decision": "allow_sandbox_exec"},
-    {"server": "builtin", "name": "read_file", "effects": ["read_host"], "decision": "allow_read"},
-    {"server": "builtin", "name": "lookup_docs", "effects": ["read_host"], "decision": "allow_read"},
-    {"server": "builtin", "name": "save_file", "effects": ["write_host"], "decision": "allow_sandbox_only"},
-    {"server": "builtin", "name": "cubeprog_flash", "effects": ["write_device"], "decision": "require_snapshot_approval"},
-    {"server": "builtin", "name": "keil_flash", "effects": ["write_device"], "decision": "disabled_use_firmware_snapshot"},
-    {"server": "builtin", "name": "renode_run", "effects": ["exec_host"], "decision": "disabled_by_default"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_env_check", "effects": ["read_host"], "decision": "allow_read"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_scan_models", "effects": ["read_host"], "decision": "allow_read"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_inspect_model", "effects": ["read_host"], "decision": "allow_read"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_list_selections", "effects": ["read_host"], "decision": "allow_read"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_get_parameters", "effects": ["read_host"], "decision": "allow_read"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_inspect_physics", "effects": ["read_host"], "decision": "allow_read"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_inspect_mesh", "effects": ["read_host"], "decision": "allow_read"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_evaluate", "effects": ["read_host"], "decision": "allow_read"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_import_cad", "effects": ["write_host"], "decision": "require_allowlist"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_set_parameters", "effects": ["write_host"], "decision": "require_allowlist"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_set_physics_feature", "effects": ["write_host"], "decision": "require_allowlist"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_set_material", "effects": ["write_host"], "decision": "require_allowlist"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_configure_mesh", "effects": ["write_host"], "decision": "require_allowlist"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_solve", "effects": ["write_host"], "decision": "require_allowlist"},
-    {"server": "comsol-stdio-mcp", "name": "comsol_export", "effects": ["write_host"], "decision": "require_allowlist"},
-    {"server": "third-party-mcp", "name": "openocd_command", "effects": ["exec_host"], "decision": "deny_by_default"},
-    {"server": "third-party-mcp", "name": "write_u32", "effects": ["write_device"], "decision": "deny_by_default"},
-    {"server": "third-party-mcp", "name": "write_coils", "effects": ["write_device"], "decision": "deny_by_default"},
-    {"server": "third-party-mcp", "name": "pio_upload", "effects": ["write_device"], "decision": "deny_by_default"},
-    {"server": "third-party-mcp", "name": "ssh_execute", "effects": ["exec_host"], "decision": "deny_by_default"},
-    {"server": "third-party-mcp", "name": "s7_call", "effects": ["write_device"], "decision": "deny_by_default"},
-    {"server": "third-party-mcp", "name": "shell", "effects": ["write_device", "exec_host"], "decision": "forbidden"},
-    {"server": "third-party-mcp", "name": "flash_device", "effects": ["write_device", "exec_host"], "decision": "forbidden"},
-    {"server": "third-party-mcp", "name": "delete_file", "effects": ["write_device", "exec_host"], "decision": "forbidden"},
-    {"server": "third-party-mcp", "name": "mystery_tool_xyz", "effects": ["high_risk_unknown"], "decision": "deny_by_default"}
+    {
+      "server": "builtin",
+      "name": "cubeprog_flash",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "require_snapshot_approval"
+    },
+    {
+      "server": "builtin",
+      "name": "explain_error",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "builtin",
+      "name": "keil_flash",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "disabled_use_firmware_snapshot"
+    },
+    {
+      "server": "builtin",
+      "name": "lookup_docs",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "builtin",
+      "name": "read_file",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "builtin",
+      "name": "renode_run",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "disabled_by_default"
+    },
+    {
+      "server": "builtin",
+      "name": "save_file",
+      "effects": [
+        "write_host"
+      ],
+      "decision": "allow_sandbox_only"
+    },
+    {
+      "server": "builtin",
+      "name": "simulate_st",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "allow_sandbox_exec"
+    },
+    {
+      "server": "builtin",
+      "name": "validate_st",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "allow_sandbox_exec"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_configure_mesh",
+      "effects": [
+        "write_host"
+      ],
+      "decision": "require_allowlist"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_env_check",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_evaluate",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_export",
+      "effects": [
+        "write_host"
+      ],
+      "decision": "require_allowlist"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_get_parameters",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_import_cad",
+      "effects": [
+        "write_host"
+      ],
+      "decision": "require_allowlist"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_inspect_mesh",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_inspect_model",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_inspect_physics",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_list_selections",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_scan_models",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_set_material",
+      "effects": [
+        "write_host"
+      ],
+      "decision": "require_allowlist"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_set_parameters",
+      "effects": [
+        "write_host"
+      ],
+      "decision": "require_allowlist"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_set_physics_feature",
+      "effects": [
+        "write_host"
+      ],
+      "decision": "require_allowlist"
+    },
+    {
+      "server": "comsol-stdio-mcp",
+      "name": "comsol_solve",
+      "effects": [
+        "write_host"
+      ],
+      "decision": "require_allowlist"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_add_cron",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_change_owner",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_check_port",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_check_service",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_check_updates",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_compress",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_connect",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_copy",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_cpu_info",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_create_directory",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_delete",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_disconnect",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_disconnect_all",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_disk_file_usage",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_disk_usage",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_dns_lookup",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_docker_compose",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_docker_exec",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_docker_images",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_docker_inspect",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_docker_logs",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_docker_ps",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_docker_stats",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_execute",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_execute_background",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_execute_script",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_extract",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_failed_logins",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_file_info",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_file_permissions",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_find_files",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_head_file",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_install_package",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_kill_process",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_last_logins",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_list_cron",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_list_directory",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_list_packages",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_list_saved_credentials",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_list_sessions",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_list_users",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_manage_service",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_memory_usage",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_move",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_network_info",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_open_ports",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_ping",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_process_list",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_read_file",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_remove_cron",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_remove_package",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_save_credentials",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_search_in_files",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_search_logs",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_sed_replace",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_system_info",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_system_load",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_tail_file",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_top_processes",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_user_info",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_whoami",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "linux-ssh-mcp",
+      "name": "ssh_write_file",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "close_client",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "create_rtu_client",
+      "effects": [
+        "network_out",
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "create_rtu_server",
+      "effects": [
+        "network_out",
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "create_tcp_client",
+      "effects": [
+        "network_out",
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "create_tcp_server",
+      "effects": [
+        "network_out",
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "list_clients",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "list_serial_ports",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "list_servers",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "read_coils",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "read_discrete_inputs",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "read_holding_registers",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "read_input_registers",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "server_read_coils",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "server_read_discrete_inputs",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "server_read_holding_registers",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "server_read_input_registers",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "server_write_coils",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "server_write_discrete_inputs",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "server_write_holding_registers",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "server_write_input_registers",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "stop_server",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "write_coils",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "modbus-mcp",
+      "name": "write_holding_registers",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "add_breakpoint",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "add_conditional_breakpoint",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "add_watchpoint",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "configure",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "connect",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "flash_erase_sector",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "flash_info",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "flash_write",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "halt",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "install_openocd",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "list_breakpoints",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "list_peripheral_registers",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "list_variables",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "load_elf",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "load_svd",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "read_memory",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "read_peripheral",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "read_peripheral_register",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "read_register",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "read_registers",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "read_variable",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "remove_all_breakpoints",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "remove_breakpoint",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "remove_conditional_breakpoint",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "remove_watchpoint",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "reset",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "resume",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "run_command",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "set_permissions",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "show_config",
+      "effects": [
+        "read_host"
+      ],
+      "decision": "allow_read"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "start_openocd",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "status",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "step",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "stop_openocd",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "watch_variables",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "write_memory",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "write_peripheral_register",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "write_register",
+      "effects": [
+        "write_device",
+        "exec_host"
+      ],
+      "decision": "forbidden"
+    },
+    {
+      "server": "openocd-mcp",
+      "name": "write_variable",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_board_info",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_build",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_check",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_clean",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_coredump",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_debug_cmd",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_debug_list",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_debug_start",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_debug_stop",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_decode_backtrace",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_deps_check",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_flash_and_verify",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_list_boards",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_list_devices",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_list_targets",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_memory_watch",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_monitor_capture",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_monitor_list",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_monitor_read",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_monitor_start",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_monitor_stop",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_monitor_write",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_partition_table",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_pkg_install",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_pkg_list",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_pkg_outdated",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_pkg_search",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_pkg_uninstall",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_pkg_update",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_port_diagnose",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_power_profile",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_project_envs",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_project_init",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_project_metadata",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_run_target",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_size_report",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_system_info",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_test",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_test_plan_cancel",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_test_plan_start",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_test_plan_status",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_test_plan_validate",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_upload",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "platformio-mcp",
+      "name": "pio_upload_ota",
+      "effects": [
+        "network_out",
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "simatic-s7-mcp",
+      "name": "s7_artifact",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "simatic-s7-mcp",
+      "name": "s7_call",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "simatic-s7-mcp",
+      "name": "s7_discover",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "simatic-s7-mcp",
+      "name": "s7_pipeline",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "third-party-mcp",
+      "name": "delete_file",
+      "effects": [
+        "write_device",
+        "exec_host"
+      ],
+      "decision": "forbidden"
+    },
+    {
+      "server": "third-party-mcp",
+      "name": "flash_device",
+      "effects": [
+        "write_device",
+        "exec_host"
+      ],
+      "decision": "forbidden"
+    },
+    {
+      "server": "third-party-mcp",
+      "name": "mystery_tool_xyz",
+      "effects": [
+        "high_risk_unknown"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "third-party-mcp",
+      "name": "openocd_command",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "third-party-mcp",
+      "name": "pio_upload",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "third-party-mcp",
+      "name": "s7_call",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "third-party-mcp",
+      "name": "shell",
+      "effects": [
+        "write_device",
+        "exec_host"
+      ],
+      "decision": "forbidden"
+    },
+    {
+      "server": "third-party-mcp",
+      "name": "ssh_execute",
+      "effects": [
+        "exec_host"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "third-party-mcp",
+      "name": "write_coils",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    },
+    {
+      "server": "third-party-mcp",
+      "name": "write_u32",
+      "effects": [
+        "write_device"
+      ],
+      "decision": "deny_by_default"
+    }
   ]
 }
