@@ -65,11 +65,7 @@ def _comsol_cfg(allowed_dir: Path) -> MC.McpServerConfig:
 
 
 def test_stdio_probe_and_env_check(tmp_path):
-    cfg = _comsol_cfg(tmp_path)
-    probe = MC.probe_mcp_server(cfg)
-    assert probe["ok"] is True
-    names = {t["name"] for t in probe["tools"]}
-    expected = {
+    all_expected = {
         "comsol_env_check",
         "comsol_scan_models",
         "comsol_inspect_model",
@@ -86,12 +82,33 @@ def test_stdio_probe_and_env_check(tmp_path):
         "comsol_evaluate",
         "comsol_export",
     }
-    assert expected.issubset(names)
+    read_only = {
+        "comsol_env_check",
+        "comsol_scan_models",
+        "comsol_inspect_model",
+        "comsol_list_selections",
+        "comsol_get_parameters",
+        "comsol_inspect_physics",
+        "comsol_inspect_mesh",
+        "comsol_evaluate",
+    }
+    # 未显式配置 allowed_tools 时，默认只自动放行纯只读工具（M12）
+    cfg_default = _comsol_cfg(tmp_path)
+    probe_default = MC.probe_mcp_server(cfg_default)
+    assert probe_default["ok"] is True
+    assert {t["name"] for t in probe_default["tools"]} == read_only
+
+    # 显式授予 allowed_tools 后挂载全部所需工具
+    cfg = MC.McpServerConfig.from_dict({**cfg_default.to_dict(), "allowed_tools": sorted(all_expected)})
+    probe = MC.probe_mcp_server(cfg)
+    assert probe["ok"] is True
+    names = {t["name"] for t in probe["tools"]}
+    assert all_expected.issubset(names)
 
     mgr = MC.McpManager([cfg])
     try:
         mounted = mgr.connect_all()
-        assert len(mounted) == len(expected)
+        assert len(mounted) == len(all_expected)
         res = mgr.call("mcp__comsol-stdio-mcp__comsol_env_check", {})
         assert res["ok"] is True
         payload = json.loads(res["text"])
@@ -496,6 +513,7 @@ def test_mocked_solidworks_to_electromagnetic_workflow(tmp_path, monkeypatch):
     fake_mph.start = lambda **kw: ClientCls()
 
     monkeypatch.setenv("COMSOL_ALLOWED_ROOTS", str(auth_dir))
+    monkeypatch.setenv("COMSOL_ALLOW_INPROCESS_SOLVE", "1")
     monkeypatch.setitem(sys.modules, "mph", fake_mph)
     orig_find_spec = CMS.importlib.util.find_spec
     monkeypatch.setattr(CMS.importlib.util, "find_spec", lambda n: object() if n == "mph" else orig_find_spec(n))
@@ -567,7 +585,7 @@ def test_mocked_solidworks_to_electromagnetic_workflow(tmp_path, monkeypatch):
         assert m1["stats"]["quality_warning"] is False
 
         # 6. 求解、诊断与物理量求值/导出
-        sol = CMS.tool_solve({"model_path": str(imported_mph), "study": "Study 1", "save_path": str(solved_mph)})
+        sol = CMS.tool_solve({"model_path": str(imported_mph), "study": "Study 1", "mode": "mph", "save_path": str(solved_mph)})
         assert sol["ok"] is True
         assert sol["diagnostics"]["solvers"][0]["problems"] == []
 

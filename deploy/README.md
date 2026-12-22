@@ -30,12 +30,14 @@ bash deploy/start.sh --daemon --port 8080    # 换端口
 
 ## 认证与模型
 
-**单人自用默认不需要登录，也没有余额概念。**
+**鉴权开关只看环境变量 `DSH_AUTH`（不再因缺或删掉 `config/llm.json` 而关闭登录）。**
 
-| 状态 | 页面表现 |
-|---|---|
-| 没配 `config/llm.json`（平台默认模型） | 不显示登录入口、不显示余额、不扣额度 |
-| 在「模型配置」里填了自己的 API key 或反代 | 出现登录入口与余额，运行前预检额度 |
+| 模式 | 配置 | 行为 |
+|---|---|---|
+| 本机单人自用（默认） | `DSH_AUTH=off` + `--host 127.0.0.1` | 仅限本机回环访问，无需登录 |
+| 内网多人 / 远程访问 | `DSH_AUTH=required` + HTTPS 反代 + `DSH_ALLOWED_HOSTS` | 全部业务接口强制登录（未登录返回 `401`）；未开 `DSH_AUTH=required` 时非本机监听拒绝启动 |
+
+> **安全提示**：`proxy.py`、`config/mcp.json` 与外部写设备能力默认关闭或仅监听 `127.0.0.1`。如启用 TLS 反代（如 Nginx/Caddy），请在反代层终止 HTTPS 并确保请求头带 `X-Forwarded-Proto: https` 以便服务端给会话 Cookie 加 `Secure` 属性。
 
 要配自己的模型：启动后点右上角「模型配置」，填 base_url / model / API key。
 保存后 `config/llm.json` 存在，账户 UI 就出现了。
@@ -66,16 +68,21 @@ EOF
 
 ## 要让内网别的机器访问
 
+**必须同时满足三件事**：① `DSH_AUTH=required` ② `DSH_ALLOWED_HOSTS` 配置本机内网 IP ③ 在前置反代（Nginx/Caddy）上终止 TLS（HTTPS）。
+
 ```bash
-# 1. 监听所有网卡
-bash deploy/start.sh --daemon --host 0.0.0.0
+# 1. 开启强制认证（未开启时非本机监听会直接拒绝启动）
+export DSH_AUTH=required
 
 # 2. 把本机 IP 加进 Host 白名单（否则别的机器访问会 403）
 export DSH_ALLOWED_HOSTS="192.168.1.50"     # 换成你的内网 IP，逗号分隔多个
+
+# 3. 启动（建议仅让反代访问 127.0.0.1:7860；确需直听 0.0.0.0 时必须已设 DSH_AUTH=required）
 bash deploy/start.sh --daemon --host 0.0.0.0
 ```
 
 **不要放行 `*`** —— 那等于关掉 DNS rebinding 防护。
+**不要在不带 TLS 的明文 HTTP 上承载登录口令与 API key**。
 
 为什么必须显式加白名单：Host 白名单是防 DNS rebinding 的。攻击者可以把域名解析到
 你的内网 IP，此时 Origin 与 Host 会互等，光比相等拦不住，必须先校验 Host 本身。
@@ -135,12 +142,12 @@ done
    ```bash
    # 在能上网的机器上
    pip download --no-deps --dest wheels -r requirements.txt
-   pip download --no-deps --dest wheels "llvmlite>=0.44" pytest
+   pip download --no-deps --dest wheels "llvmlite>=0.50.0" pytest
    # 传到服务器后
    .venv/bin/python -m pip install --no-index --find-links=wheels -r requirements.txt
    ```
 
-**llvmlite 必须 ≥ 0.44**（LLVM 15+ 默认 opaque pointers）。
+**llvmlite 必须 ≥ 0.50.0**（与 `requirements.txt` / `pyproject.toml` 一致，LLVM 15+ 默认 opaque pointers）。
 0.42 与 RuSTy 1.0.8 的 IR 不兼容，报
 `warning: ptr type is only supported in -opaque-pointers mode`，仿真会失败。
 

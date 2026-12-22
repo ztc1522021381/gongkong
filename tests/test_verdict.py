@@ -267,7 +267,8 @@ def test_committed_pass_acceptance_sample_is_valid():
     sample = Path(__file__).resolve().parent.parent / "samples" / "acceptance_pass.json"
     assert sample.is_file(), "缺少 samples/acceptance_pass.json"
     pkg = json.loads(sample.read_text(encoding="utf-8"))
-    assert pkg["acceptance_version"] == V.ACCEPTANCE_VERSION
+    # 仓内历史归档样例为 v2（当前引擎已升级至 v3），必须满足版本 >= 2 且 <= 当前版本
+    assert 2 <= pkg["acceptance_version"] <= V.ACCEPTANCE_VERSION
     assert pkg["verdict"] == V.PASS
     assert pkg["rules_declared"] == pkg["rules_summary"]["rules_total"] > 0
     assert pkg["rules_summary"]["rules_passed"] == pkg["rules_declared"]

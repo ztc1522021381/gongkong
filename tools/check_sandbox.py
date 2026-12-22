@@ -205,7 +205,8 @@ def main() -> int:
 
         # ---------- 2f. code_source 不能恒为 project ----------
         import inspect as _i
-        runner_src = _i.getsource(runner.run_task_blocking)
+        target_fn = getattr(runner, "_run_task_blocking_inner", runner.run_task_blocking)
+        runner_src = _i.getsource(target_fn)
         check("code_source 判定不依赖尚未回写的 agent_source",
               "ran_candidate" in runner_src,
               "用 registry.agent_source 会在回写前恒为 None，候选版被错标成工程版")

@@ -52,14 +52,12 @@ echo "  venv: $(.venv/bin/python -c 'import sys;print(sys.version.split()[0])')"
 
 echo ""
 echo "############ 3. 依赖 ############"
-# llvmlite 必须 >= 0.44（LLVM 15+ 默认 opaque pointers）。
-# 0.42（LLVM 14）与 RuSTy 1.0.8 的 IR 不兼容，仿真会失败：
-#   warning: ptr type is only supported in -opaque-pointers mode
+# llvmlite 必须 >= 0.50.0（与 requirements.txt / pyproject.toml 口径一致；LLVM 15+ opaque pointers）
 if ! .venv/bin/python -c "import llvmlite" 2>/dev/null; then
-  echo "  装 llvmlite（>=0.44）"
-  .venv/bin/python -m pip install -q "llvmlite>=0.44"
+  echo "  装依赖（requirements.txt）"
+  .venv/bin/python -m pip install -q -r requirements.txt
 fi
-.venv/bin/python -m pip install -q pytest openai 2>&1 | tail -2 || true
+.venv/bin/python -m pip install -q pytest 2>&1 | tail -2 || true
 .venv/bin/python -c "import llvmlite, pytest; print('  llvmlite', llvmlite.__version__, '| pytest', pytest.__version__)"
 
 echo ""
@@ -76,7 +74,21 @@ if [ ! -x bin/plc ]; then
   chmod +x bin/plc
 fi
 echo "  bin/plc: $(stat -c%s bin/plc) 字节"
-echo "  sha256:  $(sha256sum bin/plc | cut -d' ' -f1)"
+ACTUAL_SHA="$(sha256sum bin/plc | cut -d' ' -f1)"
+echo "  sha256:  ${ACTUAL_SHA}"
+if [ -n "${GK_LINUX_PLC_SHA256:-}" ]; then
+  if [ "${ACTUAL_SHA}" != "${GK_LINUX_PLC_SHA256}" ]; then
+    echo "!! 编译器 SHA-256 校验失败（期望 ${GK_LINUX_PLC_SHA256}，实际 ${ACTUAL_SHA}）"
+    exit 1
+  fi
+  echo "  校验通过（与 GK_LINUX_PLC_SHA256 一致）"
+elif [ "${GK_REQUIRE_COMPILER_HASH:-0}" = "1" ]; then
+  echo "!! GK_REQUIRE_COMPILER_HASH=1 但未设置 GK_LINUX_PLC_SHA256，拒绝继续"
+  exit 1
+else
+  echo "  !! 未设置 GK_LINUX_PLC_SHA256：生产环境务必设置并配合 GK_REQUIRE_COMPILER_HASH=1！"
+fi
+chmod +x bin/plc
 bin/plc --version 2>&1 | head -1
 
 echo ""

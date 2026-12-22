@@ -170,9 +170,9 @@ def test_desktop_bridge_scan_ext_guard_and_flash_gate(tmp_path):
     bad_ext = box.call("stm32_write_ext_file", {"path": "MDK-ARM/demo.uvprojx", "content": "x"})
     assert bad_ext.ok is False
 
-    # allow_flash=False 时拒绝烧录
+    # keil_flash 已禁用（不能对 .uvprojx 绑哈希）；cube_cli 在 allow_flash=False 时拒绝烧录
     fl1 = box.call("keil_flash", {"uvprojx_path": str(ext / "MDK-ARM" / "demo.uvprojx")})
-    assert fl1.ok is False and "allow_flash" in fl1.content
+    assert fl1.ok is False and fl1.data.get("status") == "blocked_use_firmware_snapshot"
     fl2 = box.call("cube_cli", {"action": "cubeprog_flash", "path": "Core/Src/main.c"})
     assert fl2.ok is False and "allow_flash" in fl2.content
 
@@ -193,7 +193,7 @@ def test_desktop_bridge_scan_ext_guard_and_flash_gate(tmp_path):
     assert "confirm_flash" not in box_flash.tools["keil_flash"].parameters["properties"]
     assert "confirm_flash" not in box_flash.tools["cube_cli"].parameters["properties"]
     fl3 = box_flash.call("keil_flash", {"uvprojx_path": str(ext / "MDK-ARM" / "demo.uvprojx")})
-    assert fl3.ok is False and fl3.data.get("status") == "pending_approval"
+    assert fl3.ok is False and fl3.data.get("status") == "blocked_use_firmware_snapshot"
     fl4 = box_flash.call("cube_cli", {"action": "cubeprog_flash", "path": "Core/Src/main.c"})
     assert fl4.ok is False and "无效的固件文件" in fl4.content
     FA.clear_all()

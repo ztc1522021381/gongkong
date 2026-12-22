@@ -11,6 +11,10 @@ jobs:
   # 纯 Python：不需要 plc.exe。LFS 指针时相关用例必须真的 skip，并在 summary 写明原因。
   pure-python:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -18,7 +22,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       - uses: actions/setup-node@v4
         with:
@@ -27,10 +31,24 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest ruff
+          pip install -r requirements.txt pytest ruff pip-audit cyclonedx-bom
 
       - name: Lint (syntax & critical security/bug rules)
         run: ruff check .
+
+      - name: Dependency audit & SBOM generation
+        continue-on-error: true
+        run: |
+          pip-audit -r requirements.txt
+          cyclonedx-py environment --output-format json -o sbom.cdx.json
+
+      - name: Upload SBOM artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ matrix.python-version }}
+          path: sbom.cdx.json
+          if-no-files-found: ignore
 
       - name: Report compiler status
         id: compiler
@@ -62,6 +80,12 @@ jobs:
 
       - name: Byte-compile every module
         run: python -m compileall -q .
+
+      - name: Governance, sandbox & direction extensibility checks
+        run: |
+          python tools/check_governance.py
+          python tools/check_sandbox.py
+          python tools/check_direction_extensibility.py
 
       - name: Two-tab concurrent SSE & sandbox check
         run: python tools/check_two_tabs.py
@@ -95,7 +119,10 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest
+          pip install -r requirements.txt pytest ruff
+
+      - name: Lint (Windows)
+        run: ruff check .
 
       - name: Verify plc.exe is a real file with pinned SHA-256
         env:
@@ -135,14 +162,21 @@ jobs:
           mkdir -p bin
           curl -fL -o bin/plc \
             https://github.com/PLC-lang/rusty/releases/download/v1.0.8/plc-linux-x86_64
-          chmod +x bin/plc
-          ./bin/plc --version
           actual=$(sha256sum bin/plc | cut -d' ' -f1)
           echo "sha256=${actual}"
-          if [ -n "${GK_LINUX_PLC_SHA256:-}" ] && [ "${actual}" != "${GK_LINUX_PLC_SHA256}" ]; then
-            echo "ERROR: bin/plc SHA-256 mismatch (expected ${GK_LINUX_PLC_SHA256}, got ${actual})"
+          if [ -n "${GK_LINUX_PLC_SHA256:-}" ]; then
+            if [ "${actual}" != "${GK_LINUX_PLC_SHA256}" ]; then
+              echo "ERROR: bin/plc SHA-256 mismatch (expected ${GK_LINUX_PLC_SHA256}, got ${actual})"
+              exit 1
+            fi
+          elif [ "${GK_REQUIRE_COMPILER_HASH:-0}" = "1" ]; then
+            echo "ERROR: GK_REQUIRE_COMPILER_HASH=1 but GK_LINUX_PLC_SHA256 is unset"
             exit 1
+          else
+            echo "::warning::GK_LINUX_PLC_SHA256 is unset; set repository variable GK_LINUX_PLC_SHA256 and GK_REQUIRE_COMPILER_HASH=1 to enforce pinning."
           fi
+          chmod +x bin/plc
+          ./bin/plc --version
 
       - name: Verify compiler is a real file
         run: python -c "import sys, compiler_probe; st=compiler_probe.compiler_status(compiler_probe.find_compiler()); print(st); sys.exit(0 if st['ok'] else 1)"
@@ -161,6 +195,12 @@ jobs:
 
       - name: Byte-compile every module
         run: python -m compileall -q .
+
+      - name: Governance, sandbox & direction extensibility checks
+        run: |
+          python tools/check_governance.py
+          python tools/check_sandbox.py
+          python tools/check_direction_extensibility.py
 
       - name: Two-tab concurrent SSE & sandbox check
         run: python tools/check_two_tabs.py

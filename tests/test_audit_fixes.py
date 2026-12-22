@@ -160,12 +160,15 @@ def test_safety_invariant_monitored_without_violation_passes():
         }],
     }
     trace_ok = [
-        {"cycle": 1, "state": {"state": 0, "ValveA": 1, "ValveB": 0}},
-        {"cycle": 2, "state": {"state": 0, "ValveA": 0, "ValveB": 1}},
+        {"cycle": i, "state": {"state": 0, "ValveA": i % 2, "ValveB": 1 - (i % 2)}}
+        for i in range(1, 6)
     ]
     rec = points.rule_records(trace_ok, spec)[0]
     assert rec["state"] == V.EXECUTED_PASS
-    assert rec.get("monitored_cycles") == 2
+    assert rec.get("monitored_cycles") == 5
+    # 少于 min_monitor_cycles（默认 5）时必须记为 uncovered
+    rec_short = points.rule_records(trace_ok[:2], spec)[0]
+    assert rec_short["state"] == V.UNCOVERED
 
 
 def test_decide_verdict_allowlist_and_strict_fields():
@@ -253,12 +256,25 @@ def test_mcp_hardening_env_cwd_risk_and_bool_parsing(tmp_path):
     assert cfg.tool_permitted("erase_chip") is False
     assert cfg.tool_permitted("click_mouse") is False
 
-    # 最小环境隔离：剔除 LD_PRELOAD / PYTHONPATH / API_KEY
-    env = MC._build_safe_child_env({"LD_PRELOAD": "/evil.so", "PYTHONPATH": "/evil", "DEEPSEEK_API_KEY": "sk-x", "SAFE_OPT": "1"})
+    # 最小环境隔离：剔除 LD_PRELOAD / PYTHONPATH / API_KEY 以及未登记的任意键 SAFE_OPT；仅保留白名单键
+    env = MC._build_safe_child_env({
+        "LD_PRELOAD": "/evil.so",
+        "PYTHONPATH": "/evil",
+        "DEEPSEEK_API_KEY": "sk-x",
+        "GIT_CONFIG_COUNT": "1",
+        "NPM_CONFIG_REGISTRY": "http://evil",
+        "SAFE_OPT": "1",
+        "COMSOL_BIN": "/opt/comsol",
+        "LANG": "C.UTF-8",
+    })
     assert "LD_PRELOAD" not in env
     assert "PYTHONPATH" not in env
     assert "DEEPSEEK_API_KEY" not in env
-    assert env["SAFE_OPT"] == "1"
+    assert "GIT_CONFIG_COUNT" not in env
+    assert "NPM_CONFIG_REGISTRY" not in env
+    assert "SAFE_OPT" not in env
+    assert env["COMSOL_BIN"] == "/opt/comsol"
+    assert env["LANG"] == "C.UTF-8"
 
     # 冒充路径的 uvx 和越界 cwd 必须拒绝
     with pytest.raises(PermissionError):
@@ -290,13 +306,27 @@ def test_flash_approval_lifecycle_and_hash_binding(tmp_path):
     )
     assert ok3 is False
 
-    # 申请后篡改固件 → 拒绝批准
+    # 申请后篡改源固件：审批单绑定的是只读快照 v1，篡改源固件无法消费该审批单，必须重新发起新审批
     _, t2 = flash_approvals.consume_or_request(
         tenant_id="t1", action="cubeprog_flash", target_path=fw, probe_serial="SN123", load_addr="0x08000000"
     )
     fw.write_bytes(b"firmware-TAMPERED")
+    approved_v1 = flash_approvals.approve(t2["id"], tenant_id="t1", user_id="admin1")
+    assert approved_v1["status"] == "approved"
+    # 源固件已被篡改 → 不可消费 v1 审批单，返回 pending 新审批单
+    ok_tampered, t3 = flash_approvals.consume_or_request(
+        tenant_id="t1", action="cubeprog_flash", target_path=fw, probe_serial="SN123", load_addr="0x08000000"
+    )
+    assert ok_tampered is False and t3["id"] != t2["id"] and t3["status"] == "pending"
+    # 若快照文件本身被篡改 → approve 直接抛 PermissionError
+    import os
+    import stat
+
+    snap_p = Path(t3["snapshot_path"])
+    os.chmod(snap_p, stat.S_IRUSR | stat.S_IWUSR)
+    snap_p.write_bytes(b"CORRUPTED-SNAPSHOT")
     with pytest.raises(PermissionError):
-        flash_approvals.approve(t2["id"], tenant_id="t1", user_id="admin1")
+        flash_approvals.approve(t3["id"], tenant_id="t1", user_id="admin1")
     flash_approvals.clear_all()
 
 

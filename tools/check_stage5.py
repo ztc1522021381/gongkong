@@ -124,8 +124,7 @@ def main() -> int:
         p.terminate(); p.wait(timeout=10); procs.remove(p)
 
         # ---------- 2. required 模式 ----------
-        # 关键：只有配了自己的 key/反代时才真的要登录（阶段 5-G）。
-        # 没配 config/llm.json 时是自用模式 —— DSH_AUTH=required 也不拦。
+        # 鉴权开关只看 DSH_AUTH（与 config/llm.json 是否存在解耦）。
         cfg = ROOT / "config" / "llm.json"
         cfg_backup = None
         if cfg.exists():

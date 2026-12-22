@@ -1,6 +1,10 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "gongkong"
-version = "0.17.1"
+version = "0.17.2"
 description = "离线 IEC 61131-3 ST 编写与三态逻辑仿真验收工作台（含可选嵌入式与 COMSOL MCP 适配器）"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,7 +25,7 @@ addopts = "-ra"
 
 [tool.ruff]
 line-length = 120
-target-version = "py312"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E9", "F", "B", "S101", "S102", "S301", "S307", "S324", "S602"]

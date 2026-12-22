@@ -8,8 +8,8 @@
 #   bash deploy/start.sh --stop           # 停掉后台服务
 #   bash deploy/start.sh --status         # 看状态
 #
-# 认证默认关闭（单人自用，不需要登录与余额）。
-# 只有在「模型」弹窗里配了自己的 API key 或反代时才会出现登录入口。
+# 认证开关只看 DSH_AUTH（不再因缺 config/llm.json 静默关闭登录）。
+# 监听非本机地址（--host != 127.0.0.1/localhost/::1）时必须设为 DSH_AUTH=required。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -102,20 +102,25 @@ fi
 
 echo ""
 echo "############ 配置 ############"
-# 单人自用：认证关闭。不配 config/llm.json 时用平台默认模型，
-# 不需要登录、不扣额度、不显示余额。
+# 认证开关只看 DSH_AUTH；监听非本机地址时强制要求 DSH_AUTH=required。
 export DSH_AUTH="${DSH_AUTH:-off}"
-echo "  认证: $DSH_AUTH（单人自用默认关闭）"
+if [ "$HOST" != "127.0.0.1" ] && [ "$HOST" != "localhost" ] && [ "$HOST" != "::1" ]; then
+  if [ "$DSH_AUTH" != "required" ]; then
+    echo "!! 拒绝启动：监听非本机地址 ($HOST) 必须设置 DSH_AUTH=required"
+    exit 2
+  fi
+fi
+echo "  认证: DSH_AUTH=$DSH_AUTH"
 if [ -f "$ROOT/config/llm.json" ]; then
-  echo "  模型: 自己配的（config/llm.json 存在）→ 会显示登录与余额"
+  echo "  模型: 自定义配置（config/llm.json 存在）"
   "$PY" -c "
-import json,sys
+import json
 j=json.load(open('$ROOT/config/llm.json',encoding='utf-8'))
 print('        base_url:', j.get('base_url',''))
 print('        model   :', j.get('model',''))
 " 2>/dev/null || echo "        （配置读不出来）"
 else
-  echo "  模型: 平台默认（不显示登录与余额）"
+  echo "  模型: 平台默认（未配置 config/llm.json）"
   echo "        要用自己的 key 或反代：启动后在「模型配置」里填"
 fi
 
