@@ -547,6 +547,13 @@ class Handler(BaseHTTPRequestHandler):
 
 # -------------------------------------------------------------------- main ---
 def main() -> int:
+    # 英文 Windows / CI（cp1252）重定向 stdout 为 strict 模式，打印中文会直接崩掉（导致 port 未监听）
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     ap = argparse.ArgumentParser(description="OpenAI-compatible local proxy")
     ap.add_argument("--upstream", default="", help="上游 base url，如 https://api.deepseek.com")
     ap.add_argument("--key", default="", help="上游 API key")

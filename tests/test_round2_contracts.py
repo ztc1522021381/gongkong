@@ -40,9 +40,17 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def _wait_port(port: int, timeout: float = 8.0) -> None:
+def _wait_port(port: int, timeout: float = 8.0, proc: subprocess.Popen | None = None) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
+        if proc is not None and proc.poll() is not None:
+            err = ""
+            if proc.stderr is not None:
+                try:
+                    err = proc.stderr.read()
+                except Exception:  # noqa: BLE001
+                    err = ""
+            raise RuntimeError(f"process exited early with rc={proc.returncode} before opening port {port}: {err}")
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.5):
                 return
@@ -87,7 +95,7 @@ def test_t1_proxy_requires_token_and_llm_client_sends_it(monkeypatch):
         errors="replace",
     )
     try:
-        _wait_port(port)
+        _wait_port(port, proc=proc)
         body = json.dumps({"model": "mock", "messages": [{"role": "user", "content": "hi"}]}).encode("utf-8")
         for hdrs in ({}, {"Authorization": "Bearer local"}):
             req = urllib.request.Request(
