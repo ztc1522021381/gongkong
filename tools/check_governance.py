@@ -1,19 +1,22 @@
-"""全平台治理不变量自动化检查（供 CI 与本地复审前执行，R10 增强版）。
+"""全平台治理不变量自动化检查（供 CI 与本地复审前执行，A1/A2/N11/N12/N13 增强版）。
 
 检查项：
   1. policy.ENTRY_POINTS 与预期 11 入口集合精确一致
-  2. tools/mcp_tool_inventory.json 与 policy.py 决策一致，且 simulate_st/validate_st 标为 exec_host
-  3. 生产代码零 shell=True、零 confirm_flash、零绕过 runtime.exec_cmd 的裸 subprocess.run/Popen
-  4. webapp/settings.py 必须被 webapp/server.py 与 webapp/runner.py 真实引用（防死代码 R2）
-  5. policy.RETENTION_DAYS_* / MAX_OUT_SNAPSHOTS 必须被生产代码真实引用（防文档空承诺 R4）
-  6. identity.py 严禁明文会话兜底 OR session_id=?
-  7. PROBE_SERIAL_RE 严格拒绝空白与命令行选项注入
-  8. 验收包版本 >= 3 且 docs/COMPLIANCE-AND-SECURITY.md 存在
+  2. tools/mcp_tool_inventory.json 中**全部** decision 类型与 policy.py 决策一致（N11）
+  3. 生产代码（含登记在 ENTRY_POINTS 的 tools/ 入口脚本，N12）零 shell=True / confirm_flash / 裸 subprocess
+  4. policy.SAFETY_CRITICAL_FUNCTIONS 每个函数必须在非 test/tools 生产文件中有真实调用点（A1）
+  5. policy.RISK_CONTROLS_MATRIX 覆盖全部高危动作类别（A2）
+  6. webapp/settings.py 必须被 webapp/server.py 与 webapp/runner.py 真实引用
+  7. policy.RETENTION_DAYS_* / MAX_OUT_SNAPSHOTS 必须被生产代码真实引用
+  8. docs/COMPLIANCE-AND-SECURITY.md 版本号必须与 pyproject.toml 一致（N13）
+  9. identity.py 严禁明文会话兜底 OR session_id=?
+ 10. PROBE_SERIAL_RE 严格拒绝空白与命令行选项注入
 """
 from __future__ import annotations
 
 import ast
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -38,24 +41,42 @@ EXPECTED_ENTRY_POINTS = frozenset({
     "embedded_desktop_bridge",
 })
 
-# 允许直接调用 subprocess.Popen/run 的基础设施文件（其余生产代码必须经 runtime.exec_cmd）
+# 允许直接调用 subprocess.Popen/run 的基础设施文件（其余生产代码含入口 tools/ 必须经 runtime.exec_cmd）
 SUBPROCESS_ALLOWLIST = frozenset({
     "runtime.py",
     "mcp_client.py",  # 双向 stdio JSON-RPC，已接入 runtime.attach_job / kill_tree / start_new_session
 })
 
+KNOWN_DECISIONS = frozenset({
+    "forbidden",
+    "deny_by_default",
+    "allow_read",
+    "require_allowlist",
+    "require_snapshot_approval",
+    "allow_sandbox_only",
+    "allow_sandbox_exec",
+    "disabled_use_firmware_snapshot",
+    "disabled_by_default",
+})
+
+
+def _pyproject_version() -> str:
+    txt = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    m = re.search(r'^version\s*=\s*"([^"]+)"', txt, re.M)
+    return m.group(1) if m else ""
+
 
 def main() -> int:
     errors: list[str] = []
 
-    # 1. 入口清单精确集合比对（不只是数量）
+    # 1. 入口清单精确集合比对
     actual_entries = frozenset(policy.ENTRY_POINTS)
     if actual_entries != EXPECTED_ENTRY_POINTS:
         missing = sorted(EXPECTED_ENTRY_POINTS - actual_entries)
         extra = sorted(actual_entries - EXPECTED_ENTRY_POINTS)
         errors.append(f"policy.ENTRY_POINTS 集合漂移: missing={missing} extra={extra}")
 
-    # 2. MCP 工具清单一致性 & effects 事实核对
+    # 2. MCP 工具清单全量 decision 类型一致性（N11）
     inv_path = ROOT / "tools" / "mcp_tool_inventory.json"
     inv = {}
     if not inv_path.is_file():
@@ -67,34 +88,54 @@ def main() -> int:
             name = str(row.get("name") or "")
             srv = str(row.get("server") or "")
             dec = str(row.get("decision") or "")
+            effs = list(row.get("effects") or [])
             by_key[(srv, name)] = row
+            if dec not in KNOWN_DECISIONS:
+                errors.append(f"清单存在未知 decision 类型：{srv}.{name} -> {dec!r}")
+                continue
             direction = "comsol_builtin" if srv == "comsol-stdio-mcp" else ""
             effects = policy.classify_tool_effects(name, direction=direction)
             if dec == "forbidden" and not policy.is_forbidden_tool(name):
                 errors.append(f"清单标记 forbidden 但 policy 未禁用：{name}")
-            if dec == "deny_by_default" and policy.is_effect_auto_allowed(effects):
-                errors.append(f"高危/未知工具被 policy 自动放行：{name} -> {effects}")
-            if dec == "allow_read" and srv != "builtin" and not policy.is_effect_auto_allowed(effects):
-                errors.append(f"只读工具未获 policy 自动放行：{name} -> {effects}")
+            elif dec == "deny_by_default":
+                if not effs:
+                    errors.append(f"清单缺少 effects 声明：{srv}.{name}")
+                if policy.is_effect_auto_allowed(effects) and "read_host" not in effs:
+                    errors.append(f"高危/未知工具被 policy 自动放行：{srv}.{name} -> {effects}")
+            elif dec == "allow_read" and srv != "builtin":
+                if "read_host" not in effs:
+                    errors.append(f"allow_read 工具必须声明 read_host：{srv}.{name} -> {effs}")
+            elif dec == "require_snapshot_approval" and "write_device" not in effs:
+                errors.append(f"require_snapshot_approval 工具必须声明 write_device：{srv}.{name} -> {effs}")
+            elif dec == "allow_sandbox_only" and "write_host" not in effs:
+                errors.append(f"allow_sandbox_only 工具必须声明 write_host：{srv}.{name} -> {effs}")
+            elif dec == "allow_sandbox_exec" and "exec_host" not in effs:
+                errors.append(f"allow_sandbox_exec 工具必须声明 exec_host：{srv}.{name} -> {effs}")
         for bname in ("validate_st", "simulate_st"):
             brow = by_key.get(("builtin", bname))
             if not brow or "exec_host" not in (brow.get("effects") or []):
                 errors.append(f"清单中 {bname} 必须声明 exec_host effect（实际：{brow}）")
 
-    # 3. 探针序列号注入拦截
+    # 3. 风险矩阵覆盖检查（A2）
+    for key in ("export_plc", "flash_device", "mcp_write_device", "mcp_exec_host", "mcp_desktop"):
+        if not policy.RISK_CONTROLS_MATRIX.get(key):
+            errors.append(f"policy.RISK_CONTROLS_MATRIX 缺少必填项：{key}")
+
+    # 4. 探针序列号注入拦截
     for bad in ("12345678 -ob RDP=0xCC", "-e all", "abc def", "12345/../../x"):
         if policy.PROBE_SERIAL_RE.fullmatch(bad):
             errors.append(f"PROBE_SERIAL_RE 放过了非法序列号：{bad!r}")
     if not policy.PROBE_SERIAL_RE.fullmatch("066EFF535252888367031637"):
         errors.append("PROBE_SERIAL_RE 误拒了合法 ST-Link 序列号")
 
-    # 4. 源码 AST 静态红线检查（含裸 subprocess.run/Popen 检测）
+    # 5. 源码 AST 静态红线检查（含登记在 ENTRY_POINTS 的 tools/ 入口脚本，N12）
     py_targets = [
         p for p in ROOT.rglob("*.py")
         if not any(part in (".venv", "__pycache__", "tests", ".git") for part in p.parts)
         and p.name != "check_governance.py"
     ]
     non_policy_sources: dict[str, str] = {}
+    called_by_file: dict[str, set[str]] = {}
     for p in py_targets:
         text = p.read_text(encoding="utf-8-sig", errors="replace")
         rel = p.relative_to(ROOT).as_posix()
@@ -104,13 +145,20 @@ def main() -> int:
         except SyntaxError as exc:
             errors.append(f"{rel}: 语法错误 {exc}")
             continue
-        is_prod = not (
+        is_entry_tool = rel in EXPECTED_ENTRY_POINTS
+        is_prod = is_entry_tool or not (
             rel.startswith("tools/")
             or rel in ("test_bridge.py", "selftest.py")
             or rel.startswith("tests/")
         )
+        file_calls = called_by_file.setdefault(rel, set())
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
+                if is_prod:
+                    if isinstance(node.func, ast.Name):
+                        file_calls.add(node.func.id)
+                    elif isinstance(node.func, ast.Attribute):
+                        file_calls.add(node.func.attr)
                 for kw in node.keywords:
                     if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
                         errors.append(f"{rel}:{node.lineno}: 检测到禁止的 shell=True 调用")
@@ -128,7 +176,32 @@ def main() -> int:
             elif rel.startswith(("directions/", "webapp/")) and isinstance(node, ast.arg) and node.arg == "confirm_flash":
                 errors.append(f"{rel}:{node.lineno}: 检测到已废除的自审批形参 confirm_flash")
 
-    # 5. 文档—实现一致性防死代码断言（R2 / R4）
+    # 6. A1/A-7 安全关键函数**指定模块**可达性检查（防同名函数或死分支蒙混过关）
+    expected_call_sites: dict[str, tuple[str, ...]] = {
+        "validate_for_listen": ("webapp/server.py",),
+        "valid_target": ("webapp/server.py",),
+        "verify_acceptance_gate": ("exporters/tia_scl.py",),
+        "consume_or_request": ("directions/embedded/desktop_bridge.py",),
+        "consume_or_request_action": ("mcp_client.py",),
+        "check_st_safety": ("exporters/tia_scl.py",),
+        "check_ir_safety": ("run_plc.py",),
+        "verify_audit_chain": ("webapp/server.py",),
+    }
+    for fn_name in policy.SAFETY_CRITICAL_FUNCTIONS:
+        sites = expected_call_sites.get(fn_name)
+        if sites:
+            if not any(fn_name in called_by_file.get(sf, set()) for sf in sites):
+                errors.append(f"安全关键函数 {fn_name}() 未在指定生产模块 {list(sites)} 中找到调用点（A-7）")
+        elif not any(fn_name in cs for cs in called_by_file.values()):
+            errors.append(f"安全关键函数 {fn_name}() 在生产代码中无真实调用点（A1 死代码风险）")
+
+    # 6b. A-10 确保关键配置单轨：运行时声明清单必须被 mcp_client 读取，且开关经 policy.flag
+    if "mcp_tool_inventory.json" not in non_policy_sources.get("mcp_client.py", ""):
+        errors.append("mcp_client.py 未在运行时读取 tools/mcp_tool_inventory.json（A-1 断链）")
+    if "is_live_capable_mcp" not in called_by_file.get("webapp/server.py", set()):
+        errors.append("webapp/server.py 未使用 policy.is_live_capable_mcp（A-3 口径不一致）")
+
+    # 7. 文档—实现一致性防死代码断言
     for req_file in ("webapp/server.py", "webapp/runner.py"):
         if "settings" not in non_policy_sources.get(req_file, ""):
             errors.append(f"{req_file} 未接线 webapp/settings.py（死代码回归）")
@@ -141,11 +214,17 @@ def main() -> int:
     if "OR session_id=?" in id_text:
         errors.append("webapp/identity.py: 仍存在明文/哈希双匹配漏洞 OR session_id=?")
 
-    # 6. 版本与合规文档
+    # 8. 版本与合规文档一致性（N13）
     if verdict.ACCEPTANCE_VERSION < 3:
         errors.append(f"verdict.ACCEPTANCE_VERSION 应 >= 3，当前 {verdict.ACCEPTANCE_VERSION}")
-    if not (ROOT / "docs" / "COMPLIANCE-AND-SECURITY.md").is_file():
+    doc_path = ROOT / "docs" / "COMPLIANCE-AND-SECURITY.md"
+    if not doc_path.is_file():
         errors.append("缺少 docs/COMPLIANCE-AND-SECURITY.md")
+    else:
+        py_ver = _pyproject_version()
+        doc_head = doc_path.read_text(encoding="utf-8").splitlines()[:5]
+        if py_ver and not any(f"v{py_ver}" in ln or py_ver in ln for ln in doc_head):
+            errors.append(f"docs/COMPLIANCE-AND-SECURITY.md 顶部版本与 pyproject.toml ({py_ver}) 不一致（N13）")
 
     if errors:
         print("GOVERNANCE CHECK FAILED:")

@@ -268,12 +268,35 @@ def test_empty_rules_with_declared_rules_is_undetermined():
 
 
 def test_golden_snapshot_file_is_current():
-    """金样例快照文件存在且与当前判定器输出一致（改了判定器就要更新快照并说明原因）。"""
+    """金样例快照文件存在且与当前判定器/规格逐规则一致（R12：升级为完整规则快照比对）。"""
+    import registry as _reg
+
     snap = GOLDEN_DIR / "verdict_chain.json"
     assert snap.exists(), "金样例快照不存在：跑 python tools/freeze_golden.py 生成"
     frozen = json.loads(snap.read_text(encoding="utf-8"))
+    assert frozen["acceptance_version"] == V.ACCEPTANCE_VERSION, (
+        f"金样例 acceptance_version 过期：{frozen['acceptance_version']} != {V.ACCEPTANCE_VERSION}"
+    )
+    assert frozen["rule_states"] == list(V.RULE_STATES)
+    assert frozen["verdicts"] == list(V.VERDICTS)
     for pid, expect in EXPECTED_RULE_COUNTS.items():
         assert frozen["rule_counts"][pid] == expect, f"{pid} 快照里的规则条数与金样例不一致"
+        spec = _reg.load_spec(pid)
+        il = spec.get("interlocks") or []
+        sf = spec.get("safety") or []
+        cur_rules = [
+            {"name": r.get("name"), "kind": "interlock",
+             "scope": (r.get("scope") or {}).get("type", "any"),
+             "timing": (r.get("expect") or {}).get("timing"),
+             "hold_ms": (r.get("trigger") or {}).get("hold_ms", 0),
+             "trigger_mode": "any_of" if "any_of" in (r.get("trigger") or {}) else "all_of",
+             "structured": bool(r.get("trigger"))}
+            for r in il
+        ] + [
+            {"name": r.get("name"), "kind": "safety", "structured": bool(r.get("trigger"))}
+            for r in sf
+        ]
+        assert frozen["rules"][pid] == cur_rules, f"{pid} 逐规则快照与当前 spec 不一致"
 
 
 def test_single_source_of_pass_definition():

@@ -25,16 +25,20 @@ def test_m1_matches_target_isolates_vendors_and_offline():
         "id": "gxworks2", "direction": "plc", "targets": ["mitsubishi-gxw2"], "enabled": True,
     })
     shared_plc = MC.McpServerConfig.from_dict({
-        "id": "modbus-mcp", "direction": "plc", "enabled": True,
+        "id": "modbus-mcp", "direction": "plc", "targets": ["*"], "enabled": True,
+    })
+    unscoped_plc = MC.McpServerConfig.from_dict({
+        "id": "unscoped-mcp", "direction": "plc", "enabled": True,
     })
     comsol = MC.McpServerConfig.from_dict({
-        "id": "comsol-stdio-mcp", "direction": "*", "enabled": True,
+        "id": "comsol-stdio-mcp", "direction": "*", "targets": ["*"], "enabled": True,
     })
 
-    # 选西门子博图：仅加载博图 + 未限定的 plc 通用服务 + * 服务，绝不加载三菱
+    # 选西门子博图：仅加载博图 + 显式 targets=['*'] 通用服务 + * 辅助服务，绝不加载三菱或未声明 targets 的服务（P0-3 fail-closed）
     assert tia.matches_target("plc", "siemens-tia") is True
     assert gxw.matches_target("plc", "siemens-tia") is False
     assert shared_plc.matches_target("plc", "siemens-tia") is True
+    assert unscoped_plc.matches_target("plc", "siemens-tia") is False
     assert comsol.matches_target("plc", "siemens-tia") is True
 
     # 选三菱 GX Works2：仅加载三菱，绝不加载西门子
@@ -82,24 +86,48 @@ def test_m1_api_directions_exposes_targets():
     assert "offline" in plc_ids and "siemens-tia" in plc_ids and "mitsubishi-gxw2" in plc_ids
 
 
-def test_m3_tia_scl_exporter_verdict_gate_and_safety():
+def test_m3_tia_scl_exporter_verdict_gate_and_safety(tmp_path, monkeypatch):
+    import hashlib
+    import json
+
+    import registry
+    import verdict as V
+    from webapp import identity as I
+    from webapp import store
+
     st = "PROGRAM Main\nVAR\n  Start : BOOL;\n  Motor : BOOL;\nEND_VAR\nMotor := Start;\nEND_PROGRAM\n"
-    # pass → 正式文件，不含 DRAFT 警示
-    ok_res = tia_scl.export_to_scl(st, project_id="q1", verdict="pass", acceptance_run_id="run-123")
+    st_sha = hashlib.sha256(st.encode("utf-8")).hexdigest()
+    # A-2：裸传 verdict="pass" 且无 acceptance_pkg → 必须拒绝
+    with pytest.raises(PermissionError):
+        tia_scl.export_to_scl(st, project_id="q1", verdict="pass", acceptance_run_id="run-123")
+
+    # 合法签名、哈希匹配且**真实落盘**的 acceptance_pkg → 正式文件，不含 DRAFT 警示
+    monkeypatch.setattr(store, "ROOT", tmp_path)
+    monkeypatch.setattr(registry, "HERE", tmp_path)
+    ctx = I.Context("default", "admin1", "s1", role=I.ROLE_ADMIN)
+    pkg = {
+        "project_id": "q1",
+        "run_id": "run-123",
+        "verdict": "pass",
+        "artifacts": {"code_sha256": st_sha},
+    }
+    pkg["content_sha256"] = V.sha256_text(json.dumps(pkg, ensure_ascii=False, sort_keys=True, default=str))
+    store.write_acceptance(ctx, "run-123", pkg)
+    ok_res = tia_scl.export_to_scl(st, project_id="q1", acceptance_pkg=pkg, tenant_id=ctx.tenant_id)
     assert ok_res["verified"] is True
     assert ok_res["draft_only"] is False
     assert ok_res["filename"] == "q1.scl"
     assert "VERIFIED_PASS" in ok_res["content"]
     assert "DRAFT_ONLY_NOT_VERIFIED" not in ok_res["content"]
 
-    # 未通过/未判定 → 草稿标记，且 require_verified=True 直接拒绝
-    draft_res = tia_scl.export_to_scl(st, project_id="q1", verdict="undetermined")
+    # 未通过/未判定 → 默认 fail-closed 拒绝；仅显式 require_verified=False 时允许草稿导出并标记 DRAFT
+    with pytest.raises(PermissionError):
+        tia_scl.export_to_scl(st, project_id="q1", verdict="undetermined")
+    draft_res = tia_scl.export_to_scl(st, project_id="q1", verdict="undetermined", require_verified=False)
     assert draft_res["verified"] is False
     assert draft_res["draft_only"] is True
     assert draft_res["filename"] == "q1_DRAFT.scl"
     assert "DRAFT_ONLY_NOT_VERIFIED" in draft_res["content"]
-    with pytest.raises(PermissionError):
-        tia_scl.export_to_scl(st, project_id="q1", verdict="undetermined", require_verified=True)
 
     # 含危险语法 → 安全审查拦截
     bad_st = "PROGRAM P VAR_EXTERNAL x : INT; END_VAR END_PROGRAM"

@@ -185,9 +185,17 @@ class Handler(BaseHTTPRequestHandler):
             except Unauthenticated as e:
                 self._fail(401, str(e))
                 return
+            import policy as _pol
+
+            direction = params.get("direction") or None
+            raw_target = params.get("target")
+            eff_target = _pol.valid_target(direction or "plc", raw_target)
+            if raw_target and str(raw_target).strip().lower() != eff_target:
+                identity.audit(ctx, "invalid_target_fallback", direction or "plc",
+                               f"raw={str(raw_target)[:64]} -> {eff_target}")
             self._stream(params.get("task", "q1"), params.get("prompt") or None,
-                         params.get("direction") or None, params.get("session") or None,
-                         ctx, params.get("target") or None)
+                         direction, params.get("session") or None,
+                         ctx, eff_target)
             return
         fn = api.GET_ROUTES.get(path)
         if fn is None:
@@ -387,14 +395,20 @@ def main() -> int:
             allow_remote_noauth = True
     # 统一配置校验与 M9 危险组合拦截（fail-fast）
     import mcp_client as _mc
+    import policy as _pol
 
     cur_settings = settings.PlatformSettings.from_env()
     bridge_cfg = _mc.load_bridge_config(ROOT)
+    has_live_mcp = any(
+        _pol.is_live_capable_mcp(c.enabled, c.direction, c.targets)
+        for c in _mc.load_mcp_servers(ROOT)
+    )
     try:
         cur_settings.validate_for_listen(
             host,
             allow_insecure_remote=allow_remote_noauth,
             allow_flash=bool(bridge_cfg.get("allow_flash")),
+            has_live_mcp_enabled=has_live_mcp,
         )
     except PermissionError as exc:
         sys.stderr.write(f"!! {exc}\n")
@@ -409,6 +423,15 @@ def main() -> int:
         ret = retention.run_all(root=ROOT)
         if any(ret[k].get("removed") or ret[k].get("archived") for k in ("runs", "audit", "snapshots")):
             print(f"保留期清理完成：{json.dumps(ret, ensure_ascii=False)}")
+        ch_ok, ch_n, ch_err = identity.verify_audit_chain()
+        identity.set_audit_chain_status(ch_ok)
+        if not ch_ok:
+            sys.stderr.write(f"!! 审计哈希链校验异常：{ch_err}（已校验 {ch_n} 行）\n")
+            if identity.is_required():
+                sys.stderr.write("!! DSH_AUTH=required 模式下审计链断裂，拒绝启动。\n")
+                return 3
+        else:
+            print(f"审计哈希链校验 OK（已校验 {ch_n} 行）")
     except Exception as e:  # noqa: BLE001 - 清理失败不能挡住启动
         sys.stderr.write(f"[web] 启动清理失败：{type(e).__name__}: {e}\n")
     # 每日定时保留期清理

@@ -416,9 +416,9 @@ def test(project_dir: Path, env: str | None = None) -> ToolResult:
     if not st["ok"]:
         return ToolResult(False, f"工具链不完整，缺：{', '.join(st['blocking_missing'])}",
                           {"toolchain": st, "verdict": "undetermined"})
-    import os
+    import policy as _pol
 
-    if _project_uses_native(project_dir) and (os.environ.get("GK_ALLOW_NATIVE_PIO") or "").strip().lower() not in ("1", "true", "yes"):
+    if _project_uses_native(project_dir) and not _pol.flag("GK_ALLOW_NATIVE_PIO", False):
         return ToolResult(
             False,
             "安全限制：检测到 platform = native（会在宿主机直接执行模型生成的 C 代码）。"
@@ -531,9 +531,9 @@ def _project_uses_native(project_dir: Path) -> bool:
 
 def renode_run(project_dir: Path, script: str) -> ToolResult:
     """默认禁用自由 Renode 脚本执行（Renode 支持 python 命令，等同主机任意代码执行）。"""
-    import os
+    import policy as _pol
 
-    if (os.environ.get("GK_ENABLE_RENODE_SCRIPT") or "").strip().lower() not in ("1", "true", "yes"):
+    if not _pol.flag("GK_ENABLE_RENODE_SCRIPT", False):
         return ToolResult(
             False,
             "安全限制：renode_run 默认禁用（自由 .resc 脚本支持 python 指令）。"

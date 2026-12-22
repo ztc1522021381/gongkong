@@ -1,7 +1,8 @@
-# 合规、安全与治理说明（gongkong v0.17.2）
+# 合规、安全与治理说明（gongkong v0.17.4）
 
 > 产品定位：**离线 IEC 61131-3 ST 编写与三态逻辑仿真验收工作台（扫描周期时间基）**。
 > 默认不连接真机、不直接写入生产 PLC、不替代功能安全认证（SIL/PL）或 HAZOP/LOPA 审查。
+> **当前边界声明（N16/N17/R5）**：① **应用自身不提供内置 TLS**，内网/远程部署必须置于 TLS 反向代理之后并仅在显式 `DSH_TRUST_PROXY=1` 时信任 `X-Forwarded-Proto`；② **暂不支持完整多租户隔离**（`projects/` 为全局共享工程目录，多租户仅隔离运行态会话/验收包/快照/审计行）；③ **单机自用管理员操作**（接受候选版、配置 MCP、审批烧录/高危动作、导出 `.scl`）须以 `python web.py --admin` 启动；④ 检测到 `plc`/`embedded` 方向外部 MCP 被启用时，默认拒绝启动，需显式设置 `GK_ALLOW_LIVE=1`（A5 双保险）。
 
 ## 1. 数据分级与出境控制（M20）
 
@@ -23,10 +24,11 @@
   - 会话令牌：服务端签发 `secrets.token_urlsafe(32)`，数据库仅存 SHA-256 摘要，Cookie 设置 `HttpOnly; SameSite=Lax`（HTTPS 下附带 `Secure`）。
   - 完整性与防篡改：`platform.db` `audit` 表与 `out/accept.jsonl` 均维护 SHA-256 哈希链（`prev_hash` / `row_hash`），可通过 `identity.verify_audit_chain()` 校验。
   - 固件快照绑定：真机烧录仅执行服务端私有只读快照（`0444`），对快照计算并强校验 SHA-256。
-- **日志保留与磁盘保护（由 `webapp/retention.py` 在启动及每日定时任务中真实执行）**：
-  - 运行记录与沙箱默认保留 30 天（`policy.RETENTION_DAYS_RUNS`）；
-  - 审计日志热库默认保留 180 天（`policy.RETENTION_DAYS_AUDIT`），到期前归档至 `out/audit_archive/audit-YYYYMM.jsonl`（保留哈希链字段）；
-  - 固件烧录快照上限 100 份（`policy.MAX_OUT_SNAPSHOTS`）；启动时自动清理超过 6 小时的孤儿沙箱。
+- **日志保留与磁盘保护（由 `webapp/retention.py` 在启动及每日定时任务中真实执行，三级分层）**：
+  - 临时层（`out/sandbox`、`out/runs`、`out/tenants/*/runs` 无 `acceptance.json` 的中间产物）默认保留 30 天（`policy.RETENTION_DAYS_RUNS`）；
+  - 证据层（`out/tenants/*/acceptance/`，与 `runs` 物理分离）**永不被 `prune_runs` 删除**；
+  - 审计层（`platform.db` `audit` 表）热库默认保留 180 天（`policy.RETENTION_DAYS_AUDIT`），按记录所属月份归档至只读 `out/audit_archive/audit-YYYYMM-*.jsonl` 并生成 `manifest.json`（含文件 SHA-256），同时在 `audit_anchors` 表写入连续锚点（归档后 `verify_audit_chain()` 仍连续可校验）；跨进程写入由 `runtime.file_lock` + `BEGIN IMMEDIATE` + `prev_hash` 唯一索引串行化；
+  - 固件烧录快照按**租户**独立配额上限 100 份（`policy.MAX_OUT_SNAPSHOTS`），清理时跳过被 `pending`/`approved` 审批单引用的在途快照；启动时自动清理超过 6 小时的孤儿沙箱。
 - **备份与应急响应**：
   - 关键数据：`out/platform.db`、`out/tenants/`、`out/accept.jsonl`、`projects/`。建议每日离线加密备份。
   - 若发生疑似密钥泄露或异常烧录审批：立即停止服务、`config/stm32_bridge.json` 置 `enabled=false, allow_flash=false`、吊销外部 API Key、清理 `sessions` 表并导出审计哈希链保全证据。
@@ -59,4 +61,14 @@
 |---|---|---|
 | **Public（登录前可用）** | `/api/auth/status`, `/api/directions` | `/api/auth/login`, `/api/auth/logout` |
 | **User（普通用户，最小权限默认）** | `/api/auth/me`, `/api/projects`, `/api/runs`, `/api/artifacts`, `/api/artifact`, `/api/llm/config`, `/api/history`, `/api/stats`, `/api/points`, `/api/acceptance`, `/api/acceptance/get`, `/api/code`, `/api/faults`, `/api/spec/draft`, `/api/spec/draft/status`, `/api/signal/datasets`, `/api/signal/scan`, `/api/tune/state` | `/api/auth/role`（仅显式开启开关且 `DSH_AUTH=off`）、`/api/run/ticket`, `/api/run/cancel`, `/api/replay`, `/api/signal/analyze`, `/api/code/reset`, `/api/spec/draft/start`, `/api/spec/draft/cancel`, `/api/spec/draft/clear`, `/api/tests/run`, `/api/tests/clear`, `/api/import` |
-| **Admin（管理员专用）** | `/api/mcp/config`, `/api/flash/approvals`, `/api/balance/vendor` | `/api/mcp/config`, `/api/mcp/test`, `/api/flash/approve`, `/api/flash/deny`, `/api/llm/config`, `/api/llm/config/reset`, `/api/llm/test`, `/api/task/save`, `/api/project/delete`, `/api/spec/save`, `/api/spec/apply`, `/api/spec/restore`, `/api/code/save`, `/api/code/accept`, `/api/code/rollback`, `/api/code/restore`, `/api/faults/clear`, `/api/tune/start`, `/api/tune/reset`, `/api/signal/inject` |
+| **Admin（管理员专用）** | `/api/mcp/config`, `/api/flash/approvals`, `/api/balance/vendor` | `/api/mcp/config`, `/api/mcp/test`, `/api/flash/approve`, `/api/flash/deny`, `/api/llm/config`, `/api/llm/config/reset`, `/api/llm/test`, `/api/task/save`, `/api/project/delete`, `/api/spec/save`, `/api/spec/apply`, `/api/spec/restore`, `/api/code/save`, `/api/code/accept`, `/api/code/rollback`, `/api/code/restore`, `/api/export/tia_scl`, `/api/faults/clear`, `/api/tune/start`, `/api/tune/reset`, `/api/signal/inject` |
+
+## 6. 高危能力控制矩阵（A2，`policy.RISK_CONTROLS_MATRIX`）
+
+| 能力类别 | 强制控制项 |
+|---|---|
+| `export_plc`（TIA `.scl` 导出） | `admin_only`、`acceptance_gate`、`content_sha256`、`code_sha256`、`audit_hash_chain` |
+| `flash_device`（真机烧录） | `admin_only`、`readonly_snapshot`、`file_sha256`、`probe_serial_regex`、`sod_when_auth`、`audit_hash_chain` |
+| `mcp_write_device`（外部写设备） | `explicit_allowlist`、`action_approval`、`payload_sha256`、`sod_when_auth`、`audit_hash_chain` |
+| `mcp_exec_host`（外部主机执行） | `explicit_allowlist`、`action_approval`、`payload_sha256`、`runtime_limits`、`audit_hash_chain` |
+| `mcp_desktop`（外部桌面 GUI） | `explicit_allowlist`、`action_approval`、`payload_sha256`、`audit_hash_chain` |

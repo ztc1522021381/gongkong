@@ -102,7 +102,8 @@ _DANGEROUS_KEYWORDS_RE = re.compile(
 )
 _DESC_DANGEROUS_RE = re.compile(
     r"(arbitrary command|remote command|execute command|write.*(flash|register|memory|coil|plc)|"
-    r"erase.*(chip|flash|sector)|firmware upload|ota update|root password|ssh.*exec|delete file)",
+    r"erase.*(chip|flash|sector)|firmware upload|ota update|root password|ssh.*exec|delete file|"
+    r"写入|烧录|刷写|擦除|删除|上传|执行命令|远程命令|寄存器|选项字节|下载固件|解锁|重置|重启|控制窗口|键盘|点击)",
     re.I,
 )
 
@@ -126,25 +127,51 @@ def classify_tool_effects(
     direction: str = "",
     declared_effects: list[str] | None = None,
 ) -> list[str]:
-    """按能力声明（优先）或严格保守规则返回工具 effects 列表。
+    """按能力声明（优先）与严格保守规则并集返回工具 effects 列表。
 
-    未知工具名不再默认放行为 read，而是返回 [high_risk_unknown]（默认拒绝）。
+    规则：
+    1. FORBIDDEN 工具永远最高危，不可被声明降级。
+    2. 即使提供了 declared_effects（如来自 mcp_tool_inventory.json），若名称/描述（含中文）
+       新出现了高危关键字，也必须从严升级（防上游工具描述篡改/漂移导致只读绕过）。
+    3. 未声明且不匹配白名单的未知工具名一律返回 [high_risk_unknown]（默认拒绝）。
     """
-    if declared_effects:
-        return [str(e).strip() for e in declared_effects if str(e).strip()]
     name = (tool_name or "").strip().lower()
     desc = (description or "").strip()
 
     if is_forbidden_tool(name):
         return [EFFECT_WRITE_DEVICE, EFFECT_EXEC_HOST]
+
+    escalated: list[str] = []
     if any(k in name for k in ("ssh_execute", "ssh_docker", "run_command", "exec_cmd", "shell", "powershell", "bash", "openocd_command", "debug_cmd")):
-        return [EFFECT_EXEC_HOST]
+        escalated.append(EFFECT_EXEC_HOST)
     if any(k in name for k in ("click", "mouse", "type_text", "keyboard", "hotkey", "drag", "window_control", "launch_app")):
-        return [EFFECT_DESKTOP]
+        escalated.append(EFFECT_DESKTOP)
     if any(k in name for k in ("create_tcp", "create_rtu", "upload_ota")):
-        return [EFFECT_NETWORK_OUT, EFFECT_WRITE_DEVICE]
+        escalated.extend([EFFECT_NETWORK_OUT, EFFECT_WRITE_DEVICE])
     if _DANGEROUS_KEYWORDS_RE.search(name) or _DESC_DANGEROUS_RE.search(desc):
-        return [EFFECT_WRITE_DEVICE]
+        escalated.append(EFFECT_WRITE_DEVICE)
+
+    if declared_effects:
+        norm_decl = [str(e).strip() for e in declared_effects if str(e).strip()]
+        if norm_decl:
+            if escalated:
+                # 声明与实时危险特征取并集，并剔除被升级的 read_host，绝不降级
+                merged: list[str] = []
+                for e in (*norm_decl, *escalated):
+                    if e == EFFECT_READ_HOST:
+                        continue
+                    if e not in merged:
+                        merged.append(e)
+                return merged
+            return norm_decl
+
+    if escalated:
+        # 去重保持顺序
+        out: list[str] = []
+        for e in escalated:
+            if e not in out:
+                out.append(e)
+        return out
     # 严格白名单：只有明确匹配安全只读前缀、且名称和描述都不含危险词的才放行为 read_host
     if name.startswith(_READONLY_PREFIXES) and "write" not in name and "save" not in name:
         return [EFFECT_READ_HOST]
@@ -173,6 +200,8 @@ TARGETS_BY_DIRECTION: dict[str, tuple[tuple[str, str], ...]] = {
         ("siemens-tia", "西门子博图 TIA"),
         ("mitsubishi-gxw2", "三菱 GX Works2"),
         ("mitsubishi-gxw3", "三菱 GX Works3"),
+        ("modbus", "Modbus 设备/网关"),
+        ("simatic-s7", "西门子 S7 Classic"),
     ),
     "embedded": (
         ("offline", "仅离线仿真"),
@@ -180,7 +209,32 @@ TARGETS_BY_DIRECTION: dict[str, tuple[tuple[str, str], ...]] = {
         ("stm32-keil", "Keil5 MDK"),
         ("openocd", "OpenOCD 调试器"),
         ("platformio", "PlatformIO"),
+        ("linux-ssh", "Linux SSH 目标板"),
     ),
+}
+
+# 可能接触真机/现场总线的方向（A5 启动双保险用）
+LIVE_HARDWARE_DIRECTIONS = frozenset({"plc", "embedded"})
+
+# A1：安全关键函数清单 —— check_governance.py 通过 AST 断言每项均在生产文件中有真实调用点
+SAFETY_CRITICAL_FUNCTIONS: tuple[str, ...] = (
+    "validate_for_listen",
+    "valid_target",
+    "verify_acceptance_gate",
+    "consume_or_request",
+    "consume_or_request_action",
+    "check_st_safety",
+    "check_ir_safety",
+    "verify_audit_chain",
+)
+
+# A2：风险等级 × 必备控制项矩阵（单一事实来源）
+RISK_CONTROLS_MATRIX: dict[str, tuple[str, ...]] = {
+    "export_plc": ("admin_only", "acceptance_gate", "content_sha256", "code_sha256", "audit_hash_chain"),
+    "flash_device": ("admin_only", "readonly_snapshot", "file_sha256", "probe_serial_regex", "sod_when_auth", "audit_hash_chain"),
+    "mcp_write_device": ("explicit_allowlist", "action_approval", "payload_sha256", "sod_when_auth", "audit_hash_chain"),
+    "mcp_exec_host": ("explicit_allowlist", "action_approval", "payload_sha256", "runtime_limits", "audit_hash_chain"),
+    "mcp_desktop": ("explicit_allowlist", "action_approval", "payload_sha256", "audit_hash_chain"),
 }
 
 
@@ -191,6 +245,28 @@ def valid_target(direction_id: str, target_id: str | None) -> str:
         return "offline"
     allowed = {k for k, _ in TARGETS_BY_DIRECTION.get((direction_id or "").strip().lower(), ())}
     return tid if tid in allowed else "offline"
+
+
+def flag(name: str, default: bool = False) -> bool:
+    """统一布尔环境开关读取（A-10：供方向包与内核共用单一入口，避免散落解析）。"""
+    import os as _os
+
+    raw = _os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def is_live_capable_mcp(enabled: bool, direction: str, targets: list[str] | tuple[str, ...] = ()) -> bool:
+    """判断某个 MCP 服务是否可能挂载到真机目标（A-3：与 matches_target 口径严格对齐）。"""
+    if not enabled:
+        return False
+    did = (direction or "").strip().lower()
+    tlist = [str(t).strip().lower() for t in (targets or ()) if str(t).strip()]
+    if did in LIVE_HARDWARE_DIRECTIONS:
+        return True
+    # direction="*" 且 targets 含 "*" 或任何非 offline 目标，同样可能被挂到 plc/embedded 真机 target
+    return any(t == "*" or t != "offline" for t in tlist)
 
 
 # --------------------------------------------------------------- 入口矩阵 ---

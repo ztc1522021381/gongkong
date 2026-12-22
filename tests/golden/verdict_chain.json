@@ -1,6 +1,6 @@
 {
   "frozen_at": "2026-12-05",
-  "acceptance_version": 2,
+  "acceptance_version": 3,
   "rule_states": [
     "executed_pass",
     "executed_fail",

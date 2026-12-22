@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import signal
@@ -18,6 +19,53 @@ from pathlib import Path
 from typing import Any
 
 import policy
+
+
+@contextlib.contextmanager
+def file_lock(lock_path: Path | str, timeout_s: float = 15.0):
+    """跨进程建议性文件锁（A6：Windows 使用 msvcrt.locking，POSIX 使用 fcntl.flock）。"""
+    lp = Path(lock_path)
+    lp.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + max(0.5, float(timeout_s))
+    fh = lp.open("a+b")
+    acquired = False
+    try:
+        while not acquired:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    fh.seek(0)
+                    if lp.stat().st_size == 0:
+                        fh.write(b"\0")
+                        fh.flush()
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"等待跨进程文件锁超时：{lp}") from None
+                time.sleep(0.02)
+        yield
+    finally:
+        if acquired:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        fh.close()
 
 
 @dataclass(frozen=True)
@@ -207,15 +255,32 @@ def exec_cmd(
         "cwd": str(cwd) if cwd is not None else None,
         "env": eff_env,
     }
+    suspended = False
     if os.name == "posix":
         kw["start_new_session"] = True
         if apply_limits:
             run_cmd, limits_applied = _wrap_posix_prlimit(run_cmd, cpu_limit_s, mem_limit_bytes)
+    elif os.name == "nt" and apply_limits:
+        # B-3：CREATE_SUSPENDED 启动 → 挂载 Job Object → 再恢复进程，杜绝孙进程在挂 Job 前逃逸
+        kw["creationflags"] = int(kw.get("creationflags", 0)) | 0x00000004
+        suspended = True
 
     proc = subprocess.Popen(run_cmd, **kw)
     job_pair = None
     if apply_limits and os.name == "nt":
         job_pair, limits_applied = attach_job(proc, mem_limit_bytes)
+    if suspended:
+        try:
+            import ctypes
+
+            ntdll = ctypes.WinDLL("ntdll")
+            status = ntdll.NtResumeProcess(int(proc._handle))
+            if status != 0:
+                kill_tree(proc, job_pair)
+                raise OSError(f"NtResumeProcess failed: 0x{status & 0xFFFFFFFF:08x}")
+        except Exception:
+            kill_tree(proc, job_pair)
+            raise
     try:
         stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
         return ExecResult(

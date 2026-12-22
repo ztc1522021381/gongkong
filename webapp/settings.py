@@ -12,10 +12,9 @@ from dataclasses import dataclass, field
 
 
 def _truthy(name: str, default: bool = False) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in ("1", "true", "yes", "on")
+    import policy as _pol
+
+    return _pol.flag(name, default)
 
 
 @dataclass(frozen=True)
@@ -32,6 +31,7 @@ class PlatformSettings:
     mcp_strict_allowlist: bool = True
     enable_renode_script: bool = False
     allow_native_pio: bool = False
+    export_allow_unverified: bool = False
     max_concurrent_api: int = 64
     max_concurrent_sse: int = 16
     max_concurrent_runs: int = 4
@@ -84,6 +84,8 @@ class PlatformSettings:
             warns.append("已开启 GK_ALLOW_NATIVE_PIO=1：native PlatformIO 测试将在宿主机执行代码")
         if _truthy("GK_ENABLE_RENODE_SCRIPT", False):
             warns.append("已开启 GK_ENABLE_RENODE_SCRIPT=1：允许受控 Renode 脚本")
+        if _truthy("GK_EXPORT_ALLOW_UNVERIFIED", False):
+            warns.append("已开启 GK_EXPORT_ALLOW_UNVERIFIED=1：允许管理员导出未验收草稿 .scl")
         return cls(
             auth_mode=auth,
             default_role=role,
@@ -99,6 +101,7 @@ class PlatformSettings:
             ),
             enable_renode_script=_truthy("GK_ENABLE_RENODE_SCRIPT", False),
             allow_native_pio=_truthy("GK_ALLOW_NATIVE_PIO", False),
+            export_allow_unverified=_truthy("GK_EXPORT_ALLOW_UNVERIFIED", False),
             max_concurrent_api=_pos_int("GK_MAX_CONCURRENT_API", 64, 1, 512),
             max_concurrent_sse=_pos_int("GK_MAX_CONCURRENT_SSE", 16, 1, 128),
             max_concurrent_runs=_pos_int("GK_MAX_CONCURRENT_RUNS", 4, 1, 32),
@@ -112,6 +115,8 @@ class PlatformSettings:
         *,
         allow_insecure_remote: bool = False,
         allow_flash: bool = False,
+        has_live_mcp_enabled: bool = False,
+        allow_live_mcp: bool | None = None,
     ) -> None:
         is_local = host in ("127.0.0.1", "localhost", "::1")
         if "*" in self.allowed_hosts:
@@ -127,11 +132,19 @@ class PlatformSettings:
             )
         if allow_flash and self.auth_mode != "required":
             raise PermissionError(
-                "拒绝启动：allow_flash=true 必须配合 DSH_AUTH=required（禁止匿名模式授权真机烧录）。"
+                "拒绝启动：allow_flash=true 必须配合 DSH_AUTH=required（禁止匿名模式授权真机烧录；"
+                "单机自用如仅需本地管理权限请使用 --admin 而非开启匿名烧录）。"
             )
         if not is_local and self.allow_role_switch:
             raise PermissionError(
                 "拒绝启动：非本机监听时禁止开启 GK_ALLOW_ROLE_SWITCH=1（防远程自助提权）。"
+            )
+        # A5 启动双保险：检测到真机方向 MCP 被启用时，默认拒绝启动，需显式 GK_ALLOW_LIVE=1
+        live_ok = _truthy("GK_ALLOW_LIVE", False) if allow_live_mcp is None else bool(allow_live_mcp)
+        if has_live_mcp_enabled and not live_ok:
+            raise PermissionError(
+                "拒绝启动：检测到 plc/embedded 方向的外部 MCP 服务已启用。"
+                "为防单点配置误连真机，确需启用请显式设置 GK_ALLOW_LIVE=1。"
             )
 
     def redacted_summary(self) -> dict:
@@ -147,6 +160,7 @@ class PlatformSettings:
             "mcp_strict_allowlist": self.mcp_strict_allowlist,
             "enable_renode_script": self.enable_renode_script,
             "allow_native_pio": self.allow_native_pio,
+            "export_allow_unverified": self.export_allow_unverified,
             "max_concurrent_api": self.max_concurrent_api,
             "max_concurrent_sse": self.max_concurrent_sse,
             "max_concurrent_runs": self.max_concurrent_runs,

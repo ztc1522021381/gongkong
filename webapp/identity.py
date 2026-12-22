@@ -236,6 +236,17 @@ def init_db() -> None:
             row_hash    TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit(tenant_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS audit_anchors (
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            archived_at      REAL NOT NULL,
+            end_audit_id     INTEGER NOT NULL,
+            end_row_hash     TEXT NOT NULL,
+            row_count        INTEGER NOT NULL,
+            archive_file     TEXT NOT NULL,
+            archive_sha256   TEXT NOT NULL,
+            prev_anchor_hash TEXT NOT NULL DEFAULT '',
+            anchor_hash      TEXT NOT NULL
+        );
         """)
         # 兼容旧库：补齐 audit 哈希链列
         cols = {r[1] for r in c.execute("PRAGMA table_info(audit)").fetchall()}
@@ -243,6 +254,14 @@ def init_db() -> None:
             c.execute("ALTER TABLE audit ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''")
         if "row_hash" not in cols:
             c.execute("ALTER TABLE audit ADD COLUMN row_hash TEXT NOT NULL DEFAULT ''")
+        try:
+            c.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_prev_hash"
+                " ON audit(prev_hash) WHERE prev_hash != ''"
+            )
+        except sqlite3.IntegrityError:
+            # 历史旧库若已存在并发分叉行，保留兼容不阻塞启动（新写入由文件锁 + BEGIN IMMEDIATE 串行化）
+            pass
         c.execute("INSERT OR IGNORE INTO tenants(tenant_id,name,created_at) VALUES(?,?,?)",
                   (DEFAULT_TENANT, "默认租户", time.time()))
         _INIT_DONE_FOR = db_key
@@ -404,32 +423,92 @@ def _audit_hash(prev_hash: str, tenant_id: str, user_id: str, direction: str,
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def audit(ctx: Context, action: str, target: str = "", detail: str = "",
-          direction: str = "") -> None:
-    """全平台一份追加表，带 tenant_id / direction 与 SHA-256 防篡改哈希链。"""
-    init_db()
+_AUDIT_FAIL_COUNT = 0
+_AUDIT_CHAIN_OK: bool = True
+
+
+def set_audit_chain_status(ok: bool) -> None:
+    global _AUDIT_CHAIN_OK
+    _AUDIT_CHAIN_OK = bool(ok)
+
+
+def audit_chain_status() -> bool:
+    return _AUDIT_CHAIN_OK
+
+
+def audit_in_tx(c: sqlite3.Connection, ctx: Context, action: str, target: str = "",
+                detail: str = "", direction: str = "") -> str:
+    """在调用方已持有的写锁与 SQLite 事务内追加一条哈希链审计记录（A-4）。
+
+    要求调用方已在 `with runtime.file_lock(DB_PATH.parent / "audit.lock"), _LOCK, _db() as c:`
+    或等效事务块内调用，避免不可重入锁死锁并确保业务状态与审计原子提交。
+    """
     now = time.time()
     det = (detail or "")[:2000]
     tgt = (target or "")[:200]
-    with _LOCK, _conn() as c:
-        last = c.execute("SELECT row_hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
-        prev_hash = str(last["row_hash"] or "") if last else ""
-        row_hash = _audit_hash(prev_hash, ctx.tenant_id, ctx.user_id, direction, action, tgt, det, now)
-        c.execute(
-            "INSERT INTO audit(tenant_id,user_id,direction,action,target,detail,created_at,prev_hash,row_hash)"
-            " VALUES(?,?,?,?,?,?,?,?,?)",
-            (ctx.tenant_id, ctx.user_id, direction, action, tgt, det, now, prev_hash, row_hash))
+    last = c.execute("SELECT row_hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
+    if last is not None and last["row_hash"]:
+        prev_hash = str(last["row_hash"])
+    else:
+        last_anchor = c.execute("SELECT end_row_hash FROM audit_anchors ORDER BY id DESC LIMIT 1").fetchone()
+        prev_hash = str(last_anchor["end_row_hash"] or "") if last_anchor else ""
+    row_hash = _audit_hash(prev_hash, ctx.tenant_id, ctx.user_id, direction, action, tgt, det, now)
+    c.execute(
+        "INSERT INTO audit(tenant_id,user_id,direction,action,target,detail,created_at,prev_hash,row_hash)"
+        " VALUES(?,?,?,?,?,?,?,?,?)",
+        (ctx.tenant_id, ctx.user_id, direction, action, tgt, det, now, prev_hash, row_hash),
+    )
+    return row_hash
+
+
+def audit(ctx: Context, action: str, target: str = "", detail: str = "",
+          direction: str = "") -> None:
+    """全平台一份追加表，跨进程文件锁 + BEGIN IMMEDIATE + SHA-256 防篡改哈希链（P0-4/P1-5/A6/A-4）。"""
+    import runtime as _rt
+
+    init_db()
+    lock_path = DB_PATH.parent / "audit.lock"
+    # 显式使用 _db() 确保连接及时 close，根除 WAL 句柄泄漏（A-4 / B-8）
+    with _rt.file_lock(lock_path), _LOCK, _db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        audit_in_tx(c, ctx, action, target, detail, direction)
 
 
 def verify_audit_chain() -> tuple[bool, int, str]:
-    """校验 audit 表哈希链完整性，返回 (ok, checked_rows, error_msg)。"""
+    """校验 audit_anchors（含归档文件 SHA-256）+ audit 热表哈希链完整性（P0-4/P1-8）。"""
     init_db()
-    with _conn() as c:
+    with _db() as c:
+        anchors = c.execute(
+            "SELECT id,end_audit_id,end_row_hash,row_count,archive_file,archive_sha256,prev_anchor_hash,anchor_hash"
+            " FROM audit_anchors ORDER BY id ASC"
+        ).fetchall()
         rows = c.execute(
             "SELECT id,tenant_id,user_id,direction,action,target,detail,created_at,prev_hash,row_hash"
             " FROM audit ORDER BY id ASC"
         ).fetchall()
-    prev = ""
+
+    prev_anchor = ""
+    chain_start = ""
+    for a in anchors:
+        if str(a["prev_anchor_hash"] or "") != prev_anchor:
+            return False, 0, f"audit_anchor id={a['id']} prev_anchor_hash mismatch"
+        expect_ah = hashlib.sha256(
+            f"{prev_anchor}|{a['end_audit_id']}|{a['end_row_hash']}|{a['archive_sha256']}|{a['row_count']}".encode("utf-8")
+        ).hexdigest()
+        if str(a["anchor_hash"] or "") != expect_ah:
+            return False, 0, f"audit_anchor id={a['id']} anchor_hash mismatch"
+        arch_p = Path(str(a["archive_file"]))
+        if arch_p.is_file():
+            h = hashlib.sha256()
+            with arch_p.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            if h.hexdigest() != str(a["archive_sha256"]):
+                return False, 0, f"audit_archive file tampered: {arch_p.name}"
+        prev_anchor = str(a["anchor_hash"])
+        chain_start = str(a["end_row_hash"] or "")
+
+    prev = chain_start
     checked = 0
     for r in rows:
         rh = str(r["row_hash"] or "")
@@ -452,7 +531,7 @@ def verify_audit_chain() -> tuple[bool, int, str]:
 def audit_rows(ctx: Context, limit: int = 100) -> list[dict]:
     """只返回本租户的审计记录。"""
     init_db()
-    with _conn() as c:
+    with _db() as c:
         rows = c.execute(
             "SELECT id,user_id,direction,action,target,detail,created_at FROM audit"
             " WHERE tenant_id=? ORDER BY created_at DESC LIMIT ?",
@@ -494,7 +573,7 @@ def self_check() -> dict:
         out["tenant_isolated"] = ctx2 is not None and ctx2.tenant_id == tid
         destroy_session(sid2)
         # 清理临时租户
-        with _LOCK, _conn() as c:
+        with _LOCK, _db() as c:
             for t in (tid, other):
                 c.execute("DELETE FROM sessions WHERE tenant_id=?", (t,))
                 c.execute("DELETE FROM users WHERE tenant_id=?", (t,))

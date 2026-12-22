@@ -134,6 +134,7 @@ def build_embedded_toolbox(
     mcp_manager: mcp_client.McpManager | None = None,
     bridge_cfg: dict[str, Any] | None = None,
     tenant_id: str = "default",
+    requested_by: str = "agent",
 ) -> ToolBox:
     """构造嵌入式方向完整 ToolBox：模拟器核心工具 + 可选桌面 CLI 桥 + 外部开源 MCP。"""
     root = Path(root_dir or ROOT)
@@ -294,20 +295,14 @@ def build_embedded_toolbox(
                     summary += f", Flash={fp['flash_bytes']}B, RAM={fp['ram_bytes']}B"
                 return ToolResult(ok, f"{summary}\n{log_txt[-3000:]}", {
                     "returncode": proc.returncode, **parsed, "project": str(proj),
+                    "flash_hint": "如需烧录真机，请使用产出固件(.axf/.hex/.bin)调用 cube_cli(action='cubeprog_flash') 经人工审批执行。",
                 })
             except subprocess.TimeoutExpired:
                 return ToolResult(False, f"Keil5 编译超过 {_CLI_TIMEOUT_S:.0f}s 未完成，已终止。")
             finally:
                 log_path.unlink(missing_ok=True)
 
-        def _keil_flash(uvprojx_path: str, target: str = "", probe_serial: str = "") -> ToolResult:
-            # 彻底禁用直接对 .uvprojx 烧录（N2：工程文件哈希不代表产出固件哈希）
-            return ToolResult(
-                False,
-                "安全限制：已禁止直接通过 .uvprojx 触发 Keil 下载（工程文件哈希无法绑定实际产出固件）。"
-                "请先用 keil_build 产出确切的 .axf/.hex/.bin 固件文件，再调用 cube_cli(action='cubeprog_flash', path=固件路径) 经私有快照审批烧录。",
-                {"status": "blocked_use_firmware_snapshot"},
-            )
+        # A-8：已彻底移除僵尸工具 keil_flash（N2：.uvprojx 哈希无法绑定实际产出固件，改为 keil_build + cubeprog_flash）
 
         def _cube_cli(
             action: str,
@@ -353,6 +348,7 @@ def build_embedded_toolbox(
                     probe_serial=ps,
                     load_addr=addr,
                     expected_chip_id=(expected_chip_id or "").strip(),
+                    requested_by=requested_by,
                 )
                 if not approved:
                     return ToolResult(
@@ -362,14 +358,14 @@ def build_embedded_toolbox(
                         + "）。请管理员在界面「烧录审批」面板或 /api/flash/approve 明确批准后再重试；模型无权自行确认烧录。",
                         {"status": "pending_approval", "approval": ticket},
                     )
-                lk = fa.probe_lock(ps)
+                lk = fa.probe_lock(ps, tenant_id=tenant_id)
                 if not lk.acquire(blocking=False):
-                    fa.record_result(ticket["id"], tenant_id, "agent", False, "探针并发锁定")
+                    fa.record_result(ticket["id"], tenant_id, requested_by, False, "探针并发锁定")
                     return ToolResult(False, f"探针 {ps or 'global-swd'} 正在执行其他烧录任务，已拒绝并发烧录。")
                 try:
                     exe = probe.get("cubeprog")
                     if not exe:
-                        fa.record_result(ticket["id"], tenant_id, "agent", False, "未找到 STM32_Programmer_CLI")
+                        fa.record_result(ticket["id"], tenant_id, requested_by, False, "未找到 STM32_Programmer_CLI")
                         return ToolResult(False, "未找到 STM32_Programmer_CLI。")
                     # 严格单参数列表传参（彻底禁止 .split() 拼接导致 CLI 选项注入，N1）
                     conn_args = ["port=SWD"]
@@ -384,7 +380,7 @@ def build_embedded_toolbox(
                     proc = _run_cli(cmd, snap_path.parent)
                     out = (proc.stdout or "") + (proc.stderr or "")
                     ok = proc.returncode == 0
-                    fa.record_result(ticket["id"], tenant_id, "agent", ok, f"exit={proc.returncode}")
+                    fa.record_result(ticket["id"], tenant_id, requested_by, ok, f"exit={proc.returncode}")
                     return ToolResult(ok, out[-3000:],
                                       {"returncode": proc.returncode, "approval_id": ticket["id"],
                                        "snapshot_sha256": ticket["file_sha256"]})
@@ -435,16 +431,11 @@ def build_embedded_toolbox(
                           {"type": "object", "properties": {
                               "path": {"type": "string"}, "content": {"type": "string"},
                           }, "required": ["path", "content"]}, _write_ext))
-        box.register(Tool("keil_build", "调用桌面 Keil5 (UV4.exe) 编译 .uvprojx 工程并返回结构化报错与 Flash/RAM 占用。",
+        box.register(Tool("keil_build", "调用桌面 Keil5 (UV4.exe) 编译 .uvprojx 工程并返回结构化报错与 Flash/RAM 占用（如需烧录请使用产出固件调用 cube_cli(action='cubeprog_flash')）。",
                           {"type": "object", "properties": {
                               "uvprojx_path": {"type": "string"}, "target": {"type": "string"}, "rebuild": {"type": "boolean"},
                           }, "required": ["uvprojx_path"]}, _keil_build))
-        box.register(Tool("keil_flash", "请求 Keil5 (UV4.exe -f) 烧录工程到真机（需管理员在服务端审批单上一次性批准，模型无权自确认）。",
-                          {"type": "object", "properties": {
-                              "uvprojx_path": {"type": "string"},
-                              "target": {"type": "string"},
-                              "probe_serial": {"type": "string", "description": "可选：绑定的调试探针序列号"},
-                          }, "required": ["uvprojx_path"]}, _keil_flash))
+        # A-8：已下架永远返回失败的僵尸工具 keil_flash，避免模型空耗调用轮次
         box.register(Tool("cube_cli", "调用 STM32Cube 工具链：probe_info / cubemx_gen / cubeide_build / cubeprog_flash（烧录只读私有快照并走服务端人工审批单）。",
                           {"type": "object", "properties": {
                               "action": {"type": "string", "enum": ["probe_info", "cubemx_gen", "cubeide_build", "cubeprog_flash"]},
@@ -459,7 +450,12 @@ def build_embedded_toolbox(
         for mt in mcp_manager.mounted.values():
             def _make_fn(ename: str):
                 def _call(**kwargs) -> ToolResult:
-                    res = mcp_manager.call(ename, kwargs)
+                    res = mcp_manager.call(
+                        ename,
+                        kwargs,
+                        tenant_id=tenant_id or "default",
+                        requested_by=requested_by or "agent",
+                    )
                     return ToolResult(bool(res.get("ok")), str(res.get("text") or ""),
                                       {"mcp_tool": ename, "raw": res.get("raw")})
                 return _call

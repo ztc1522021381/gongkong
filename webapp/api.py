@@ -124,6 +124,7 @@ def auth_status(params: dict | None = None, ctx=None) -> dict:
         "scope": scope,
         "role": I.normalize_role(getattr(eff_ctx, "role", I.ROLE_USER)),
         "can_switch_role": I.role_switch_enabled() and not req_login,
+        "audit_chain_ok": I.audit_chain_status(),
     }
 
 
@@ -451,8 +452,9 @@ def run_ticket(body: dict | None = None) -> dict:
 
 
 def run_cancel(body: dict | None = None) -> dict:
-    """手动停止当前会话正在运行的 Agent。"""
-    cancelled = state.cancel_active_run(_sid(body))
+    """手动停止当前身份会话正在运行的 Agent（A-9：绑定租户与用户身份）。"""
+    ctx = _ctx(body)
+    cancelled = state.cancel_active_run(_sid(body), ctx=ctx)
     return {"ok": True, "cancelled": cancelled}
 
 
@@ -934,29 +936,43 @@ def code_action(act: str, body: dict, ctx=None) -> dict:
 
 
 def export_tia_scl(body: dict) -> dict:
-    """将项目 ST 源码导出为西门子博图 TIA Portal `.scl`（未通过验收时仅允许草稿标记导出）。"""
+    """将项目 ST 源码导出为西门子博图 TIA Portal `.scl`（P0-1/A-2：闸门下沉到导出器、仅管理员、三指纹审计）。"""
     from exporters import tia_scl
 
     from . import identity as I
+    from . import settings as _settings
     from . import store
 
     pid = _pid(body.get("id") or body.get("task"))
     ctx = _ctx(body)
+    if I.normalize_role(getattr(ctx, "role", I.ROLE_USER)) != I.ROLE_ADMIN:
+        raise PermissionError("当前为普通用户，无权导出西门子 TIA .scl 工程文件（单机自用请加 --admin 启动）")
     src = registry.agent_source(pid) if body.get("use_candidate") else registry.load_source(pid)
     if src is None:
         raise FileNotFoundError("没有可导出的源码")
-    pkg = store.latest_acceptance(ctx, pid)
-    verdict = (pkg or {}).get("verdict") or "undetermined"
-    run_id = (pkg or {}).get("run_id")
-    require_verified = bool(body.get("require_verified", False))
-    res = tia_scl.export_to_scl(
-        src,
-        project_id=pid,
-        verdict=verdict,
-        acceptance_run_id=run_id,
-        require_verified=require_verified,
+    pkg = store.latest_acceptance(ctx, pid, verify_hash=True)
+    # A-10：统一从 PlatformSettings 读取 GK_EXPORT_ALLOW_UNVERIFIED
+    cur_cfg = _settings.PlatformSettings.from_env()
+    allow_draft = bool(body.get("allow_draft")) and bool(cur_cfg.export_allow_unverified)
+    try:
+        res = tia_scl.export_to_scl(
+            src,
+            project_id=pid,
+            acceptance_pkg=pkg,
+            tenant_id=ctx.tenant_id,
+            require_verified=not allow_draft,
+        )
+    except PermissionError as exc:
+        I.audit(ctx, "export_tia_scl_denied", pid, f"reason={str(exc)[:200]}")
+        return {"error": str(exc), "conflict": True}
+    I.audit(
+        ctx,
+        "export_tia_scl",
+        pid,
+        f"verified={res['verified']} file={res['filename']} "
+        f"source_sha256={res['source_sha256']} acceptance_run_id={res['acceptance_run_id'] or ''} "
+        f"content_sha256={res['acceptance_content_sha256'] or ''}",
     )
-    I.audit(ctx, "export_tia_scl", pid, f"verified={res['verified']} file={res['filename']}")
     return res
 
 
@@ -1065,6 +1081,7 @@ ADMIN_POST = frozenset({
     "/api/code/accept",
     "/api/code/rollback",
     "/api/code/restore",
+    "/api/export/tia_scl",
     "/api/faults/clear",
     "/api/tune/start",
     "/api/tune/reset",

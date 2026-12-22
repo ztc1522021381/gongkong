@@ -31,13 +31,13 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest ruff pip-audit cyclonedx-bom
+          pip install --require-hashes -r requirements.lock
+          pip install pytest ruff pip-audit cyclonedx-bom
 
       - name: Lint (syntax & critical security/bug rules)
         run: ruff check .
 
-      - name: Dependency audit & SBOM generation
-        continue-on-error: true
+      - name: Dependency audit (blocking) & SBOM generation
         run: |
           pip-audit -r requirements.txt
           cyclonedx-py environment --output-format json -o sbom.cdx.json
@@ -119,10 +119,13 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest ruff
+          pip install --require-hashes -r requirements.lock
+          pip install pytest ruff
 
-      - name: Lint (Windows)
-        run: ruff check .
+      - name: Lint & governance (Windows)
+        run: |
+          ruff check .
+          python tools/check_governance.py
 
       - name: Verify plc.exe is a real file with pinned SHA-256
         env:
@@ -155,7 +158,8 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest
+          pip install --require-hashes -r requirements.lock
+          pip install pytest
 
       - name: Download RuSTy linux build (v1.0.8, same version as Windows)
         run: |

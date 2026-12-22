@@ -226,6 +226,17 @@ def agent_source(pid: str) -> str | None:
     return _read(p) if p.exists() else None
 
 
+def verify_acceptance_gate(
+    pid: str,
+    cand: str,
+    pkg: dict | None,
+    *,
+    tenant_id: str | None = None,
+) -> None:
+    """公共验收闸门（供接受候选版与正式导出共用，P0-1 / A2）。"""
+    _verify_acceptance_gate(pid, cand, pkg, tenant_id=tenant_id)
+
+
 def _verify_acceptance_gate(
     pid: str,
     cand: str,
@@ -278,6 +289,7 @@ def _verify_acceptance_gate(
     tid = (tenant_id or "default").strip() or "default"
     for root in disk_roots:
         cands = [
+            Path(root) / "out" / "tenants" / tid / "acceptance" / run_id / "acceptance.json",
             Path(root) / "out" / "tenants" / tid / "runs" / run_id / "acceptance.json",
             Path(root) / "out" / "runs" / run_id / "acceptance.json",
         ]

@@ -28,29 +28,40 @@ _JOBS: dict[tuple[str, str], dict] = {}
 JOBS_LOCK = threading.Lock()
 # 单机/演示模式下的会话角色（admin / user），按 session_id 隔离
 _SESSION_ROLES: dict[str, str] = {}
-# 运行中的 Agent Future（按 session_id 记录，便于手动停止）
-_ACTIVE_RUNS: dict[str, object] = {}
+# 运行中的 Agent Future（A-9：键为 (tenant_id, user_id, session_id)，防跨用户取消他人运行）
+_ACTIVE_RUNS: dict[tuple[str, str, str], object] = {}
 
 _STATE_LOCK = threading.Lock()
 
 
-def set_active_run(session_id: str | None, fut: object) -> None:
+def _run_key(session_id: str | None, ctx: object | None = None) -> tuple[str, str, str]:
     sid = (session_id or "").strip() or "local"
+    if ctx is None:
+        return ("default", "anonymous", sid)
+    tid = str(getattr(ctx, "tenant_id", "default") or "default").strip() or "default"
+    uid = str(getattr(ctx, "user_id", "anonymous") or "anonymous").strip() or "anonymous"
+    if not getattr(ctx, "is_anonymous", True) and getattr(ctx, "session_id", ""):
+        sid = str(ctx.session_id).strip() or sid
+    return (tid, uid, sid)
+
+
+def set_active_run(session_id: str | None, fut: object, ctx: object | None = None) -> None:
+    key = _run_key(session_id, ctx)
     with _STATE_LOCK:
-        _ACTIVE_RUNS[sid] = fut
+        _ACTIVE_RUNS[key] = fut
 
 
-def clear_active_run(session_id: str | None, fut: object | None = None) -> None:
-    sid = (session_id or "").strip() or "local"
+def clear_active_run(session_id: str | None, fut: object | None = None, ctx: object | None = None) -> None:
+    key = _run_key(session_id, ctx)
     with _STATE_LOCK:
-        if fut is None or _ACTIVE_RUNS.get(sid) is fut:
-            _ACTIVE_RUNS.pop(sid, None)
+        if fut is None or _ACTIVE_RUNS.get(key) is fut:
+            _ACTIVE_RUNS.pop(key, None)
 
 
-def cancel_active_run(session_id: str | None) -> bool:
-    sid = (session_id or "").strip() or "local"
+def cancel_active_run(session_id: str | None, ctx: object | None = None) -> bool:
+    key = _run_key(session_id, ctx)
     with _STATE_LOCK:
-        fut = _ACTIVE_RUNS.get(sid)
+        fut = _ACTIVE_RUNS.get(key)
     if fut is not None and hasattr(fut, "cancel"):
         return bool(fut.cancel())
     return False

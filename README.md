@@ -171,7 +171,7 @@ else:                                                     UNDETERMINED
 
 ```json
 {
-  "acceptance_version": 2,
+  "acceptance_version": 3,
   "run_id": "20261205T001852Z-q2-a3f1",
   "project_id": "q2",
   "verdict": "undetermined",
@@ -591,9 +591,11 @@ gongkong/
 ### 实测数字
 
 ```
-pytest                    319 passed
+pytest                    547 passed
+ruff check .              All checks passed
+tools/check_governance.py OK (11 entry points, 206 inventoried tools, 70 py files)
 selftest.py               12/12 通过（编译器 sha256=26b8a0f8…）
-test_bridge.py            7/7 通过
+test_bridge.py            8/8 通过
 tools/check_cases.py      22 条用例全绿 · 变异 62/217 · 19 条联锁全覆盖
 tools/check_undetermined.py  4 个项目全部 undetermined，工具文案无「仿真通过」
 tools/e2e_check.py        12/12 通过（Host 白名单 / 三道写校验 / ticket 单次使用 / 接受闸门 / 审计）
@@ -661,3 +663,6 @@ MIT，见 [LICENSE](LICENSE)。
 | 2026-12-06 | v16 阶段 3-C | **嵌入式方向包**：需求四态 + 三态验收器（PlatformIO/cpptchek/Renode/Unity）；修掉两个空真漏洞（零需求判通过、已抓到的失败被稀释成未判定）；`pio check` 补扫 `lib/`（原本只扫 `src/`，漏掉被测代码） |
 | 2026-12-06 | v16 阶段 3-D | **嵌入式金样例**：gpio_blink / uart_echo / timer_irq（22 测试、6 需求全覆盖）+ 5 种破坏的负向验证全部被抓 |
 | 2026-12-06 | v16 阶段 3-E | **Renode 接入**：真实 ARM 固件端到端（PlatformIO 编 ELF → Renode 加载 STM32F4 → 读外设寄存器）；67 个外设实例、外设名解析、缺模型判未判定 |
+| 2026-12-21 | v17.2 | **安全加固与治理基线**：`policy.py` / `runtime.py` / `settings.py` / `retention.py` 闭环；代理 token 回环约束与插件 `PLC_LAB_SAVE_ROOT`；`requirements.lock` 哈希锁定与 `ruff` CI 门禁；`tools/check_governance.py` 入口/清单元数据/AST 红线校验 |
+| 2026-12-22 | v17.3 | **目标路由与导出**：`(direction, target)` 自动路由外部 MCP、MCP 高危动作审批 UI、西门子 TIA `.scl` 导出器；实时探测本机 6 个 MCP 合并 206 条工具治理清单 |
+| 2026-12-22 | v17.4 | **严谨复审全量收口（547 passed）**：SCL 导出闸门下沉至导出器并绑定落盘验收包+哈希；MCP 审批模型路径可达+运行时消费清单 `declared_effects`+中文危险词；`valid_target` fail-closed + `GK_ALLOW_LIVE=1` 覆盖通配方向；审计链跨进程锁+`BEGIN IMMEDIATE`+归档锚点+同事务审计+幂等归档；跨进程探针锁、移除僵尸 `keil_flash`、会话取消强绑定身份、Windows Job Object `CREATE_SUSPENDED`、HTTP MCP 连接对端 IP 校验、逐规则金样例快照（`acceptance_version: 3`） |

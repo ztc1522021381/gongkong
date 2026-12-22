@@ -105,12 +105,26 @@ def get_run(ctx: I.Context, run_id: str) -> dict | None:
     return d
 
 
-# ------------------------------------------------------------ 验收包 -------
+# ------------------------------------------------------------ 验收包（证据层，独立于 runs 临时目录） -------
 def acceptance_dir(ctx: I.Context, run_id: str) -> Path:
-    """验收包落盘位置（按租户分）。"""
-    p = tenant_path(ctx, "runs", run_id)
+    """验收包落盘位置（P1-6/A3：证据层独立于 runs 临时目录，避免被保留期误删）。"""
+    p = tenant_path(ctx, "acceptance", run_id)
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def verify_acceptance_integrity(pkg: dict | None) -> bool:
+    """校验验收包整包 content_sha256 完整性。"""
+    import verdict as V
+
+    if not isinstance(pkg, dict):
+        return False
+    want = pkg.get("content_sha256")
+    if not isinstance(want, str) or len(want) != 64:
+        return False
+    body = {k: val for k, val in pkg.items() if k != "content_sha256" and not str(k).startswith("_")}
+    calc = V.sha256_text(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str))
+    return want == calc
 
 
 def write_acceptance(ctx: I.Context, run_id: str, pkg: dict) -> Path:
@@ -127,40 +141,45 @@ def write_acceptance(ctx: I.Context, run_id: str, pkg: dict) -> Path:
     return p
 
 
-def read_acceptance(ctx: I.Context, run_id: str) -> dict | None:
-    p = tenant_path(ctx, "runs", run_id, "acceptance.json")
-    if not p.is_file():
-        return None
-    try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return None
+def read_acceptance(ctx: I.Context, run_id: str, *, verify_hash: bool = False) -> dict | None:
+    """读单条验收包：优先读新证据层 acceptance/，兼容读取旧 runs/ 目录。"""
+    cands = (
+        tenant_path(ctx, "acceptance", run_id, "acceptance.json"),
+        tenant_path(ctx, "runs", run_id, "acceptance.json"),
+    )
+    for p in cands:
+        if not p.is_file():
+            continue
+        try:
+            pkg = json.loads(p.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return None
+        if verify_hash and not verify_acceptance_integrity(pkg):
+            return None
+        return pkg
+    return None
 
 
-def latest_acceptance(ctx: I.Context, project_id: str | None = None) -> dict | None:
-    """本租户最近一次验收包。
-
-    排序键的坑：finished_at 可能是 float（秒）、ISO 字符串（+0800）、或缺失。
-    早期实现用 float() 硬转，ISO 字符串会失败退回到目录名时间戳，
-    结果是「时间上更早但目录名更晚」的包被误当成最新。
-    这里三种都解析成 epoch 秒，解析不了才按 0 排。
-    只看本租户 —— 别人的验收包不能当自己的验收依据。
-    """
-    base = tenant_root(ctx) / "runs"
-    if not base.is_dir():
-        return None
+def latest_acceptance(ctx: I.Context, project_id: str | None = None, *, verify_hash: bool = False) -> dict | None:
+    """本租户最近一次验收包（扫描新证据层 acceptance/ 与旧 runs/ 兼容目录）。"""
     best: tuple[float, dict] | None = None
-    for d in base.iterdir():
-        if not d.is_dir():
+    seen_ids: set[str] = set()
+    for folder in ("acceptance", "runs"):
+        base = tenant_root(ctx) / folder
+        if not base.is_dir():
             continue
-        pkg = read_acceptance(ctx, d.name)
-        if not pkg:
-            continue
-        if project_id and pkg.get("project_id") != project_id:
-            continue
-        ts = _accept_ts(pkg, d.name)
-        if best is None or ts > best[0]:
-            best = (ts, pkg)
+        for d in base.iterdir():
+            if not d.is_dir() or d.name in seen_ids:
+                continue
+            pkg = read_acceptance(ctx, d.name, verify_hash=verify_hash)
+            if not pkg:
+                continue
+            seen_ids.add(d.name)
+            if project_id and pkg.get("project_id") != project_id:
+                continue
+            ts = _accept_ts(pkg, d.name)
+            if best is None or ts > best[0]:
+                best = (ts, pkg)
     return best[1] if best else None
 
 
@@ -221,11 +240,13 @@ def artifacts_dir(ctx: I.Context, run_id: str) -> Path:
 
 def write_artifact(ctx: I.Context, run_id: str, result: dict) -> dict:
     """产物落盘（按租户 + run 分目录）。返回元信息。"""
+    from io_util import atomic_write_text
+
     d = artifacts_dir(ctx, run_id)
     n = len(list(d.glob("*.json"))) + 1
     name = f"{n:03d}-{result.get('type', 'unknown')}.json"
     p = d / name
-    p.write_text(json.dumps(result, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    atomic_write_text(p, json.dumps(result, ensure_ascii=False, indent=2, default=str))
     return {
         "type": result.get("type", ""),
         "title": result.get("title", ""),

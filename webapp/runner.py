@@ -387,6 +387,7 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
             box = _emb_bridge.build_embedded_toolbox(
                 work_dir, root_dir=ROOT, mcp_manager=mcp_mgr, bridge_cfg=bridge_cfg,
                 tenant_id=tid or "default",
+                requested_by=getattr(ctx, "user_id", "agent"),
             )
         else:
             # 显式传入编译器路径：缺编译器时不阻塞 ToolBox 初始化，收尾统一写未判定验收包
@@ -395,7 +396,12 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
                 for mt in mcp_mgr.mounted.values():
                     def _mk_mcp_fn(ename: str):
                         def _fn(**kwargs) -> ToolResult:
-                            res = mcp_mgr.call(ename, kwargs)
+                            res = mcp_mgr.call(
+                                ename,
+                                kwargs,
+                                tenant_id=tid or "default",
+                                requested_by=getattr(ctx, "user_id", "agent"),
+                            )
                             return ToolResult(bool(res.get("ok")), str(res.get("text") or ""),
                                               {"mcp_tool": ename, "raw": res.get("raw")})
                         return _fn
@@ -471,7 +477,7 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
         )
 
         fut = asyncio.run_coroutine_threadsafe(main(), LOOP)
-        state.set_active_run(session_id, fut)
+        state.set_active_run(session_id, fut, ctx=ctx)
         timed_out = False
         try:
             text = fut.result(timeout=run_timeout)
@@ -488,7 +494,7 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
             fut.cancel()
             raise exc
         finally:
-            state.clear_active_run(session_id, fut)
+            state.clear_active_run(session_id, fut, ctx=ctx)
         ag = stats.get("ag")
         box = stats.get("box")
         secs = round(time.time() - started, 1)

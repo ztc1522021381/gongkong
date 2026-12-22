@@ -120,6 +120,7 @@ COMSOL_MCP_PRESETS: list[dict[str, Any]] = [
         "command": sys.executable,
         "args": ["tools/comsol_mcp_server.py"],
         "direction": "*",
+        "targets": ["offline"],
         "timeout_s": 600,
         "description": "内置零端口 stdio COMSOL MCP：支持 SolidWorks/STEP 导入、Named Selection 与边界条件调试、气隙/局部网格剖分质量检查、求解与求值。",
     },
@@ -180,6 +181,7 @@ class McpServerConfig:
     allowed_tools: list[str] = field(default_factory=list)
     blocked_tools: list[str] = field(default_factory=list)
     required_env: list[str] = field(default_factory=list)
+    allow_private: bool = False
     description: str = ""
     repo: str = ""
 
@@ -203,6 +205,7 @@ class McpServerConfig:
             allowed_tools=[str(x) for x in (raw.get("allowed_tools") or []) if str(x).strip()],
             blocked_tools=[str(x) for x in (raw.get("blocked_tools") or []) if str(x).strip()],
             required_env=[str(x) for x in (raw.get("required_env") or []) if str(x).strip()],
+            allow_private=_safe_bool(raw.get("allow_private", False)),
             description=str(raw.get("description") or ""),
             repo=str(raw.get("repo") or ""),
         )
@@ -225,17 +228,19 @@ class McpServerConfig:
             "allowed_tools": list(self.allowed_tools),
             "blocked_tools": list(self.blocked_tools),
             "required_env": list(self.required_env),
+            "allow_private": self.allow_private,
             "description": self.description,
             "repo": self.repo,
         }
 
     def matches_target(self, direction_id: str, target_id: str | None = None) -> bool:
-        """按 (direction, target) 精确匹配 MCP 服务。
+        """按 (direction, target) 精确匹配 MCP 服务（P0-3：空 targets 默认 fail-closed）。
 
         - direction 必须为目标方向或 '*'
-        - 当 target_id == 'offline' 时，不自动挂载任何绑定 PLC/嵌入式真机或厂商软件的 MCP
-          （仅保留方向为 '*' 的纯离线辅助仿真服务，如 COMSOL）
-        - 当指定具体 target_id（如 'siemens-tia'）时，仅挂载 targets 为空、含 '*' 或显式包含 target_id 的服务
+        - 当 target_id == 'offline' 时，仅保留方向为 '*' 的纯离线辅助仿真服务（如 COMSOL）
+        - 当指定具体 target_id（如 'siemens-tia'）时：
+          - 空 targets → 拒绝挂载（fail-closed，防止未声明服务混入）
+          - 显式 targets=['*'] 或包含 target_id → 允许挂载
         """
         did = (direction_id or "plc").strip().lower()
         if not self.enabled or self.direction not in (did, "*"):
@@ -245,17 +250,19 @@ class McpServerConfig:
             return True
         if tid == "offline":
             return self.direction == "*" and (not self.targets or "offline" in self.targets or "*" in self.targets)
-        if not self.targets or "*" in self.targets:
-            return True
-        return tid in self.targets
+        if not self.targets:
+            return False
+        return "*" in self.targets or tid in self.targets
 
     def tool_effects(self, tool_name: str, description: str = "") -> list[str]:
         import policy as _pol
 
+        declared = lookup_declared_effects(self.id, tool_name)
         return _pol.classify_tool_effects(
             tool_name,
             description,
             direction="comsol_builtin" if self.id.lower().startswith("comsol") else self.direction,
+            declared_effects=declared,
         )
 
     def tool_needs_approval(self, tool_name: str, description: str = "") -> bool:
@@ -264,6 +271,7 @@ class McpServerConfig:
         return _pol.requires_approval(self.tool_effects(tool_name, description))
 
     def tool_permitted(self, tool_name: str, description: str = "") -> bool:
+        """是否可**免审批直接执行**（高危/未知工具即使在 allowed_tools 里也返回 False）。"""
         import policy as _pol
 
         if _pol.is_forbidden_tool(tool_name):
@@ -278,6 +286,19 @@ class McpServerConfig:
             return tool_name in self.allowed_tools
         # 未显式配置 allowed_tools 时：严格默认拒绝！仅自动放行纯只读工具（M12/N6）
         return _pol.is_effect_auto_allowed(effects)
+
+    def tool_mountable(self, tool_name: str, description: str = "") -> bool:
+        """是否可挂载进工具箱（P0-2：显式 allowlist 的高危工具挂载后在 call() 拦截建审批单）。"""
+        import policy as _pol
+
+        if _pol.is_forbidden_tool(tool_name):
+            return False
+        if tool_name in self.blocked_tools:
+            return False
+        if self.tool_permitted(tool_name, description):
+            return True
+        # 只有显式列在 allowed_tools 里的高危/未知工具才挂载（供 call() 触发审批流，未批准一律 no-op）
+        return bool(self.allowed_tools and tool_name in self.allowed_tools)
 
 
 # ---------------- 本机 STM32 / Keil / Cube 工具链探测 ----------------
@@ -755,6 +776,52 @@ def save_bridge_config(root: Path, data: dict[str, Any], tenant_id: str | None =
     return merged
 
 
+_INVENTORY_CACHE: tuple[float, dict[tuple[str, str], list[str]]] = (0.0, {})
+
+
+def lookup_declared_effects(server_id: str, tool_name: str) -> list[str] | None:
+    """读取 tools/mcp_tool_inventory.json 作为运行时 declared_effects 单一事实来源（A-1）。"""
+    global _INVENTORY_CACHE
+    inv_path = Path(__file__).resolve().parent / "tools" / "mcp_tool_inventory.json"
+    if not inv_path.is_file():
+        return None
+    try:
+        mt = inv_path.stat().st_mtime
+        if _INVENTORY_CACHE[0] != mt:
+            raw = json.loads(inv_path.read_text(encoding="utf-8"))
+            mapping: dict[tuple[str, str], list[str]] = {}
+            for row in raw.get("tools") or []:
+                srv = str(row.get("server") or "").strip().lower()
+                nm = str(row.get("name") or "").strip().lower()
+                effs = [str(e).strip() for e in (row.get("effects") or []) if str(e).strip()]
+                if srv and nm and effs:
+                    mapping[(srv, nm)] = effs
+            _INVENTORY_CACHE = (mt, mapping)
+        else:
+            mapping = _INVENTORY_CACHE[1]
+    except (OSError, json.JSONDecodeError):
+        return None
+    srv_l = (server_id or "").strip().lower()
+    nm_l = (tool_name or "").strip().lower()
+    hit = mapping.get((srv_l, nm_l))
+    if hit is not None:
+        return list(hit)
+    if srv_l.startswith("comsol"):
+        return list(mapping["comsol-stdio-mcp", nm_l]) if ("comsol-stdio-mcp", nm_l) in mapping else None
+    return None
+
+
+def _warn_empty_targets(servers: list[McpServerConfig]) -> list[McpServerConfig]:
+    """B-7：对已启用但未声明 targets 的旧配置打印显式告警（保持 fail-closed，不自动放宽为 '*'）。"""
+    for cfg in servers:
+        if cfg.enabled and cfg.direction != "*" and not cfg.targets:
+            sys.stderr.write(
+                f"[mcp] 警告：服务 {cfg.id!r} (direction={cfg.direction}) 未声明 targets，"
+                "按 fail-closed 策略不会挂载到任何具体真机 target；请在 config/mcp.json 显式配置 targets。\n"
+            )
+    return servers
+
+
 def load_mcp_servers(root: Path, tenant_id: str | None = None) -> list[McpServerConfig]:
     p = mcp_config_path(root, tenant_id)
     if not p.exists():
@@ -770,16 +837,16 @@ def load_mcp_servers(root: Path, tenant_id: str | None = None) -> list[McpServer
         for k, v in items.items():
             if isinstance(v, dict):
                 out.append(McpServerConfig.from_dict({"id": k, **v}))
-        return out
+        return _warn_empty_targets(out)
     if isinstance(raw, dict) and isinstance(raw.get("mcpServers"), dict):
         out = []
         for k, v in raw["mcpServers"].items():
             if isinstance(v, dict):
                 out.append(McpServerConfig.from_dict({"id": k, "enabled": True, **v}))
-        return out
+        return _warn_empty_targets(out)
     if not isinstance(items, list):
         return []
-    return [McpServerConfig.from_dict(x) for x in items if isinstance(x, dict)]
+    return _warn_empty_targets([McpServerConfig.from_dict(x) for x in items if isinstance(x, dict)])
 
 
 def save_mcp_servers(
@@ -1061,23 +1128,48 @@ class McpHttpClient:
 
     def _post(self, body: dict[str, Any]) -> dict[str, Any] | None:
         import ipaddress
+        import socket
         from urllib.parse import urlparse
 
         parsed = urlparse(self.cfg.url)
         scheme = (parsed.scheme or "").lower()
         host = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port or (443 if scheme == "https" else 80)
         if scheme not in ("http", "https"):
             raise McpError(f"HTTP MCP {self.cfg.id} 仅允许 http/https 协议：{self.cfg.url!r}")
         if host in _METADATA_HOSTNAMES:
             raise McpError(f"HTTP MCP {self.cfg.id} 禁止访问云元数据主机：{host!r}")
+        literal_loopback = host in ("127.0.0.1", "localhost", "::1")
+        pinned_ips: set[str] | None = None
         if host:
             try:
                 ip = ipaddress.ip_address(host)
                 if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
                     raise McpError(f"HTTP MCP {self.cfg.id} 禁止访问链路本地/未指定地址：{host!r}")
+                if ip.is_private and not literal_loopback and not self.cfg.allow_private:
+                    raise McpError(f"HTTP MCP {self.cfg.id} 禁止访问私网地址：{host!r}（确需内网请设 allow_private: true）")
+                pinned_ips = {str(ip)}
             except ValueError:
-                pass
-        if scheme == "http" and host not in ("127.0.0.1", "localhost", "::1") and self.cfg.headers:
+                # P1-9 + B-4：域名先做 DNS 解析并逐 IP 校验，连接阶段核对实际对端 IP（防 DNS rebinding TOCTOU）
+                if not literal_loopback:
+                    try:
+                        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+                    except OSError as exc:
+                        raise McpError(f"HTTP MCP {self.cfg.id} 域名解析失败 {host!r}：{exc}") from exc
+                    validated: set[str] = set()
+                    for info in infos:
+                        ip_str = info[4][0]
+                        rip = ipaddress.ip_address(ip_str)
+                        if rip.is_link_local or rip.is_unspecified or rip.is_multicast:
+                            raise McpError(f"HTTP MCP {self.cfg.id} 域名 {host!r} 解析到禁止地址 {ip_str}") from None
+                        if (rip.is_loopback or rip.is_private) and not self.cfg.allow_private:
+                            raise McpError(
+                                f"HTTP MCP {self.cfg.id} 域名 {host!r} 解析到内网/回环地址 {ip_str}"
+                                "（确需内网请设 allow_private: true）"
+                            ) from None
+                        validated.add(str(rip))
+                    pinned_ips = validated
+        if scheme == "http" and not literal_loopback and self.cfg.headers:
             raise McpError(f"HTTP MCP {self.cfg.id} 禁止通过明文 HTTP 向非本机发送认证头：{host!r}")
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
         headers = {
@@ -1088,13 +1180,57 @@ class McpHttpClient:
         if self._session_id:
             headers["Mcp-Session-Id"] = self._session_id
 
+        cfg_id = self.cfg.id
+        allow_priv = self.cfg.allow_private
+
+        def _verify_peer_sock(sock) -> None:
+            if sock is None or literal_loopback:
+                return
+            peer_ip_raw = sock.getpeername()[0]
+            pip = ipaddress.ip_address(peer_ip_raw)
+            if pip.is_link_local or pip.is_unspecified or pip.is_multicast:
+                sock.close()
+                raise McpError(f"HTTP MCP {cfg_id} 连接对端落入禁止地址：{peer_ip_raw}")
+            if (pip.is_loopback or pip.is_private) and not allow_priv:
+                sock.close()
+                raise McpError(f"HTTP MCP {cfg_id} 连接对端落入私网/回环地址：{peer_ip_raw}")
+            if pinned_ips and str(pip) not in pinned_ips:
+                sock.close()
+                raise McpError(f"HTTP MCP {cfg_id} 检测到 DNS rebinding（对端 {peer_ip_raw} 不在预校验集合内）")
+
+        import http.client as _hc
+
+        class _PinnedHTTPConn(_hc.HTTPConnection):
+            def connect(self):
+                super().connect()
+                _verify_peer_sock(self.sock)
+
+        class _PinnedHTTPSConn(_hc.HTTPSConnection):
+            def connect(self):
+                # 先校验 TCP 对端 IP 再完成 TLS 握手，防止向重绑定地址发起握手或发送数据
+                sock = self._create_connection((self.host, self.port), self.timeout, self.source_address)
+                _verify_peer_sock(sock)
+                if self._tunnel_host:
+                    self.sock = sock
+                    self._tunnel()
+                server_hostname = self.host if getattr(self._context, "check_hostname", False) else None
+                self.sock = self._context.wrap_socket(sock, server_hostname=server_hostname)
+
+        class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+            def http_open(self, req):
+                return self.do_open(_PinnedHTTPConn, req)
+
+        class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+            def https_open(self, req):
+                return self.do_open(_PinnedHTTPSConn, req, context=self._context)
+
         class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, req, fp, code, msg, hdrs, newurl):  # noqa: ARG002
                 raise urllib.error.HTTPError(
                     req.full_url, code, f"禁止 HTTP 重定向（防止凭据外泄或 SSRF）: {newurl}", hdrs, fp
                 )
 
-        opener = urllib.request.build_opener(_NoRedirectHandler())
+        opener = urllib.request.build_opener(_PinnedHTTPHandler(), _PinnedHTTPSHandler(), _NoRedirectHandler())
         req = urllib.request.Request(self.cfg.url, data=raw, headers=headers, method="POST")
         try:
             with opener.open(req, timeout=self.cfg.timeout_s) as resp:
@@ -1216,7 +1352,7 @@ class McpManager:
                 for t in client.list_tools():
                     rname = str(t["name"])
                     rdesc = str(t.get("description") or "")
-                    if not cfg.tool_permitted(rname, rdesc):
+                    if not cfg.tool_mountable(rname, rdesc):
                         continue
                     ename = make_exposed_name(cfg.id, rname)
                     if ename in self.mounted:
