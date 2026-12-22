@@ -102,7 +102,20 @@ def compiler_status(path: Path) -> dict:
     if size < MIN_REAL_BYTES:
         return {"ok": False, "reason": "too_small", "pointer": False, "sha256": None,
                 "path": str(p), "size": size}
-    cache_key = (str(p.resolve()), size, mtime_ns)
+    # 缓存键纳入采样指纹（头/中/尾各 64KB），防同大小同 mtime 替换攻击
+    sample_h = hashlib.sha256()
+    try:
+        with p.open("rb") as fh:
+            sample_h.update(fh.read(65536))
+            if size > 131072:
+                fh.seek(size // 2)
+                sample_h.update(fh.read(65536))
+                fh.seek(max(0, size - 65536))
+                sample_h.update(fh.read(65536))
+    except OSError as e:
+        return {"ok": False, "reason": "unreadable", "pointer": False, "sha256": None,
+                "path": str(p), "error": str(e)[:200]}
+    cache_key = (str(p.resolve()), size, mtime_ns, sample_h.hexdigest())
     digest = _HASH_CACHE.get(cache_key)
     if digest is None:
         h = hashlib.sha256()
@@ -117,7 +130,14 @@ def compiler_status(path: Path) -> dict:
         _HASH_CACHE[cache_key] = digest
     import os
 
-    expected = (os.environ.get("GK_COMPILER_SHA256") or "").strip().lower()
+    if sys.platform.startswith("linux"):
+        expected = (os.environ.get("GK_LINUX_PLC_SHA256") or os.environ.get("GK_COMPILER_SHA256") or "").strip().lower()
+    else:
+        expected = (os.environ.get("GK_COMPILER_SHA256") or "").strip().lower()
+    req_hash = (os.environ.get("GK_REQUIRE_COMPILER_HASH") or "").strip().lower() in ("1", "true", "yes")
+    if req_hash and not expected:
+        return {"ok": False, "reason": "hash_required_but_unset", "pointer": False, "sha256": digest,
+                "path": str(p), "size": size}
     if expected and digest.lower() != expected:
         return {"ok": False, "reason": "hash_mismatch", "pointer": False, "sha256": digest,
                 "expected_sha256": expected, "path": str(p), "size": size}
