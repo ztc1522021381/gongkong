@@ -165,6 +165,10 @@ jobs:
           pip install pytest
 
       - name: Download RuSTy linux build (v1.0.8, same version as Windows)
+        env:
+          # 官方 GitHub Release asset digest (PLC-lang/rusty v1.0.8 plc-linux-x86_64)
+          GK_LINUX_PLC_SHA256: "e4b086ae4eac8613b609a5862a161b9095f7f73d5b5db4967cf4571a8c080833"
+          GK_REQUIRE_COMPILER_HASH: "1"
         run: |
           mkdir -p bin
           curl -fL -o bin/plc \

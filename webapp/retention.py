@@ -239,12 +239,16 @@ def cap_snapshots(max_keep: int = policy.MAX_OUT_SNAPSHOTS, *, root: Path | None
                 out["skipped_active"] += 1
                 continue
             try:
+                import sys as _sys
 
-                def _onexc(func, target, exc):  # noqa: ARG001
+                def _clear_and_retry(func, target, _exc):
                     os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
                     func(target)
 
-                shutil.rmtree(old_dir, onexc=_onexc)
+                if _sys.version_info >= (3, 12):
+                    shutil.rmtree(old_dir, onexc=_clear_and_retry)
+                else:
+                    shutil.rmtree(old_dir, onerror=_clear_and_retry)
                 out["removed"] += 1
             except OSError as exc:
                 out["errors"].append(f"{old_dir.name}: {exc}")

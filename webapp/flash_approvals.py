@@ -181,16 +181,20 @@ def _ensure_table() -> None:
 
 
 def _remove_readonly_tree(path: Path) -> None:
-    """删除包含只读快照文件的目录（Windows 上必须先清除只读位）。"""
+    """删除包含只读快照文件的目录（Windows 上先清除只读位；兼容 Python 3.11/3.12+）。"""
+    import sys
 
-    def _onexc(func, target, exc):  # noqa: ARG001
+    def _clear_and_retry(func, target, _exc):
         try:
             os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
             func(target)
         except OSError:
             pass
 
-    shutil.rmtree(path, onexc=_onexc)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_clear_and_retry)
+    else:
+        shutil.rmtree(path, onerror=_clear_and_retry)
 
 
 def _expire_stale(c, now: float) -> None:
