@@ -407,7 +407,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(("data: " + json.dumps(item, ensure_ascii=False) + "\n\n").encode("utf-8"))
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            state.cancel_active_run(session)
+            state.cancel_active_run(session, ctx=ctx)
 
 
 def main() -> int:
@@ -429,11 +429,14 @@ def main() -> int:
             allow_remote_noauth = True
     # 统一配置校验与 M9 危险组合拦截（fail-fast）
     import mcp_client as _mc
+    import plugins as _plugins
     import policy as _pol
 
     cur_settings = settings.PlatformSettings.from_env()
     bridge_cfg = _mc.load_bridge_config(ROOT)
-    has_live_mcp = any(_pol.is_live_capable_mcp(c.enabled, c.direction, c.targets) for c in _mc.load_mcp_servers(ROOT))
+    has_live_mcp = any(
+        _pol.is_live_capable_mcp(c.enabled, c.direction, c.targets) for c in _plugins.effective_mcp_configs(ROOT)
+    )
     try:
         cur_settings.validate_for_listen(
             host,

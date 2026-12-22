@@ -1,0 +1,33 @@
+{
+  "id": "ws63-nearlink-dap",
+  "name": "星闪 WS63 / E528H-WS63 (CMSIS-DAP / OpenOCD)",
+  "version": "0.1.0",
+  "channel": "latest",
+  "source": "https://gitcode.com/sanchuanhehe/hs-openocd",
+  "direction": "embedded",
+  "targets": [
+    "ws63-nearlink"
+  ],
+  "enabled": false,
+  "description": "面向海思 WS63 / E528H-WS63（星闪 NearLink + Wi-Fi 6 + BLE，RISC-V）的可插拔调试插件模板。配合 hs-openocd（cmsis-dap.cfg + ws63.cfg）、hispark-rs（probe-rs）或海星社区 hinearlink.com 工具链使用。",
+  "mcp": {
+    "transport": "stdio",
+    "command": "uvx",
+    "args": [
+      "--from",
+      "git+https://github.com/microhenrio/openocd-mcp",
+      "openocd-mcp"
+    ],
+    "env": {
+      "OPENOCD_INTERFACE_CFG": "cmsis-dap.cfg",
+      "OPENOCD_TARGET_CFG": "ws63.cfg"
+    },
+    "required_env": [
+      "OPENOCD_INTERFACE_CFG",
+      "OPENOCD_TARGET_CFG",
+      "OPENOCD_SCRIPTS_DIR"
+    ],
+    "timeout_s": 120
+  },
+  "notes": "默认禁用（enabled=false）。使用前：1) 准备 hs-openocd（或支持 WS63 的 OpenOCD）并在 env 中指定 OPENOCD_SCRIPTS_DIR；2) 确认板端已开启 SWD 引脚（如 GPIO13/14）；3) 运行 `python plugins.py enable ws63-nearlink-dap` 热启用，并在需要真机调试时显式设置 `GK_ALLOW_LIVE=1`。升级时不改内核源码，仅更新本地 `config/mcp.lock.json`。"
+}

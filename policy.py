@@ -330,6 +330,7 @@ TARGETS_BY_DIRECTION: dict[str, tuple[tuple[str, str], ...]] = {
         ("stm32-keil", "Keil5 MDK"),
         ("openocd", "OpenOCD 调试器"),
         ("platformio", "PlatformIO"),
+        ("ws63-nearlink", "星闪 WS63 / E528H (CMSIS-DAP)"),
         ("linux-ssh", "Linux SSH 目标板"),
     ),
 }

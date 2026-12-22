@@ -59,8 +59,10 @@ def _collect_mcp_configs(
 ) -> list[mcp_client.McpServerConfig]:
     did = (direction_id or "plc").strip() or "plc"
     bridge = mcp_client.load_bridge_config(ROOT, tenant_id=tenant_id)
+    import plugins as _plugins
+
     cfgs: list[mcp_client.McpServerConfig] = []
-    for c in mcp_client.load_mcp_servers(ROOT, tenant_id=tenant_id):
+    for c in _plugins.effective_mcp_configs(ROOT, tenant_id=tenant_id):
         if not c.matches_target(did, target_id):
             continue
         mc = mcp_client.inject_comsol_env(c, bridge, fallback_root=ROOT)
