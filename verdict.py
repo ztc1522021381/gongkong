@@ -59,19 +59,19 @@ TIMINGS = ("next_cycle", "same_cycle", "within_ms")
 SCOPE_TYPES = ("any", "state_eq", "state_range")
 KINDS = ("interlock", "safety")
 
-# 验收包版本：口径变了就 +1。旧 history 行没有这个字段，一律视为「旧口径，不可用于验收」。
-ACCEPTANCE_VERSION = 2
+# 验收包版本：口径变了就 +1（v3 新增 AI 来源标记与 float32 容差口径）。
+ACCEPTANCE_VERSION = 3
 
 # 旧散文的解析正则（只用于把老规则迁移成结构化，判定本身只读结构化字段）
-# 严格限定合法数值格式，支持负数，拒绝 1.2.3 这类非法串
+# 严格限定合法数值格式，支持负数，使用 (?!\d|\.) 拒绝 1.2.3 这类非法串（P2-18）
 _LEGACY_COND = re.compile(
-    r"([A-Za-z_]\w*)\s*(=|<>|>|<|>=|<=)\s*(-?\d+(?:\.\d+)?)\s*(?:持续\s*(\d+)s?)?\s*→"
+    r"([A-Za-z_]\w*)\s*(=|<>|>|<|>=|<=)\s*(-?\d+(?:\.\d+)?)(?![\d.])\s*(?:持续\s*(\d+)s?)?\s*→"
 )
-_LEGACY_EXPECT = re.compile(r"([A-Za-z_]\w*)\s*(=|<>|>|<|>=|<=)\s*(-?\d+(?:\.\d+)?)\b")
+_LEGACY_EXPECT = re.compile(r"([A-Za-z_]\w*)\s*(=|<>|>|<|>=|<=)\s*(-?\d+(?:\.\d+)?)(?![\d.])")
 _LEGACY_WHEN_EQ = re.compile(r"^state\s*=\s*(-?\d+)$", re.I)
 _LEGACY_WHEN_RANGE = re.compile(r"^state\s+(-?\d+)\s*[–\-~]\s*(-?\d+)$", re.I)
 
-REAL_TOL = 1e-9
+REAL_TOL = 1e-6
 
 
 def to_finite_num(v) -> float | None:
@@ -85,22 +85,23 @@ def to_finite_num(v) -> float | None:
 
 
 def compare_value(actual, op: str | None, expected, *, tol: float = REAL_TOL) -> bool | None:
-    """全仓唯一比较器（带有限值检查与 REAL 容差）。变量缺失/非有限/操作符非法返回 None。"""
+    """全仓唯一比较器（兼容 float32 REAL 精度与有限值检查）。变量缺失/非有限/操作符非法返回 None。"""
     a = to_finite_num(actual)
     b = to_finite_num(expected)
     if a is None or b is None or op not in OPS:
         return None
+    close = math.isclose(a, b, rel_tol=tol, abs_tol=tol)
     if op == "=":
-        return abs(a - b) <= tol
+        return close
     if op == "<>":
-        return abs(a - b) > tol
+        return not close
     if op == ">":
-        return a > b + tol
+        return (a > b) and not close
     if op == "<":
-        return a < b - tol
+        return (a < b) and not close
     if op == ">=":
-        return a >= b - tol
-    return a <= b + tol  # <=
+        return (a > b) or close
+    return (a < b) or close  # <=
 
 
 # --------------------------------------------------------- 结构化校验 -------
@@ -281,7 +282,10 @@ def render_rule(structured: dict) -> str:
     """结构化 → 给人看的中文渲染（写回只读字段 rule，兼容老界面）。"""
     def _c(c):
         v = c.get("value")
-        vs = str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+        if isinstance(v, float) and math.isfinite(v) and v.is_integer():
+            vs = str(int(v))
+        else:
+            vs = str(v)
         return f"{c.get('tag')}{c.get('op')}{vs}"
 
     trig = structured.get("trigger") or {}
@@ -431,9 +435,15 @@ def decide_verdict(
             for r in weak:
                 reasons.append(f"mutant_weak:{r.get('name')}")
         mut = sc.get("mutants") or {}
-        if mut.get("tried", 0) == 0:
+        tried_raw = mut.get("tried")
+        killed_raw = mut.get("killed")
+        valid_tried = isinstance(tried_raw, int) and not isinstance(tried_raw, bool)
+        valid_killed = isinstance(killed_raw, int) and not isinstance(killed_raw, bool)
+        if not valid_tried or not valid_killed:
+            reasons.append("mutants_invalid:变异统计缺失或非整数（拒绝按 0 或假通过处理）")
+        elif tried_raw <= 0:
             reasons.append("mutants_not_tried:无法生成变异，用例判别力未验证")
-        elif mut.get("killed", 0) == 0:
+        elif killed_raw <= 0:
             reasons.append("mutants_all_survived:变异全灭")
 
     if validate_ok is not True:

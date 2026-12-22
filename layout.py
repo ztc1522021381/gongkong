@@ -80,7 +80,20 @@ class PouLayout:
             if f.nested is not None:
                 raise KeyError(f"{self.name}.{head} is a function block; assign its members")
             fmt = "<" + f.code
-            coerced = float(value) if f.code in "fd" else int(value)
+            if f.code in "fd":
+                coerced = float(value)
+            else:
+                coerced = int(value)
+                limits = {
+                    "b": (-128, 127), "B": (0, 255),
+                    "h": (-32768, 32767), "H": (0, 65535),
+                    "i": (-2147483648, 2147483647), "I": (0, 4294967295),
+                    "q": (-9223372036854775808, 9223372036854775807), "Q": (0, 18446744073709551615),
+                }
+                if f.code in limits:
+                    lo, hi = limits[f.code]
+                    if not (lo <= coerced <= hi):
+                        raise ValueError(f"{self.name}.{name}={coerced} 超出类型 {f.code} 范围 [{lo}, {hi}]")
             _struct.pack_into(fmt, buf, base + f.offset, coerced)
 
 
@@ -169,7 +182,9 @@ def st_var_decls(st_text: str, pou: str) -> list[tuple[str, str]]:
                 continue
             lhs, rhs = chunk.split(":", 1)
             token = lhs.strip().split()[0] if lhs.strip().split() else ""
-            type_token = rhs.strip().split()[0] if rhs.strip().split() else ""
+            # 去掉紧贴类型名的初始化赋值（如 `x : UINT:=5;`），避免解析成 `UINT:=5`
+            rhs_type_part = rhs.split(":=", 1)[0].strip()
+            type_token = rhs_type_part.split()[0] if rhs_type_part.split() else ""
             if re.fullmatch(r"[A-Za-z_]\w*", token) and type_token:
                 decls.append((token, type_token))
     return decls

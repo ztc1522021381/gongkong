@@ -103,19 +103,43 @@ def _host_port_header(host_header: str) -> tuple[str, int | None]:
     return h, None
 
 
+def _default_port(scheme: str) -> int | None:
+    s = (scheme or "").lower()
+    if s == "http":
+        return 80
+    if s == "https":
+        return 443
+    return None
+
+
+def _scheme_host_port_of(url: str) -> tuple[str, str, int | None]:
+    try:
+        u = urlparse(str(url))
+        scheme = (u.scheme or "").lower()
+        return scheme, (u.hostname or "").lower(), u.port or _default_port(scheme)
+    except ValueError:
+        return "", "", None
+
+
 def check_same_origin(headers, host_header: str) -> None:
-    """Origin / Referer 必须指向本服务（含端口一致）；Sec-Fetch-Site 不能是 cross-site。"""
+    """Origin / Referer 必须指向本服务（含 scheme 与归一化默认端口一致）；Sec-Fetch-Site 不能是 cross-site。"""
     check_host(host_header)
     if (headers.get("Sec-Fetch-Site") or "").lower() == "cross-site":
         raise Forbidden("拒绝跨站请求（Sec-Fetch-Site: cross-site）")
     host, hport = _host_port_header(host_header)
+    xfp = (headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    expected_scheme = xfp if xfp in ("http", "https") else ""
     for name in ("Origin", "Referer"):
         value = headers.get(name)
         if not value:
             continue
         if value == "null":
             raise Forbidden(f"{name} 为 null，拒绝")
-        vhost, vport = _host_port_of(value)
+        vscheme, vhost, vport = _scheme_host_port_of(value)
+        if vscheme not in ("http", "https"):
+            raise Forbidden(f"{name} 协议非法：{value[:80]}")
+        if expected_scheme and vscheme != expected_scheme:
+            raise Forbidden(f"{name} 协议与本服务不一致：{value[:80]}")
         if vhost != host:
             raise Forbidden(f"{name} 不是本服务：{value[:80]}")
         if hport is not None and vport is not None and vport != hport:
@@ -146,14 +170,12 @@ def check_read(headers, host_header: str, ticket: str = "") -> None:
 
 # ------------------------------------------------------------------ ticket ---
 def issue_ticket() -> str:
-    """签发一次性 ticket。只能由通过 check_write 的 POST 调用，带总量上限。"""
+    """签发一次性 ticket。只能由通过 check_write 的 POST 调用，满额直接拒绝（429 语义，不淘汰他人 ticket）。"""
     _gc_tickets()
     t = secrets.token_urlsafe(24)
     with _ticket_lock:
         if len(_tickets) >= MAX_ACTIVE_TICKETS:
-            # 先按最早过期淘汰一个
-            oldest = min(_tickets, key=_tickets.get)
-            _tickets.pop(oldest, None)
+            raise Forbidden("当前排队 ticket 已达上限，请稍后再试")
         _tickets[t] = time.time() + TICKET_TTL
     return t
 

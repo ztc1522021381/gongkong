@@ -231,10 +231,18 @@ def init_db() -> None:
             action      TEXT NOT NULL,
             target      TEXT,
             detail      TEXT,
-            created_at  REAL NOT NULL
+            created_at  REAL NOT NULL,
+            prev_hash   TEXT NOT NULL DEFAULT '',
+            row_hash    TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit(tenant_id, created_at DESC);
         """)
+        # 兼容旧库：补齐 audit 哈希链列
+        cols = {r[1] for r in c.execute("PRAGMA table_info(audit)").fetchall()}
+        if "prev_hash" not in cols:
+            c.execute("ALTER TABLE audit ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''")
+        if "row_hash" not in cols:
+            c.execute("ALTER TABLE audit ADD COLUMN row_hash TEXT NOT NULL DEFAULT ''")
         c.execute("INSERT OR IGNORE INTO tenants(tenant_id,name,created_at) VALUES(?,?,?)",
                   (DEFAULT_TENANT, "默认租户", time.time()))
         _INIT_DONE_FOR = db_key
@@ -300,11 +308,18 @@ def authenticate(tenant_id: str, username: str, password: str) -> str | None:
 
 
 # --------------------------------------------------------------- 会话 ------
+_LAST_SESSION_GC = 0.0
+
+
 def create_session(tenant_id: str, user_id: str, user_agent: str = "") -> str:
+    global _LAST_SESSION_GC
     init_db()
     sid = secrets.token_urlsafe(32)
     now = time.time()
     with _LOCK, _db() as c:
+        if now - _LAST_SESSION_GC > 300.0:
+            c.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
+            _LAST_SESSION_GC = now
         c.execute(
             "INSERT INTO sessions(session_id,tenant_id,user_id,created_at,expires_at,user_agent)"
             " VALUES(?,?,?,?,?,?)",
@@ -321,7 +336,7 @@ def get_user_role(user_id: str) -> str:
 
 
 def resolve_session(session_id: str) -> Context | None:
-    """用 session cookie 换上下文。过期、不存在或用户已删除均返回 None。"""
+    """用 session cookie 换上下文。严格只匹配 SHA-256 摘要，拒绝拿存储的哈希当 Cookie（R9）。"""
     if not session_id:
         return None
     init_db()
@@ -331,12 +346,12 @@ def resolve_session(session_id: str) -> Context | None:
         row = c.execute(
             "SELECT s.tenant_id,s.user_id,s.expires_at,u.role"
             " FROM sessions s INNER JOIN users u ON u.user_id=s.user_id"
-            " WHERE s.session_id=? OR s.session_id=?",
-            (sk, session_id)).fetchone()
+            " WHERE s.session_id=?",
+            (sk,)).fetchone()
         if not row:
             return None
         if row["expires_at"] < now:
-            c.execute("DELETE FROM sessions WHERE session_id=? OR session_id=?", (sk, session_id))
+            c.execute("DELETE FROM sessions WHERE session_id=?", (sk,))
             return None
     return Context(tenant_id=row["tenant_id"], user_id=row["user_id"],
                    session_id=sk[:16], is_anonymous=False,
@@ -344,10 +359,12 @@ def resolve_session(session_id: str) -> Context | None:
 
 
 def destroy_session(session_id: str) -> None:
+    if not session_id:
+        return
     init_db()
     sk = _session_key(session_id)
     with _LOCK, _db() as c:
-        c.execute("DELETE FROM sessions WHERE session_id=? OR session_id=?", (sk, session_id))
+        c.execute("DELETE FROM sessions WHERE session_id=?", (sk,))
 
 
 def gc_sessions() -> int:
@@ -381,16 +398,55 @@ def context_from_request(headers: dict, session_hint: str = "") -> Context:
 
 
 # --------------------------------------------------------------- 审计 ------
+def _audit_hash(prev_hash: str, tenant_id: str, user_id: str, direction: str,
+                action: str, target: str, detail: str, created_at: float) -> str:
+    payload = f"{prev_hash}|{tenant_id}|{user_id}|{direction}|{action}|{target}|{detail}|{created_at:.6f}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def audit(ctx: Context, action: str, target: str = "", detail: str = "",
           direction: str = "") -> None:
-    """全平台一份追加表，带 tenant_id / direction 两个标签。"""
+    """全平台一份追加表，带 tenant_id / direction 与 SHA-256 防篡改哈希链。"""
     init_db()
+    now = time.time()
+    det = (detail or "")[:2000]
+    tgt = (target or "")[:200]
     with _LOCK, _conn() as c:
+        last = c.execute("SELECT row_hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
+        prev_hash = str(last["row_hash"] or "") if last else ""
+        row_hash = _audit_hash(prev_hash, ctx.tenant_id, ctx.user_id, direction, action, tgt, det, now)
         c.execute(
-            "INSERT INTO audit(tenant_id,user_id,direction,action,target,detail,created_at)"
-            " VALUES(?,?,?,?,?,?,?)",
-            (ctx.tenant_id, ctx.user_id, direction, action, target,
-             detail[:2000], time.time()))
+            "INSERT INTO audit(tenant_id,user_id,direction,action,target,detail,created_at,prev_hash,row_hash)"
+            " VALUES(?,?,?,?,?,?,?,?,?)",
+            (ctx.tenant_id, ctx.user_id, direction, action, tgt, det, now, prev_hash, row_hash))
+
+
+def verify_audit_chain() -> tuple[bool, int, str]:
+    """校验 audit 表哈希链完整性，返回 (ok, checked_rows, error_msg)。"""
+    init_db()
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT id,tenant_id,user_id,direction,action,target,detail,created_at,prev_hash,row_hash"
+            " FROM audit ORDER BY id ASC"
+        ).fetchall()
+    prev = ""
+    checked = 0
+    for r in rows:
+        rh = str(r["row_hash"] or "")
+        if not rh:
+            # 跳过旧库升级前无哈希的历史行
+            continue
+        if str(r["prev_hash"] or "") != prev:
+            return False, checked, f"audit id={r['id']} prev_hash mismatch"
+        expect = _audit_hash(
+            prev, str(r["tenant_id"]), str(r["user_id"]), str(r["direction"] or ""),
+            str(r["action"]), str(r["target"] or ""), str(r["detail"] or ""), float(r["created_at"]),
+        )
+        if rh != expect:
+            return False, checked, f"audit id={r['id']} row_hash mismatch"
+        prev = rh
+        checked += 1
+    return True, checked, ""
 
 
 def audit_rows(ctx: Context, limit: int = 100) -> list[dict]:

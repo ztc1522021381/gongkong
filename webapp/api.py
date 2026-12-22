@@ -50,8 +50,12 @@ def _pid(value) -> str:
 
 
 def _sid(params: dict | None) -> str:
-    """会话 id：前端每个标签页一个，状态按 (session, task) 隔离。"""
-    v = (params or {}).get("session")
+    """会话 id：认证模式下强绑定服务端 Cookie 会话，禁止前端自报 session 串态。"""
+    p = params or {}
+    c = p.get("_ctx")
+    if c is not None and not getattr(c, "is_anonymous", True) and getattr(c, "session_id", ""):
+        return f"{getattr(c, 'tenant_id', 'default')}:{c.session_id}"[:64]
+    v = p.get("session")
     return v.strip()[:64] if isinstance(v, str) else ""
 
 
@@ -110,7 +114,8 @@ def auth_status(params: dict | None = None, ctx=None) -> dict:
     from . import llm_scope
 
     scope = llm_scope.current_scope(str(ROOT))
-    req_login = I.is_required() and scope["needs_identity"]
+    # 登录开关只看 DSH_AUTH，绝不因删除 config/llm.json 而静默关闭（R10）
+    req_login = I.is_required()
     eff_ctx = ctx or I.anonymous_context(_sid(params))
     return {
         "required": req_login,
@@ -131,9 +136,8 @@ def auth_role(body: dict, ctx=None) -> dict:
         （或 --allow-role-switch）时允许本地演示切换。
     """
     from . import identity as I
-    from . import llm_scope
 
-    if I.is_required() and llm_scope.needs_identity(str(ROOT)):
+    if I.is_required():
         raise PermissionError("账号登录模式下角色由服务端账号决定，禁止切换")
     if not I.role_switch_enabled():
         raise PermissionError("默认模式下禁止自助切换角色（如需管理员请使用 --admin 或 GK_DEFAULT_ROLE=admin 启动）")
@@ -170,33 +174,37 @@ _LOGIN_WINDOW_S = 300.0
 _LOGIN_MAX_FAILS = 5
 
 
-def _check_login_rate(key: str) -> None:
+def _check_and_reserve_login_keys(keys: list[str]) -> None:
+    """单锁原子限速检查（防并发竞态），按 IP 与 (tenant, username) 双维度限流。"""
     now = time.time()
     with _LOGIN_LOCK:
-        hits = [t for t in _LOGIN_FAILS.get(key, []) if now - t < _LOGIN_WINDOW_S]
-        _LOGIN_FAILS[key] = hits
-        if len(hits) >= _LOGIN_MAX_FAILS:
-            raise PermissionError("登录失败次数过多，请 5 分钟后再试")
+        for key in keys:
+            hits = [t for t in _LOGIN_FAILS.get(key, []) if now - t < _LOGIN_WINDOW_S]
+            _LOGIN_FAILS[key] = hits
+            if len(hits) >= _LOGIN_MAX_FAILS:
+                raise PermissionError("登录失败次数过多，请 5 分钟后再试")
 
 
-def _record_login_fail(key: str) -> None:
+def _record_login_fail(keys: list[str]) -> None:
     now = time.time()
     with _LOGIN_LOCK:
-        hits = [t for t in _LOGIN_FAILS.get(key, []) if now - t < _LOGIN_WINDOW_S]
-        hits.append(now)
-        _LOGIN_FAILS[key] = hits
+        for key in keys:
+            hits = [t for t in _LOGIN_FAILS.get(key, []) if now - t < _LOGIN_WINDOW_S]
+            hits.append(now)
+            _LOGIN_FAILS[key] = hits
 
 
-def _clear_login_fail(key: str) -> None:
+def _clear_login_fail(keys: list[str]) -> None:
     with _LOGIN_LOCK:
-        _LOGIN_FAILS.pop(key, None)
+        for key in keys:
+            _LOGIN_FAILS.pop(key, None)
 
 
 def auth_login(body: dict, user_agent: str = "") -> tuple[dict, str]:
     """登录。成功返回 (payload, Set-Cookie 头)，失败抛 PermissionError。
 
     失败时不区分「租户不存在」「用户不存在」「口令错」—— 避免枚举；
-    并做按 (tenant, username) 的失败限速与失败审计。
+    并做按 (tenant, username) 与来源 IP 的双维度失败限速与审计。
     """
     from . import identity as I
 
@@ -205,23 +213,28 @@ def auth_login(body: dict, user_agent: str = "") -> tuple[dict, str]:
     password = body.get("password") or ""
     if not username or not password:
         raise ValueError("用户名和口令不能为空")
-    rl_key = f"{tenant}:{username}".lower()
-    _check_login_rate(rl_key)
+    client_ip = str(body.get("_client_ip") or "").strip()
+    rl_keys = [f"user:{tenant}:{username}".lower()]
+    if client_ip:
+        rl_keys.append(f"ip:{client_ip}")
+    _check_and_reserve_login_keys(rl_keys)
     uid = I.authenticate(tenant, username, password)
     if uid is None:
-        _record_login_fail(rl_key)
-        I.audit(I.Context(tenant, "unknown", "login-fail", is_anonymous=True, role=I.ROLE_USER),
-                "login_failed", username, "登录失败")
+        _record_login_fail(rl_keys)
+        safe_tenant = "".join(ch for ch in tenant if ch.isalnum() or ch in ("_", "-"))[:32] or "invalid"
+        I.audit(I.Context(safe_tenant, "unknown", "login-fail", is_anonymous=True, role=I.ROLE_USER),
+                "login_failed", username[:64], f"登录失败 ip={client_ip[:45]}")
         raise PermissionError("租户、用户名或口令不对")
-    _clear_login_fail(rl_key)
+    _clear_login_fail(rl_keys)
     role = I.get_user_role(uid)
     sid = I.create_session(tenant, uid, user_agent)
-    cookie = (f"{I.SESSION_COOKIE}={sid}; Path=/; HttpOnly; SameSite=Lax; "
+    sec_attr = "; Secure" if body.get("_is_https") else ""
+    cookie = (f"{I.SESSION_COOKIE}={sid}; Path=/; HttpOnly; SameSite=Lax{sec_attr}; "
               f"Max-Age={int(I.SESSION_TTL)}")
     # 响应体内绝不回传原始 session_id（保护 HttpOnly 会话令牌）
     safe_sid = I._session_key(sid)[:16]
     ctx = I.Context(tenant, uid, safe_sid, role=role)
-    I.audit(ctx, "login", username, f"登录成功（{I.ROLE_LABELS[role]}）")
+    I.audit(ctx, "login", username[:64], f"登录成功（{I.ROLE_LABELS[role]}）")
     return {"ok": True, "context": ctx.as_dict()}, cookie
 
 
@@ -637,12 +650,18 @@ def code_reset(body: dict) -> dict:
 
 def llm_config_save(body: dict) -> dict:
     """保存模型配置。改了接口地址就必须给新 key —— 规则在 LlmConfig.save 里。"""
-    llm.LlmConfig.save(str(ROOT), body)
+    from . import identity as I
+
+    saved = llm.LlmConfig.save(str(ROOT), body)
+    I.audit(_ctx(body), "llm_config_save", str(saved.get("model") or ""), f"base_url={saved.get('base_url')}")
     return {"ok": True, **_llm_public()}
 
 
 def llm_config_reset(body: dict | None = None) -> dict:
+    from . import identity as I
+
     LLM_JSON.unlink(missing_ok=True)
+    I.audit(_ctx(body), "llm_config_reset", "llm.json", "reset to default")
     return {"ok": True, **_llm_public()}
 
 
@@ -686,7 +705,6 @@ def flash_approve(body: dict) -> dict:
     if not aid:
         raise ValueError("缺少审批单 id")
     rec = FA.approve(aid, tenant_id=ctx.tenant_id, user_id=ctx.user_id)
-    I.audit(ctx, "flash_approve", aid, f"{rec['action']} {rec['path']} sha256={rec['file_sha256'][:16]}")
     return {"ok": True, "approval": rec}
 
 
@@ -702,7 +720,6 @@ def flash_deny(body: dict) -> dict:
     if not aid:
         raise ValueError("缺少审批单 id")
     rec = FA.deny(aid, tenant_id=ctx.tenant_id, user_id=ctx.user_id)
-    I.audit(ctx, "flash_deny", aid, f"{rec['action']} {rec['path']}")
     return {"ok": True, "approval": rec}
 
 
@@ -779,13 +796,18 @@ def tests_clear(body: dict) -> dict:
 
 
 def spec_restore(body: dict) -> dict:
+    from . import identity as I
+
     pid = _pid(body.get("id"))
     saved = registry.restore_spec(pid)
+    I.audit(_ctx(body), "spec_restore", pid, "restore spec.json.bak")
     return {"ok": True, "spec": saved, "id": pid}
 
 
 def spec_apply(body: dict) -> dict:
     """逐项确认后：把勾选的行合并进 spec.json（save_spec 内部先留 spec.json.bak）。"""
+    from . import identity as I
+
     pid = _pid(body.get("id"))
     draft = registry.load_draft(pid)
     if not draft:
@@ -796,6 +818,7 @@ def spec_apply(body: dict) -> dict:
     chk = points.check_consistency(new, registry.load_source(pid))
     saved = registry.save_spec(pid, new)
     saved["consistency"] = chk
+    I.audit(_ctx(body), "spec_apply", pid, f"sections={list((body.get('accept') or {}).keys())}")
     return {"ok": True, "spec": saved, "id": pid}
 
 
@@ -829,6 +852,9 @@ def spec_save(body: dict) -> dict:
         raise ValueError(str(e)) from e
     saved = registry.load_spec(pid)  # 回给界面的就是文件里的那份
     _, warns = registry.check_rules(pid, saved)
+    from . import identity as I
+
+    I.audit(_ctx(body), "spec_save", pid, f"rules={len(saved.get('interlocks') or []) + len(saved.get('safety') or [])}")
     return {"ok": True, "id": pid, "inferred": bool(saved.get("inferred")), "spec": saved, "warnings": warns}
 
 
@@ -852,6 +878,9 @@ def code_save(body: dict) -> dict:
         raise PermissionError("例题不允许直接覆盖；可让 agent 生成候选版再接受")
     if source.strip() and source.strip() != base.strip():
         registry.save_source(pid, source)  # 内部留 main.st.bak
+        from . import identity as I
+
+        I.audit(_ctx(body), "code_save", pid, f"chars={len(source)}")
     state.pop_code(_sid(body), pid)
     return {"ok": True, "id": pid}
 
@@ -897,10 +926,13 @@ def code_action(act: str, body: dict, ctx=None) -> dict:
 
 
 def project_delete(body: dict) -> dict:
+    from . import identity as I
+
     pid = _pid(body.get("id"))
     ok = registry.delete_project(pid)   # 例题 / 坏 spec 抛 PermissionError（403）
     if ok:
         replay.clear_faults(pid)  # 项目没了，台账里它的记录也一起清，别留旧账
+        I.audit(_ctx(body), "project_delete", pid, "deleted")
     return {"ok": ok, "projects": registry.list_projects()}
 
 
@@ -976,6 +1008,7 @@ PUBLIC_POST = frozenset({"/api/auth/login", "/api/auth/logout"})
 ADMIN_GET = frozenset({
     "/api/mcp/config",
     "/api/flash/approvals",
+    "/api/balance/vendor",
 })
 
 # 仅管理员可调用的写接口（普通用户一律 403 拦截）
@@ -987,6 +1020,7 @@ ADMIN_POST = frozenset({
     "/api/llm/config",
     "/api/llm/config/reset",
     "/api/llm/test",
+    "/api/task/save",
     "/api/project/delete",
     "/api/spec/save",
     "/api/spec/apply",

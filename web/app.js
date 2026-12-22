@@ -1411,10 +1411,59 @@ function mcpFill(r) {
   mcpRenderTcBadges(MCP_STATE.toolchains);
   mcpRenderComsolBadges(MCP_STATE.comsol);
   mcpRenderServers();
+  flashLoadApprovals();
   $("mcpSkillsList").innerHTML = MCP_STATE.skills.length
     ? MCP_STATE.skills.map(s => `<div>• <b>${esc(s.name)}</b>：${esc(s.description)}</div>`).join("")
     : '<div class="empty">暂无已装载 Skill</div>';
 }
+async function flashLoadApprovals() {
+  const box = $("flashApprList");
+  if (!box) return;
+  try {
+    const r = await getJSON("/api/flash/approvals");
+    const items = r.approvals || [];
+    if (!items.length) {
+      box.innerHTML = '<div class="empty">暂无待处理或已批准的烧录审批单</div>';
+      return;
+    }
+    box.innerHTML = items.map(a => {
+      const fname = (a.source_path || a.snapshot_path || "").split(/[\\/]/).pop() || "(未知固件)";
+      const exp = a.expires_at ? new Date(a.expires_at * 1000).toLocaleTimeString() : "—";
+      const btns = a.status === "pending"
+        ? `<button type="button" class="primary" data-fa-ok="${esc(a.id)}" style="padding:2px 8px;font-size:11px">批准一次</button> <button type="button" class="ghost" data-fa-no="${esc(a.id)}" style="padding:2px 8px;font-size:11px">拒绝</button>`
+        : `<button type="button" class="ghost" data-fa-no="${esc(a.id)}" style="padding:2px 8px;font-size:11px">撤销</button>`;
+      return `<div class="mcp-card">
+        <div class="mcp-card-top">
+          <span class="mcp-id">${esc(a.id)}</span>
+          <span style="font-size:11px;color:${a.status === "approved" ? "var(--ok)" : "var(--warn, #d97706)"}">${esc(a.status)}</span>
+          <span style="font-size:11px;color:var(--dim)">${esc(a.action || "flash")} · 过期 ${esc(exp)}</span>
+          <span class="spacer"></span>${btns}
+        </div>
+        <div class="mcp-card-meta">固件：${esc(fname)} · 探针：${esc(a.probe_serial || "默认")} · 地址：${esc(a.load_addr || "默认")} · 申请人：${esc(a.requested_by || "agent")}</div>
+        <div class="mcp-card-meta" style="font-family:monospace;word-break:break-all">SHA-256: ${esc(a.file_sha256 || "—")}</div>
+      </div>`;
+    }).join("");
+    box.querySelectorAll("[data-fa-ok]").forEach(el => {
+      el.onclick = async () => {
+        const res = await postJSON("/api/flash/approve", { id: el.dataset.faOk });
+        if (res.error) { $("mcpStatus").className = "frow bad"; $("mcpStatus").textContent = "批准失败：" + res.error; }
+        else { $("mcpStatus").className = "frow ok"; $("mcpStatus").textContent = "已批准烧录审批单 " + el.dataset.faOk; }
+        flashLoadApprovals();
+      };
+    });
+    box.querySelectorAll("[data-fa-no]").forEach(el => {
+      el.onclick = async () => {
+        const res = await postJSON("/api/flash/deny", { id: el.dataset.faNo });
+        if (res.error) { $("mcpStatus").className = "frow bad"; $("mcpStatus").textContent = "拒绝失败：" + res.error; }
+        else { $("mcpStatus").className = "frow ok"; $("mcpStatus").textContent = "已拒绝/撤销烧录审批单 " + el.dataset.faNo; }
+        flashLoadApprovals();
+      };
+    });
+  } catch (e) {
+    box.innerHTML = `<div class="empty">读取烧录审批单失败：${esc(e.message || e)}</div>`;
+  }
+}
+if ($("flashRefresh")) $("flashRefresh").onclick = flashLoadApprovals;
 async function mcpOpen() {
   const dir = S.direction || "embedded";
   const r = await getJSON("/api/mcp/config?direction=" + encodeURIComponent(dir));
@@ -1451,7 +1500,7 @@ $("mcpSave").onclick = async () => {
   const prevFlash = !!(MCP_STATE.bridge && MCP_STATE.bridge.allow_flash);
   const nextFlash = $("mcpAllowFlash").checked;
   if (nextFlash && !prevFlash) {
-    if (!confirm("确认开启真机烧录授权（allow_flash）？开启后 Agent 可在二次确认后向连接的目标板 Flash 写入固件。")) {
+    if (!confirm("确认开启真机烧录授权（allow_flash）？开启后 Agent 仅能创建绑定只读固件快照 SHA-256 的烧录审批单，必须在本面板人工批准后方可执行。")) {
       $("mcpAllowFlash").checked = false;
       return;
     }

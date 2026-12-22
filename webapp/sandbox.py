@@ -80,10 +80,16 @@ class Sandbox:
         # 退出时工作区自动销毁
     """
 
-    def __init__(self, run_id: str, source_dir: Path, *, keep: bool = False):
+    def __init__(self, run_id: str, source_dir: Path, *, keep: bool = False, tenant_id: str | None = None):
         self.run_id = run_id
         self.source_dir = Path(source_dir).resolve()
         self.keep = keep
+        self.tenant_id = (tenant_id or "").strip()
+        self._base_root = (
+            (SANDBOX_ROOT / self.tenant_id).resolve()
+            if (self.tenant_id and self.tenant_id != "default" and self.tenant_id.replace("-", "").replace("_", "").isalnum())
+            else SANDBOX_ROOT.resolve()
+        )
         self.path: Path = Path()
         self._archived: list[str] = []
         self._closed = False
@@ -93,15 +99,15 @@ class Sandbox:
         """建工作区并从代码源复制初始内容。"""
         if not self.source_dir.is_dir():
             raise SandboxError(f"代码源不存在：{self.source_dir}")
-        SANDBOX_ROOT.mkdir(parents=True, exist_ok=True)
+        self._base_root.mkdir(parents=True, exist_ok=True)
         # 用 mkdtemp 而不是拼 run_id：run_id 可能含特殊字符，
         # mkdtemp 保证唯一且权限正确（0700）
         self.path = Path(tempfile.mkdtemp(prefix=f"run-{self.run_id[:16]}-",
-                                          dir=str(SANDBOX_ROOT)))
-        # 单个文件
+                                          dir=str(self._base_root)))
+        # 单个文件（跳过符号链接，防止从项目目录外拷入任意文件）
         for name in SOURCE_FILES:
             src = self.source_dir / name
-            if src.is_file():
+            if src.is_file() and not src.is_symlink():
                 shutil.copy2(src, self.path / name)
         # 目录（嵌入式方向需要 lib/ src/ test/）：symlinks=True 防止跟随符号链接拷贝工作区外文件
         for d in SOURCE_DIRS:

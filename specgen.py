@@ -573,7 +573,7 @@ def run_tests(source: str, tests: list[dict], spec: dict | None = None) -> list[
                 # 场景校验：针对的联锁触发条件没成立过 → 不算程序失败
                 if not ok:
                     tg = _targets_for(t, spec)
-                    unmet = [n for n in tg if n in il_by_name and not scenario_ok(tr, il_by_name[n])]
+                    unmet = [n for n in tg if n in il_by_name and not scenario_ok(tr, il_by_name[n], scan_ms=spec.get("scan_ms"))]
                     if tg and unmet and len(unmet) == len(tg):
                         row["verdict"] = "noscn"
                         row["detail"] = f"场景未建立：用例针对「{'、'.join(unmet)}」，但轨迹里触发条件从未成立（没注入触发信号）——这是用例要改，不是程序错。原期望：{detail}"

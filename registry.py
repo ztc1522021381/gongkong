@@ -312,26 +312,45 @@ def accept_agent_code(
     即使调用方传入 gate，也必须校验整包哈希、代码哈希与服务端落盘记录一致。
     """
     import verdict
+    from io_util import path_lock
 
-    cand = agent_source(pid)
-    if cand is None:
-        raise FileNotFoundError("没有候选版 agent.st")
-    pkg = gate if gate is not None else verdict.latest_acceptance(HERE, pid)
-    v = (pkg or {}).get("verdict")
-    if not force:
-        _verify_acceptance_gate(pid, cand, pkg, tenant_id=tenant_id)
-    save_source(pid, cand)
-    (project_dir(pid) / "agent.st").unlink(missing_ok=True)
-    _append_accept_audit(pid, pkg, force)
+    proj_dir = project_dir(pid)
+    with path_lock(proj_dir / "agent.st"):
+        cand = agent_source(pid)
+        if cand is None:
+            raise FileNotFoundError("没有候选版 agent.st")
+        pkg = gate if gate is not None else verdict.latest_acceptance(HERE, pid)
+        v = (pkg or {}).get("verdict")
+        if not force:
+            _verify_acceptance_gate(pid, cand, pkg, tenant_id=tenant_id)
+        save_source(pid, cand)
+        (proj_dir / "agent.st").unlink(missing_ok=True)
+        _append_accept_audit(pid, pkg, force)
     return {"ok": True, "id": pid, "source": cand, "accepted_verdict": v, "forced": bool(force)}
 
 
 def _append_accept_audit(pid: str, pkg: dict | None, forced: bool) -> None:
-    """接受候选版一律留痕（只追加）。"""
+    """接受候选版一律留痕（只追加，带 SHA-256 哈希链）。"""
+    import hashlib
     import verdict
 
     d = HERE / "out"
     d.mkdir(parents=True, exist_ok=True)
+    log_path = d / "accept.jsonl"
+    prev_hash = ""
+    if log_path.exists():
+        try:
+            lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            for ln in reversed(lines):
+                ln = ln.strip()
+                if not ln:
+                    continue
+                obj = json.loads(ln)
+                if isinstance(obj, dict) and obj.get("row_hash"):
+                    prev_hash = str(obj["row_hash"])
+                break
+        except (OSError, json.JSONDecodeError):
+            prev_hash = ""
     row = {
         "at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "event": "accept_candidate",
@@ -341,8 +360,11 @@ def _append_accept_audit(pid: str, pkg: dict | None, forced: bool) -> None:
         "verdict": (pkg or {}).get("verdict"),
         "verdict_reason": (pkg or {}).get("verdict_reason"),
         "acceptance_version": (pkg or {}).get("acceptance_version") or verdict.ACCEPTANCE_VERSION,
+        "prev_hash": prev_hash,
     }
-    with (d / "accept.jsonl").open("a", encoding="utf-8") as fh:
+    canon = json.dumps(row, ensure_ascii=False, sort_keys=True)
+    row["row_hash"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
+    with log_path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 

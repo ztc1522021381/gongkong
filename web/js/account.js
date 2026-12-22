@@ -175,6 +175,7 @@ async function doLogout() {
 }
 
 async function queryVendorBalance(silent) {
+  if (silent && AUTH.role !== "admin") return;
   const btn = $("btnVendorBal");
   if (AUTH.vendorBusy) return;
   AUTH.vendorBusy = true;

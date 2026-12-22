@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import api, identity, llm_scope, state
+from . import api, identity, llm_scope, settings, state
 from .common import is_project
 from .identity import Unauthenticated
 from .runner import run_selftest_blocking, run_task_blocking
@@ -25,8 +25,11 @@ WEB_DIR = ROOT / "web"
 PORT = 7860
 HOST = "127.0.0.1"
 MAX_BODY = 4 * 1024 * 1024   # 写请求体上限 4MB（题面/点表草案足够用）
-MAX_CONCURRENT_REQUESTS = 64
+SETTINGS = settings.PlatformSettings.from_env()
+MAX_CONCURRENT_REQUESTS = SETTINGS.max_concurrent_api
+MAX_CONCURRENT_SSE = SETTINGS.max_concurrent_sse
 _REQ_SEM = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
+_SSE_SEM = threading.BoundedSemaphore(MAX_CONCURRENT_SSE)
 
 # 内联 favicon：不给的话浏览器自动请求会 404，控制台显示成红色错误
 _FAVICON = (
@@ -96,16 +99,42 @@ class Handler(BaseHTTPRequestHandler):
             self._fail(400, str(exc))
         else:
             sys.stderr.write(f"[web] 接口异常：{type(exc).__name__}: {exc}\n")
-            self._fail(500, f"{type(exc).__name__}: {str(exc)[:300]}")
+            self._fail(500, "internal server error")
 
     def handle_one_request(self) -> None:
-        if not _REQ_SEM.acquire(blocking=False):
-            self.send_error(503, "server busy")
-            return
+        # 严格在 parse_request() 之后再占并发信号量，防止并发满时在请求行未解析前调 send_error 崩溃
         try:
-            super().handle_one_request()
-        finally:
-            _REQ_SEM.release()
+            self.raw_requestline = self.rfile.readline(65537)
+            if len(self.raw_requestline) > 65536:
+                self.requestline = ""
+                self.request_version = ""
+                self.command = ""
+                self.send_error(414, "Request-URI Too Long")
+                return
+            if not self.raw_requestline:
+                self.close_connection = True
+                return
+            if not self.parse_request():
+                return
+            is_sse = self.path.split("?", 1)[0] == "/api/run"
+            sem = _SSE_SEM if is_sse else _REQ_SEM
+            if not sem.acquire(blocking=False):
+                self.close_connection = True
+                self._fail(503, "server busy")
+                return
+            try:
+                mname = "do_" + self.command
+                if not hasattr(self, mname):
+                    self.send_error(501, f"Unsupported method ({self.command!r})")
+                    return
+                method = getattr(self, mname)
+                method()
+                self.wfile.flush()
+            finally:
+                sem.release()
+        except TimeoutError:
+            self.close_connection = True
+            return
 
     # ------------------------------------------------------------------ GET --
     def do_GET(self) -> None:  # noqa: N802
@@ -196,8 +225,9 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._fail(403, str(e))
             return
-        # 明确拒绝分块传输（避免绕过 Content-Length 限制）
-        if (self.headers.get("Transfer-Encoding") or "").strip().lower() == "chunked":
+        # 明确拒绝任何含 chunked 的 Transfer-Encoding（包括 gzip, chunked 等多 token 形式）
+        te_tokens = [t.strip().lower() for t in (self.headers.get("Transfer-Encoding") or "").split(",") if t.strip()]
+        if "chunked" in te_tokens:
             self.close_connection = True
             self._fail(411, "不支持 Transfer-Encoding: chunked，请提供明确的 Content-Length")
             return
@@ -238,9 +268,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             # 登录/登出不需要已有身份；其余写接口都要
             if path in api.PUBLIC_POST:
-                # 登出要读 Cookie 才能删服务端会话 —— Cookie 在请求头里，不在 body 里
+                # 登出要读 Cookie 才能删服务端会话；仅在显式 DSH_TRUST_PROXY=1 时信任 X-Forwarded-Proto（R5）
                 req = dict(req)
                 req["_cookie"] = self.headers.get("Cookie") or ""
+                req["_client_ip"] = self.client_address[0] if self.client_address else ""
+                xfp = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+                req["_is_https"] = bool(SETTINGS.trust_proxy and xfp == "https")
                 payload, cookie = fn(req, self.headers.get("User-Agent") or "")
             else:
                 ctx = self._context(req)
@@ -352,24 +385,45 @@ def main() -> int:
             os.environ["GK_ALLOW_ROLE_SWITCH"] = "1"
         elif arg == "--insecure-allow-remote":
             allow_remote_noauth = True
-    # 非本机监听必须启用 DSH_AUTH=required，否则拒绝启动
-    if host not in ("127.0.0.1", "localhost", "::1") and not identity.is_required():
-        if not allow_remote_noauth:
-            sys.stderr.write(
-                f"!! 拒绝启动：监听 {host} 必须先设置 DSH_AUTH=required（防止匿名远程访问）。\n"
-                "   如仅在受控实验环境临时跳过，请显式传入 --insecure-allow-remote。\n"
-            )
-            return 2
-    # 启动时清一次孤儿沙箱：上次进程被强杀（kill -9 / 断电 / OOM）留下的。
-    # 只删超过 6 小时的 —— 正在跑的不会被碰。
+    # 统一配置校验与 M9 危险组合拦截（fail-fast）
+    import mcp_client as _mc
+
+    cur_settings = settings.PlatformSettings.from_env()
+    bridge_cfg = _mc.load_bridge_config(ROOT)
     try:
-        from . import sandbox
+        cur_settings.validate_for_listen(
+            host,
+            allow_insecure_remote=allow_remote_noauth,
+            allow_flash=bool(bridge_cfg.get("allow_flash")),
+        )
+    except PermissionError as exc:
+        sys.stderr.write(f"!! {exc}\n")
+        return 2
+    # 启动时清一次孤儿沙箱并执行保留期治理（运行记录/审计归档/快照上限）
+    try:
+        from . import retention, sandbox
 
         r = sandbox.cleanup_orphans()
         if r["removed"]:
             print(f"清理孤儿沙箱 {r['removed']} 个（上次异常退出的残留）")
+        ret = retention.run_all(root=ROOT)
+        if any(ret[k].get("removed") or ret[k].get("archived") for k in ("runs", "audit", "snapshots")):
+            print(f"保留期清理完成：{json.dumps(ret, ensure_ascii=False)}")
     except Exception as e:  # noqa: BLE001 - 清理失败不能挡住启动
-        sys.stderr.write(f"[web] 清理孤儿沙箱失败：{type(e).__name__}: {e}\n")
+        sys.stderr.write(f"[web] 启动清理失败：{type(e).__name__}: {e}\n")
+    # 每日定时保留期清理
+    def _retention_loop() -> None:
+        from . import retention
+
+        while True:
+            time.sleep(86400)
+            try:
+                retention.run_all(root=ROOT)
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write(f"[web] 定时保留期清理失败：{type(e).__name__}: {e}\n")
+
+    threading.Thread(target=_retention_loop, daemon=True).start()
+    print(f"生效配置快照（脱敏）: {json.dumps(cur_settings.redacted_summary(), ensure_ascii=False)}")
     # 非本机监听要显式指定 —— 默认只听 127.0.0.1（Host 白名单也只放行本机）
     if host not in ("127.0.0.1", "localhost", "::1"):
         print(f"!! 监听 {host}：内网其他机器可访问。")

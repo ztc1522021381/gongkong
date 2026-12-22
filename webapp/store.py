@@ -114,9 +114,16 @@ def acceptance_dir(ctx: I.Context, run_id: str) -> Path:
 
 
 def write_acceptance(ctx: I.Context, run_id: str, pkg: dict) -> Path:
+    import os
+
     d = acceptance_dir(ctx, run_id)
     p = d / "acceptance.json"
-    p.write_text(json.dumps(pkg, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    data = json.dumps(pkg, ensure_ascii=False, indent=2, default=str)
+    # 验收包不可变：独占创建（"x"）并 fsync，拒绝静默覆盖已有验收记录
+    with p.open("x", encoding="utf-8") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
     return p
 
 

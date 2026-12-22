@@ -546,15 +546,18 @@ def _evaluate_one(rule: dict, kind: str, trace: list[dict], spec: dict, up_to: i
     if isinstance(rule.get("trigger"), dict):
         structured = dict(rule)
         structured.setdefault("kind", kind)
-        # 只写了旧 when、没写 scope 的结构化规则：把 when 折成 scope，否则作用域会悄悄变成 any
-        if not structured.get("scope") and (rule.get("when") or "any") != "any":
-            when = str(rule.get("when")).strip()
-            m_eq = re.match(r"^state\s*=\s*(\d+)$", when, re.I)
-            m_rg = re.match(r"^state\s+(\d+)\s*[–\-~]\s*(\d+)$", when, re.I)
+        # 只写了旧 when、没写 scope 的结构化规则：把 when 折成 scope；非法 when 标 unparseable
+        when_raw = (rule.get("when") or "any").strip()
+        if not structured.get("scope") and when_raw.lower() != "any":
+            m_eq = re.match(r"^state\s*=\s*(-?\d+)$", when_raw, re.I)
+            m_rg = re.match(r"^state\s+(-?\d+)\s*[–\-~]\s*(-?\d+)$", when_raw, re.I)
             if m_eq:
                 structured["scope"] = {"type": "state_eq", "state": int(m_eq.group(1))}
             elif m_rg:
                 structured["scope"] = {"type": "state_range", "lo": int(m_rg.group(1)), "hi": int(m_rg.group(2))}
+            else:
+                rec["parse_error"] = f"无法解析 when 作用域：{when_raw!r}"
+                return rec
     elif kind == "safety":
         parsed = parse_safety(rule.get("rule", ""))
         if parsed:
@@ -591,7 +594,12 @@ def _evaluate_one(rule: dict, kind: str, trace: list[dict], spec: dict, up_to: i
     trig = structured["trigger"]
     exp = structured.get("expect") or {}
     timing = exp.get("timing", "next_cycle") if kind == "interlock" else "same_cycle"
-    scan_ms = float(spec.get("scan_ms") or 10)
+    scan_ms_raw = spec.get("scan_ms", 10)
+    scan_ms = _v.to_finite_num(scan_ms_raw)
+    if scan_ms is None or scan_ms <= 0:
+        rec["parse_error"] = f"scan_ms 必须是大于 0 的有限数值，收到 {scan_ms_raw!r}"
+        return rec
+    min_monitor_cycles = int(spec.get("min_monitor_cycles") or 5)
     hold_ms = int(trig.get("hold_ms") or 0)
     within_ms = int(exp.get("within_ms") or 0) if timing == "within_ms" else 0
 
@@ -691,10 +699,13 @@ def _evaluate_one(rule: dict, kind: str, trace: list[dict], spec: dict, up_to: i
         rec["fails"].extend(f)
 
     rec["trigger_seen_cycles"] = seen
-    if kind == "safety" and not rec["fails"] and monitored_cycles > 0:
+    if kind == "safety" and not rec["fails"] and monitored_cycles >= min_monitor_cycles:
         rec["expect_checked"] = True
         rec["monitored_cycles"] = monitored_cycles
         rec["note"] = f"安全不变量在作用域内连续监视 {monitored_cycles} 个周期，未出现违规"
+    elif kind == "safety" and not rec["fails"] and monitored_cycles > 0:
+        rec["monitored_cycles"] = monitored_cycles
+        rec["note"] = f"安全不变量仅监视 {monitored_cycles} 个周期（低于要求 {min_monitor_cycles} 周期）→ 记未覆盖"
     if rec["fails"]:
         rec["state"] = _v.EXECUTED_FAIL
     elif window_truncated and not rec["expect_checked"]:
@@ -753,9 +764,13 @@ def merge_stimulus_rules(base_records: list[dict], test_results: list[dict]) -> 
         if not matched_tests:
             matched_tests = list(by_target.get(rec.get("name") or "", []))
 
-        # 安全规则没有 stimulus_test_ids，但若在任一场景轨迹里违规也要并入
-        if not matched_tests and rec.get("kind") == "safety":
-            matched_tests = [t for t in (test_results or []) if isinstance(t, dict) and t.get("rule_records")]
+        # 安全规则必须并入**全部**场景轨迹（N9），绝不能因某条 targeted 用例存在就漏掉无关场景里的违约
+        if rec.get("kind") == "safety":
+            seen_tids = {id(t) for t in matched_tests}
+            for t in test_results or []:
+                if isinstance(t, dict) and t.get("rule_records") and id(t) not in seen_tids:
+                    matched_tests.append(t)
+                    seen_tids.add(id(t))
 
         if not matched_tests:
             merged.append(rec)
@@ -766,9 +781,10 @@ def merge_stimulus_rules(base_records: list[dict], test_results: list[dict]) -> 
             tid = str(t.get("test_id") or t.get("id") or t.get("name") or "")
             t_verdict = str(t.get("verdict") or "")
             for tr_rec in t.get("rule_records") or []:
-                if tr_rec.get("id") == rec.get("id") or tr_rec.get("name") == rec.get("name"):
+                same_id = bool(rec.get("id") and tr_rec.get("id") == rec.get("id"))
+                same_kn = (tr_rec.get("kind") == rec.get("kind") and tr_rec.get("name") == rec.get("name"))
+                if same_id or same_kn:
                     matched_recs.append((tid, t_verdict, tr_rec))
-                    break
 
         if not matched_recs:
             merged.append(rec)

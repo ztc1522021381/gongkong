@@ -19,6 +19,7 @@ import asyncio
 import concurrent.futures
 import queue
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -235,6 +236,11 @@ def resolve_prompt(task_id: str, prompt: str | None, direction_id: str | None = 
     return task_meta(task_id)["prompt"] or registry.load_task_text(task_id) or _NO_PROMPT
 
 
+from . import settings as _settings
+
+_RUN_CONCURRENCY_SEM = threading.BoundedSemaphore(_settings.PlatformSettings.from_env().max_concurrent_runs)
+
+
 def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None = None,
                       direction_id: str | None = None, session_id: str | None = None,
                       ctx=None) -> None:
@@ -250,6 +256,18 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
 
     if ctx is None:
         ctx = _I.anonymous_context(session_id or "local")
+    if not _RUN_CONCURRENCY_SEM.acquire(blocking=False):
+        q.put({"kind": "fatal", "message": "并发运行数已达上限，请稍后再试"})
+        return
+    try:
+        _run_task_blocking_inner(task_id, q, prompt, direction_id, session_id, ctx)
+    finally:
+        _RUN_CONCURRENCY_SEM.release()
+
+
+def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str | None = None,
+                             direction_id: str | None = None, session_id: str | None = None,
+                             ctx=None) -> None:
     tracker = FaultTracker()
     started = time.time()
     started_iso = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started))
@@ -393,20 +411,50 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
             q.put({"kind": "signal_ctx", "summary": feat.strip()})
         return await ag.run(text_prompt)
 
+    reserved_credits: float | None = None
     try:
         meta = task_meta(task_id)
         state.discard_view_base(session_id, task_id)
 
-        # 建沙箱（失败就退回项目目录并留痕，不能因此跑不了）
+        # 建沙箱（失败直接返回 undetermined，绝不静默回退直接写项目目录）
         try:
             from . import sandbox as _sb
 
-            sandbox = _sb.Sandbox(run_id_hint, registry.project_dir(task_id)).create()
+            sandbox = _sb.Sandbox(
+                run_id_hint,
+                registry.project_dir(task_id),
+                tenant_id=getattr(ctx, "tenant_id", None),
+            ).create()
             work_dir = sandbox.path
         except Exception as e:  # noqa: BLE001
-            sys.stderr.write(f"[web] 建沙箱失败，退回项目目录：{type(e).__name__}: {e}\n")
-            sandbox = None
-            work_dir = registry.project_dir(task_id)
+            err_msg = f"sandbox_failed: 创建隔离沙箱失败：{type(e).__name__}: {e}"
+            sys.stderr.write(f"[web] {err_msg}\n")
+            q.put({
+                "kind": "finish",
+                "ok": False,
+                "sim_ok": False,
+                "verified": False,
+                "timed_out": False,
+                "verdict": V.UNDETERMINED,
+                "verdict_cn": V.VERDICT_CN[V.UNDETERMINED],
+                "verdict_reason": [err_msg],
+                "run_id": run_id_hint,
+                "vertical": direction_id or "plc",
+                "tenant_id": ctx.tenant_id,
+                "text": err_msg,
+            })
+            return
+
+        # 原子预占额度（N11）：防止并发运行双花透支；匿名模式自动跳过
+        try:
+            from . import credits as _C
+            from . import llm_scope as _scope
+
+            if _scope.needs_identity(str(ROOT)) and not ctx.is_anonymous:
+                reserved_credits = _C.reserve(ctx, _C.MIN_TO_START, run_id_hint)
+        except Exception as e:  # noqa: BLE001
+            q.put({"kind": "fatal", "message": f"额度预占失败：{e}"})
+            return
 
         q.put({"kind": "start", "task": task_id, "label": meta["label"], "inferred": meta["inferred"],
                "prompt": (prompt or "").strip()[:200], "sandbox": bool(sandbox)})
@@ -597,6 +645,12 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
                 agent={"turns": getattr(ag, "turns_used", 0), "tool_calls": getattr(ag, "tool_calls_total", 0),
                        "timed_out": timed_out, "finished": bool(text)},
                 expected_rule_count=expected,
+                model={
+                    "generated_by_ai": True,
+                    "prompt_sha256": V.sha256_text(resolve_prompt(task_id, prompt, direction_id)),
+                    "model": getattr(getattr(ag, "cfg", None), "model", None) or "",
+                    "provider": getattr(getattr(ag, "cfg", None), "name", None) or "",
+                },
                 vertical={"id": direction_id or "plc"},
             )
             # 验收包按租户落盘（阶段 5）；老路径只用于没有上下文的情况
@@ -638,20 +692,21 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
         except Exception as e:  # noqa: BLE001
             sys.stderr.write(f"[web] 写运行记录失败：{type(e).__name__}: {e}\n")
 
-        # 扣额度（阶段 5）：只有配了自己的 key/反代才扣；平台默认模型不产生外部费用
+        # 结算额度（阶段 5）：与运行前的 credits.reserve 配对，退回多余部分或补扣差额
         credits_used = None
         try:
             from . import credits as _C
             from . import llm_scope as _scope
 
-            if _scope.needs_identity(str(ROOT)) and not ctx.is_anonymous:
+            if reserved_credits is not None and _scope.needs_identity(str(ROOT)) and not ctx.is_anonymous:
                 tokens = int((getattr(ag, "usage_total", {}) or {}).get("total_tokens", 0) or 0)
                 cpu_s = round(time.time() - started, 2)
                 usage = _C.usage_of(tokens=tokens, cpu_seconds=cpu_s)
-                _C.charge(ctx, usage["total"], f"运行 {task_id}（{direction_id or 'plc'}）", run_id)
+                _C.settle(ctx, reserved_credits, usage["total"], f"运行 {task_id}（{direction_id or 'plc'}）", run_id)
+                reserved_credits = None
                 credits_used = usage
         except Exception as e:  # noqa: BLE001 - 扣费失败不能改结论
-            sys.stderr.write(f"[web] 扣额度失败：{type(e).__name__}: {e}\n")
+            sys.stderr.write(f"[web] 结算额度失败：{type(e).__name__}: {e}\n")
 
         ind = sim_state.get("independent") or {}
         ind = dict(ind)
@@ -730,6 +785,13 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
     except Exception as exc:  # noqa: BLE001
         q.put({"kind": "fatal", "message": f"{type(exc).__name__}: {exc}"})
     finally:
+        if reserved_credits is not None:
+            try:
+                from . import credits as _C
+
+                _C.settle(ctx, reserved_credits, 0.0, f"运行中止退回 {task_id}", run_id_hint)
+            except Exception:  # noqa: BLE001
+                pass
         if mcp_mgr is not None:
             try:
                 mcp_mgr.close_all()
