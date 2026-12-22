@@ -209,6 +209,41 @@ def main() -> int:
     if "is_live_capable_mcp" not in called_by_file.get("webapp/server.py", set()):
         errors.append("webapp/server.py 未使用 policy.is_live_capable_mcp（A-3 口径不一致）")
 
+    # 6c. 治理资产登记表校验（3.2：防“声明了但没接线”，含 P-1 verify_lock）
+    for asset_name, (mod_rel, symbol_name) in policy.GOVERNANCE_ASSETS.items():
+        if mod_rel not in non_policy_sources:
+            errors.append(f"治理资产 {asset_name} 登记的消费模块不存在：{mod_rel}")
+            continue
+        called = called_by_file.get(mod_rel, set())
+        src_txt = non_policy_sources.get(mod_rel, "")
+        if symbol_name not in called and symbol_name not in src_txt:
+            errors.append(f"治理资产 {asset_name} 未在指定模块 {mod_rel} 中找到生产消费点 {symbol_name}（未接线风险）")
+        elif asset_name == "config/mcp.lock.json" and symbol_name not in called:
+            errors.append(f"插件锁校验 {symbol_name}() 必须出现在 {mod_rel} 的调用点集合里（P-1）")
+
+    # 6d. R13 内置 MCP 预设必须锁定 commit SHA / 包版本
+    import mcp_client  # noqa: PLC0415
+
+    sha_pin_re = re.compile(r"@[0-9a-f]{40}$", re.I)
+    for preset in mcp_client.ALL_MCP_PRESETS:
+        pid = str(preset.get("id") or "?")
+        cmd = Path(str(preset.get("command") or "")).name.lower()
+        pargs = [str(x) for x in (preset.get("args") or [])]
+        for a in pargs:
+            if a.startswith("git+https://") and not sha_pin_re.search(a):
+                errors.append(f"R13 预设 {pid} 的 git+https 参数未锁定 40 位 commit SHA：{a}")
+        if cmd.startswith("npx") and pargs:
+            pkg = pargs[-1]
+            if "@" not in pkg.lstrip("@"):
+                errors.append(f"R13 预设 {pid} 的 npx 包未锁定版本：{pkg}")
+
+    # 6e. P-7 / §4.1 禁止生产代码无声绕过 strict_allowlist
+    for rel, txt in non_policy_sources.items():
+        if rel.startswith("tools/") or rel in ("test_bridge.py", "selftest.py"):
+            continue
+        if "strict_allowlist=False" in txt or "strict_allowlist: bool = False" in txt:
+            errors.append(f"{rel}: 禁止生产代码硬编码 strict_allowlist=False（P-7 / §4.1）")
+
     # 7. 文档—实现一致性防死代码断言
     for req_file in ("webapp/server.py", "webapp/runner.py"):
         if "settings" not in non_policy_sources.get(req_file, ""):

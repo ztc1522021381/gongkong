@@ -52,19 +52,45 @@ _EMB_NO_PROMPT = (
 )
 
 
+def _audit_plugin_lock_drift(ctx, plugin_id: str, reason: str) -> None:
+    """记录插件未锁定或 schema 哈希漂移审计事件（P-1 fail-closed）。"""
+    try:
+        from . import identity as _I
+
+        eff_ctx = ctx or _I.anonymous_context("local")
+        _I.audit(eff_ctx, "plugin_lock_drift", plugin_id, reason[:500])
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"[web] 记录 plugin_lock_drift 审计失败：{e}\n")
+
+
 def _collect_mcp_configs(
     direction_id: str | None,
     tenant_id: str | None = None,
     target_id: str | None = None,
+    *,
+    ctx=None,
+    drift_notes: list[str] | None = None,
+    audit_drift: bool = True,
 ) -> list[mcp_client.McpServerConfig]:
     did = (direction_id or "plc").strip() or "plc"
     bridge = mcp_client.load_bridge_config(ROOT, tenant_id=tenant_id)
     import plugins as _plugins
 
+    plugin_ids = _plugins.plugin_mcp_ids(ROOT, tenant_id=tenant_id)
     cfgs: list[mcp_client.McpServerConfig] = []
     for c in _plugins.effective_mcp_configs(ROOT, tenant_id=tenant_id):
         if not c.matches_target(did, target_id):
             continue
+        if c.id in plugin_ids:
+            ok_lock, lock_reason = _plugins.verify_lock(ROOT, c.id, None, tenant_id=tenant_id)
+            if not ok_lock:
+                msg = f"undetermined: 插件 {c.id} 锁校验未通过，拒绝挂载（{lock_reason}）"
+                sys.stderr.write(f"[web] {msg}\n")
+                if audit_drift:
+                    _audit_plugin_lock_drift(ctx, c.id, lock_reason)
+                if drift_notes is not None:
+                    drift_notes.append(msg)
+                continue
         mc = mcp_client.inject_comsol_env(c, bridge, fallback_root=ROOT)
         try:
             mcp_client.validate_mcp_command(mc, root=ROOT)
@@ -410,10 +436,32 @@ def _run_task_blocking_inner(
         nonlocal mcp_mgr
         cfg = llm.LlmConfig.load(str(ROOT))
         tid = getattr(ctx, "tenant_id", None)
-        mcp_cfgs = _collect_mcp_configs(direction_id, tenant_id=tid, target_id=target_id)
+        drift_notes: list[str] = []
+        mcp_cfgs = _collect_mcp_configs(
+            direction_id, tenant_id=tid, target_id=target_id, ctx=ctx, drift_notes=drift_notes
+        )
+        if drift_notes:
+            q.put({"kind": "message_end", "text": " | ".join(drift_notes)})
         if mcp_cfgs:
+            import plugins as _plugins
+
+            plugin_ids = _plugins.plugin_mcp_ids(ROOT, tenant_id=tid)
             mcp_mgr = mcp_client.McpManager(mcp_cfgs, strict_allowlist=True, root=ROOT)
             mounted = await asyncio.to_thread(mcp_mgr.connect_all)
+            # 运行时工具 schema 哈希二次校验（P-1：防上游静默篡改工具定义）
+            for sid in list(mcp_mgr.clients):
+                if sid not in plugin_ids:
+                    continue
+                live_tools = mcp_mgr.live_tools_by_server.get(sid) or []
+                ok_lock, lock_reason = _plugins.verify_lock(ROOT, sid, live_tools, tenant_id=tid)
+                if not ok_lock:
+                    msg = f"undetermined: 插件 {sid} 运行时工具 schema 校验失败，已卸载（{lock_reason}）"
+                    sys.stderr.write(f"[web] {msg}\n")
+                    mcp_mgr.unmount_server(sid, lock_reason)
+                    _audit_plugin_lock_drift(ctx, sid, lock_reason)
+                    drift_notes.append(msg)
+                    q.put({"kind": "message_end", "text": msg})
+            mounted = list(mcp_mgr.mounted.values())
             if mounted or mcp_mgr.errors:
                 summary_parts = []
                 if mounted:
@@ -538,7 +586,12 @@ def _run_task_blocking_inner(
         )
 
         # 若本次挂载了 COMSOL 等长耗时仿真 MCP，允许单轮运行超时放宽到其配置上限（测试把 AGENT_TIMEOUT 调小时保持尊重）
-        mcp_pre = _collect_mcp_configs(direction_id, tenant_id=getattr(ctx, "tenant_id", None), target_id=target_id)
+        mcp_pre = _collect_mcp_configs(
+            direction_id,
+            tenant_id=getattr(ctx, "tenant_id", None),
+            target_id=target_id,
+            audit_drift=False,
+        )
         has_comsol_mcp = any(c.id.lower().startswith("comsol") for c in mcp_pre)
         run_timeout = (
             max(AGENT_TIMEOUT, int(max((c.timeout_s for c in mcp_pre), default=0)))

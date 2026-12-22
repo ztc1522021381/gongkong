@@ -2,8 +2,9 @@
   "id": "ws63-nearlink-dap",
   "name": "星闪 WS63 / E528H-WS63 (CMSIS-DAP / OpenOCD)",
   "version": "0.1.0",
-  "channel": "latest",
-  "source": "https://gitcode.com/sanchuanhehe/hs-openocd",
+  "channel": "commit",
+  "source": "https://github.com/microhenrio/openocd-mcp",
+  "toolchain_source": "https://gitcode.com/sanchuanhehe/hs-openocd",
   "direction": "embedded",
   "targets": [
     "ws63-nearlink"
@@ -15,7 +16,7 @@
     "command": "uvx",
     "args": [
       "--from",
-      "git+https://github.com/microhenrio/openocd-mcp",
+      "git+https://github.com/microhenrio/openocd-mcp@2e3307f4b5e617e8ca7100a91b8ad9cf6ca889b9",
       "openocd-mcp"
     ],
     "env": {

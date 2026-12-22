@@ -49,7 +49,11 @@ STM32_MCP_PRESETS: list[dict[str, Any]] = [
         "repo": "konbakuyomu/pyocd-debug-mcp",
         "transport": "stdio",
         "command": "uvx",
-        "args": ["--from", "git+https://github.com/konbakuyomu/pyocd-debug-mcp", "pyocd-debug-mcp"],
+        "args": [
+            "--from",
+            "git+https://github.com/konbakuyomu/pyocd-debug-mcp@6fa8b04e3affca40a5a5dd961a9ad14b82090ba0",
+            "pyocd-debug-mcp",
+        ],
         "direction": "embedded",
         "timeout_s": 60,
         "description": "Python + pyOCD：约 58 个调试工具，支持烧录、断点、HardFault 自动解码、FreeRTOS 栈检查、SVD 外设寄存器、RTT。",
@@ -71,7 +75,11 @@ STM32_MCP_PRESETS: list[dict[str, Any]] = [
         "repo": "microhenrio/openocd-mcp",
         "transport": "stdio",
         "command": "uvx",
-        "args": ["--from", "git+https://github.com/microhenrio/openocd-mcp", "openocd-mcp"],
+        "args": [
+            "--from",
+            "git+https://github.com/microhenrio/openocd-mcp@2e3307f4b5e617e8ca7100a91b8ad9cf6ca889b9",
+            "openocd-mcp",
+        ],
         "direction": "embedded",
         "timeout_s": 60,
         "description": "轻量 Python OpenOCD MCP：支持 ELF 符号读写变量、SVD 外设寄存器检查与 halt/step/flash。",
@@ -82,7 +90,11 @@ STM32_MCP_PRESETS: list[dict[str, Any]] = [
         "repo": "Helistana/mcp-stm32cubeide-server",
         "transport": "stdio",
         "command": "uvx",
-        "args": ["--from", "git+https://github.com/Helistana/mcp-stm32cubeide-server", "mcp-stm32cubeide-server"],
+        "args": [
+            "--from",
+            "git+https://github.com/Helistana/mcp-stm32cubeide-server@860d90bf539415cd9ca9edbafc4a163e0bd8965b",
+            "mcp-stm32cubeide-server",
+        ],
         "direction": "embedded",
         "timeout_s": 120,
         "description": "打通 .ioc 生成、STM32CubeIDE 无头编译、STM32_Programmer_CLI 烧录及 GDB/OpenOCD 诊断。",
@@ -93,7 +105,7 @@ STM32_MCP_PRESETS: list[dict[str, Any]] = [
         "repo": "Klievan/jlink-mcp",
         "transport": "stdio",
         "command": "npx",
-        "args": ["-y", "jlink-mcp"],
+        "args": ["-y", "jlink-mcp@0.8.0"],
         "direction": "embedded",
         "timeout_s": 60,
         "description": "Node.js 驱动 J-Link / OpenOCD，擅长 RTT 实时日志过滤、Flash 烧录与 Cortex-M 异常分析。",
@@ -131,7 +143,11 @@ COMSOL_MCP_PRESETS: list[dict[str, Any]] = [
         "repo": "ai55798-oss/comsol-mph-mcp",
         "transport": "stdio",
         "command": "uvx",
-        "args": ["--from", "git+https://github.com/ai55798-oss/comsol-mph-mcp", "comsol-mph-mcp"],
+        "args": [
+            "--from",
+            "git+https://github.com/ai55798-oss/comsol-mph-mcp@3a4c560877ddcbd789c8e7bbc67c565cf714e58f",
+            "comsol-mph-mcp",
+        ],
         "direction": "*",
         "timeout_s": 120,
         "description": "GitHub 开源 COMSOL MPh MCP：参数扫描、瞬态研究、收敛诊断与离线 Mock 后端。",
@@ -142,7 +158,11 @@ COMSOL_MCP_PRESETS: list[dict[str, Any]] = [
         "repo": "wjc9011/COMSOL_Multiphysics_MCP",
         "transport": "stdio",
         "command": "uvx",
-        "args": ["--from", "git+https://github.com/wjc9011/COMSOL_Multiphysics_MCP", "comsol-mcp"],
+        "args": [
+            "--from",
+            "git+https://github.com/wjc9011/COMSOL_Multiphysics_MCP@4cc1185d3a4612ce07e50f3d05b5ef1e31be14f7",
+            "comsol-mcp",
+        ],
         "direction": "*",
         "timeout_s": 120,
         "description": "GitHub 开源 COMSOL 全流程 MCP：几何建模、物理场配置、网格划分、求解与结果评估。",
@@ -608,24 +628,6 @@ def _safe_bool(v: Any, default: bool = False) -> bool:
         return as_bool(v, default=default)
     except ValueError:
         return default
-
-
-def classify_tool_risk(tool_name: str, description: str = "") -> str:
-    """复用 policy.classify_tool_effects，保持兼容的粗粒度风险标签（未知一律 high_risk）。"""
-    import policy as _pol
-
-    effects = _pol.classify_tool_effects(tool_name, description)
-    if _pol.EFFECT_EXEC_HOST in effects:
-        return "shell"
-    if _pol.EFFECT_DESKTOP in effects:
-        return "desktop_control"
-    if _pol.EFFECT_WRITE_DEVICE in effects:
-        return "write_target"
-    if _pol.EFFECT_UNKNOWN in effects:
-        return "high_risk_unknown"
-    if _pol.EFFECT_WRITE_HOST in effects:
-        return "write_host"
-    return "read"
 
 
 def _build_safe_child_env(
@@ -1386,19 +1388,20 @@ class McpHttpClient:
 def probe_mcp_server(
     cfg: McpServerConfig,
     *,
-    strict_allowlist: bool = False,
+    strict_allowlist: bool = True,
     root: Path | None = None,
 ) -> dict[str, Any]:
     """一次连接探测服务是否可用并返回工具清单，结束立刻断开。"""
     t0 = time.time()
-    if strict_allowlist:
-        validate_mcp_command(cfg, root=root)
-    client = (
-        McpHttpClient(cfg)
-        if cfg.transport == "http"
-        else McpStdioClient(cfg, strict_allowlist=strict_allowlist, root=root)
-    )
+    client: McpHttpClient | McpStdioClient | None = None
     try:
+        if strict_allowlist:
+            validate_mcp_command(cfg, root=root)
+        client = (
+            McpHttpClient(cfg)
+            if cfg.transport == "http"
+            else McpStdioClient(cfg, strict_allowlist=strict_allowlist, root=root)
+        )
         client.start()
         tools = client.list_tools()
         permitted = [t for t in tools if cfg.tool_permitted(t["name"], str(t.get("description") or ""))]
@@ -1420,7 +1423,8 @@ def probe_mcp_server(
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "id": cfg.id, "ms": int((time.time() - t0) * 1000), "error": str(e), "tools": []}
     finally:
-        client.close()
+        if client is not None:
+            client.close()
 
 
 @dataclass
@@ -1442,6 +1446,7 @@ class McpManager:
         self.clients: dict[str, McpStdioClient | McpHttpClient] = {}
         self.errors: dict[str, str] = {}
         self.mounted: dict[str, MountedMcpTool] = {}
+        self.live_tools_by_server: dict[str, list[dict[str, Any]]] = {}
 
     def connect_all(self) -> list[MountedMcpTool]:
         out: list[MountedMcpTool] = []
@@ -1454,7 +1459,9 @@ class McpManager:
             try:
                 client.start()
                 self.clients[cfg.id] = client
-                for t in client.list_tools():
+                raw_tools = list(client.list_tools())
+                self.live_tools_by_server[cfg.id] = raw_tools
+                for t in raw_tools:
                     rname = str(t["name"])
                     rdesc = str(t.get("description") or "")
                     if not cfg.tool_mountable(rname, rdesc):
@@ -1513,6 +1520,20 @@ class McpManager:
                     "raw": {"approval": rec},
                 }
         return client.call_tool(mt.remote_name, arguments)
+
+    def unmount_server(self, server_id: str, reason: str) -> None:
+        """卸载并关闭指定 MCP 服务（用于运行时 mcp.lock.json 漂移 fail-closed 拦截）。"""
+        client = self.clients.pop(server_id, None)
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+        drop_keys = [k for k, mt in self.mounted.items() if mt.server_id == server_id]
+        for k in drop_keys:
+            self.mounted.pop(k, None)
+        self.live_tools_by_server.pop(server_id, None)
+        self.errors[server_id] = reason
 
     def close_all(self) -> None:
         for client in list(self.clients.values()):

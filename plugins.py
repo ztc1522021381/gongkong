@@ -36,8 +36,9 @@ class PluginManifest:
     id: str
     name: str
     version: str = "0.1.0"
-    channel: str = "latest"
+    channel: str = "commit"
     source: str = ""
+    toolchain_source: str = ""
     direction: str = "embedded"
     targets: tuple[str, ...] = ()
     enabled: bool = False
@@ -51,7 +52,7 @@ class PluginManifest:
         pid = str(raw.get("id") or "").strip().lower()
         if not ID_RE.fullmatch(pid):
             raise ValueError(f"非法插件 id：{pid!r}（须匹配 {ID_RE.pattern}）")
-        ch = str(raw.get("channel") or "latest").strip().lower()
+        ch = str(raw.get("channel") or "commit").strip().lower()
         if ch not in ALLOWED_CHANNELS:
             raise ValueError(f"非法升级渠道：{ch!r}（仅允许 {sorted(ALLOWED_CHANNELS)}）")
         targets = tuple(str(t).strip().lower() for t in (raw.get("targets") or ()) if str(t).strip())
@@ -61,6 +62,7 @@ class PluginManifest:
             version=str(raw.get("version") or "0.1.0"),
             channel=ch,
             source=str(raw.get("source") or "").strip(),
+            toolchain_source=str(raw.get("toolchain_source") or "").strip(),
             direction=str(raw.get("direction") or "embedded").strip().lower(),
             targets=targets,
             enabled=bool(raw.get("enabled", False)),
@@ -77,6 +79,7 @@ class PluginManifest:
             "version": self.version,
             "channel": self.channel,
             "source": self.source,
+            "toolchain_source": self.toolchain_source,
             "direction": self.direction,
             "targets": list(self.targets),
             "enabled": self.enabled,
@@ -125,8 +128,15 @@ def load_state(root: Path, tenant_id: str | None = None) -> dict[str, bool]:
     return {}
 
 
-def toggle_plugin(root: Path, plugin_id: str, enabled: bool, *, tenant_id: str | None = None) -> dict[str, bool]:
-    """热启停插件（仅写独立 state 文件，不改源码与清单，不卸载插件）。"""
+def toggle_plugin(
+    root: Path,
+    plugin_id: str,
+    enabled: bool,
+    *,
+    tenant_id: str | None = None,
+    audit_ctx: object | None = None,
+) -> dict[str, bool]:
+    """热启停插件（仅写独立 state 文件，不改源码与清单，不卸载插件；提供 audit_ctx 时留痕审计）。"""
     pid = (plugin_id or "").strip().lower()
     if not ID_RE.fullmatch(pid):
         raise ValueError(f"非法插件 id：{pid!r}")
@@ -137,6 +147,15 @@ def toggle_plugin(root: Path, plugin_id: str, enabled: bool, *, tenant_id: str |
         {"schema_version": 1, "enabled": cur, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
         mode=0o600,
     )
+    if audit_ctx is not None:
+        from webapp import identity as _I
+
+        _I.audit(
+            audit_ctx,
+            "plugin_enable" if enabled else "plugin_disable",
+            pid,
+            f"tenant={tenant_id or 'default'} enabled={bool(enabled)}",
+        )
     return cur
 
 
@@ -238,6 +257,7 @@ def record_upgrade_lock(
     tools: list[dict[str, Any]] | None = None,
     source: str = "",
     direction: str = "",
+    ref_kind: str = "",
     tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """升级或首次安装后写入本地 `config/mcp.lock.json`，并返回与旧 lock 的高危 diff。"""
@@ -248,9 +268,12 @@ def record_upgrade_lock(
     prev = dict(lock["plugins"].get(pid) or {})
     new_tools = list(tools or ())
     diff = diff_tools(list(prev.get("tools") or ()), new_tools, direction=direction)
+    clean_ref = str(resolved_ref).strip()
+    eff_ref_kind = ref_kind or _infer_ref_kind("", clean_ref)
     entry = {
         "source": source or str(prev.get("source") or ""),
-        "resolved_ref": str(resolved_ref).strip(),
+        "resolved_ref": clean_ref,
+        "ref_kind": eff_ref_kind,
         "resolved_version": str(resolved_version).strip(),
         "tool_schema_sha256": compute_tools_digest(new_tools),
         "tools": [
@@ -274,34 +297,253 @@ def record_upgrade_lock(
     return {"plugin_id": pid, "entry": entry, "diff": diff}
 
 
+_HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.I)
+_TAG_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+
+
+def _infer_ref_kind(channel: str, resolved_ref: str) -> str:
+    ref = (resolved_ref or "").strip()
+    if channel == "local" or ref == "local":
+        return "local"
+    if _HEX_SHA_RE.fullmatch(ref):
+        return "commit"
+    return "tag"
+
+
+def pin_mcp_args(args: list[str], resolved_ref: str) -> list[str]:
+    """将 args 中 git+https://... 参数强制锁定到 resolved_ref（P-9：以锁为准覆盖旧 @ref）。"""
+    ref = (resolved_ref or "").strip()
+    if not ref or ref == "local":
+        return list(args)
+    out: list[str] = []
+    for a in args:
+        s = str(a)
+        if s.startswith("git+https://"):
+            prefix, _, tail = s.partition("://")
+            if "/" in tail:
+                host, _, path_part = tail.partition("/")
+                base_path = path_part.split("@", 1)[0]
+                out.append(f"{prefix}://{host}/{base_path}@{ref}")
+            else:
+                out.append(f"{s.split('@', 1)[0]}@{ref}")
+        else:
+            out.append(s)
+    return out
+
+
+def extract_git_url(pm: PluginManifest) -> str:
+    """从插件清单的 mcp.args 或 source 中提取 git 仓库 URL。"""
+    for a in pm.mcp.get("args") or ():
+        s = str(a).strip()
+        if s.startswith("git+https://"):
+            return s.removeprefix("git+").split("@", 1)[0]
+    if pm.source.startswith("https://"):
+        return pm.source
+    return ""
+
+
+def extract_pinned_ref(pm: PluginManifest) -> str:
+    """若 mcp.args 的 git+https:// URL 已带 @<ref>，提取该 ref。"""
+    for a in pm.mcp.get("args") or ():
+        s = str(a).strip()
+        if s.startswith("git+https://"):
+            tail = s.split("/", 3)[-1]
+            if "@" in tail:
+                return tail.rsplit("@", 1)[1].strip()
+    return ""
+
+
+def resolve_plugin_ref(pm: PluginManifest, *, ref: str = "") -> str:
+    """按升级渠道（commit/tag/latest/local）将插件来源解析为可锁定的实际 ref（P-8：校验格式）。"""
+    explicit = (ref or "").strip()
+    if pm.channel == "local":
+        return explicit or "local"
+    if pm.channel == "commit":
+        cand = explicit or extract_pinned_ref(pm)
+        if not cand:
+            raise ValueError(f"插件 {pm.id!r} 的 channel=commit，但未提供 --ref 或在 mcp.args 中写明 @<sha>")
+        if not _HEX_SHA_RE.fullmatch(cand):
+            raise ValueError(f"插件 {pm.id!r} 的 channel=commit 要求 40 位十六进制 SHA，实际：{cand!r}")
+        return cand.lower()
+    if pm.channel == "tag":
+        cand = explicit or extract_pinned_ref(pm)
+        if not cand:
+            raise ValueError(f"插件 {pm.id!r} 的 channel=tag，但未提供 --ref 或在 mcp.args 中写明 @<tag>")
+        if ".." in cand or not _TAG_REF_RE.fullmatch(cand):
+            raise ValueError(f"插件 {pm.id!r} 的 tag 名称非法：{cand!r}")
+        return cand
+    # channel == "latest"：走远端 git ls-remote 解析为具体 commit SHA 并回写锁文件
+    if explicit:
+        if not _HEX_SHA_RE.fullmatch(explicit):
+            raise ValueError(f"插件 {pm.id!r} 的 --ref 必须是 40 位十六进制 SHA，实际：{explicit!r}")
+        return explicit.lower()
+    repo_url = extract_git_url(pm)
+    if not repo_url:
+        raise ValueError(f"插件 {pm.id!r} 未声明可解析的 git URL（source 或 mcp.args）")
+    import runtime as _rt
+
+    res = _rt.exec_cmd(["git", "ls-remote", repo_url, "HEAD"], timeout=30.0, apply_limits=False)
+    if res.returncode != 0 or not res.stdout.strip():
+        raise RuntimeError(f"解析远端 HEAD 失败（{repo_url}）：{(res.stderr or res.stdout or '').strip()[:200]}")
+    sha = res.stdout.strip().split()[0].strip()
+    if not _HEX_SHA_RE.fullmatch(sha):
+        raise RuntimeError(f"远端 HEAD 不是合法 40 位 SHA：{sha!r}")
+    return sha.lower()
+
+
+def fetch_plugin_tools(
+    pm: PluginManifest,
+    *,
+    resolved_ref: str = "",
+    root: Path | None = None,
+    allow_unlisted: bool = False,
+) -> list[dict[str, Any]]:
+    """启动插件 MCP 并调用 tools/list 拉取实时工具清单（P-7：默认强制命令白名单）。"""
+    mcp_raw = dict(pm.mcp)
+    if "args" in mcp_raw and isinstance(mcp_raw["args"], list):
+        mcp_raw["args"] = pin_mcp_args([str(x) for x in mcp_raw["args"]], resolved_ref)
+    merged = {
+        "id": pm.id,
+        "name": pm.name,
+        "direction": pm.direction,
+        "targets": list(pm.targets),
+        "enabled": True,
+        "repo": pm.source,
+        "description": pm.description,
+        **mcp_raw,
+    }
+    cfg = mcp_client.McpServerConfig.from_dict(merged)
+    use_strict = not bool(allow_unlisted)
+    if cfg.transport != "http" and use_strict:
+        mcp_client.validate_mcp_command(cfg, root=root)
+    client = (
+        mcp_client.McpHttpClient(cfg)
+        if cfg.transport == "http"
+        else mcp_client.McpStdioClient(cfg, strict_allowlist=use_strict, root=root)
+    )
+    try:
+        client.start()
+        return list(client.list_tools())
+    finally:
+        client.close()
+
+
+def install_or_upgrade_plugin(
+    root: Path,
+    plugin_id: str,
+    *,
+    ref: str = "",
+    version: str = "",
+    yes: bool = False,
+    allow_unlisted: bool = False,
+    tenant_id: str | None = None,
+    ref_resolver=None,
+    tools_fetcher=None,
+    confirm_fn=None,
+) -> dict[str, Any]:
+    """安装/升级插件：解析 channel → 拉取 tools/list → 高危 diff 确认 → 写入 mcp.lock.json。"""
+    pid = (plugin_id or "").strip().lower()
+    pm = next((p for p in discover_plugins(root, tenant_id=tenant_id) if p.id == pid), None)
+    if pm is None:
+        raise FileNotFoundError(f"未在 plugins.d/ 找到插件：{pid!r}")
+
+    resolved_ref = ref_resolver(pm, ref=ref) if ref_resolver else resolve_plugin_ref(pm, ref=ref)
+    new_tools = (
+        list(tools_fetcher(pm, resolved_ref=resolved_ref, root=root))
+        if tools_fetcher
+        else fetch_plugin_tools(pm, resolved_ref=resolved_ref, root=root, allow_unlisted=allow_unlisted)
+    )
+    lock = load_lock(root, tenant_id=tenant_id)
+    prev = dict(lock["plugins"].get(pid) or {})
+    diff = diff_tools(list(prev.get("tools") or ()), new_tools, direction=pm.direction)
+
+    if diff["newly_high_risk"] and not yes:
+        if confirm_fn is not None:
+            ok = bool(confirm_fn(diff["newly_high_risk"]))
+        elif sys.stdin.isatty():
+            names = ", ".join(x["name"] for x in diff["newly_high_risk"])
+            ans = input(f"插件 {pid} 新增/变更以下高危工具：{names}。确认写入锁定文件？[y/N] ").strip().lower()
+            ok = ans in ("y", "yes")
+        else:
+            ok = False
+        if not ok:
+            raise PermissionError(
+                f"插件 {pid} 存在新增/变更高危工具 {diff['newly_high_risk']}，未获确认（非交互/CI 请显式传 --yes）"
+            )
+
+    res = record_upgrade_lock(
+        root,
+        pid,
+        resolved_ref=resolved_ref,
+        resolved_version=version or pm.version,
+        tools=new_tools,
+        source=pm.source or extract_git_url(pm),
+        direction=pm.direction,
+        ref_kind=_infer_ref_kind(pm.channel, resolved_ref),
+        tenant_id=tenant_id,
+    )
+    return {**res, "diff": diff, "written": True}
+
+
 def verify_lock(
     root: Path,
     plugin_id: str,
-    live_tools: list[dict[str, Any]],
+    live_tools: list[dict[str, Any]] | None = None,
     *,
     tenant_id: str | None = None,
 ) -> tuple[bool, str]:
-    """校验运行时工具 schema 是否与本地 `mcp.lock.json` 一致（防上游静默篡改）。"""
+    """校验插件是否已写入本地 `mcp.lock.json` 且运行时工具 schema 未漂移（防上游静默篡改）。
+
+    live_tools 为 None 时仅做启动前锁定存在性校验；传入实时 tools/list 后做完整 SHA-256 哈希校验。
+    """
     pid = (plugin_id or "").strip().lower()
     lock = load_lock(root, tenant_id=tenant_id)
     entry = lock["plugins"].get(pid)
     if not entry:
         return False, f"插件 {pid!r} 尚未写入本地锁定文件 mcp.lock.json"
     expected = str(entry.get("tool_schema_sha256") or "")
+    if not expected:
+        return False, f"插件 {pid!r} 锁定记录缺少 tool_schema_sha256"
+    ref_kind = str(entry.get("ref_kind") or _infer_ref_kind("", str(entry.get("resolved_ref") or "")))
+    warn_suffix = " (warning: ref_kind=tag 可被上游移动，建议锁定 40 位 commit SHA)" if ref_kind == "tag" else ""
+    if live_tools is None:
+        return True, f"locked{warn_suffix}"
     actual = compute_tools_digest(live_tools)
     if expected != actual:
         return False, f"插件 {pid!r} 工具 schema 哈希漂移（expected={expected[:12]} actual={actual[:12]}）"
-    return True, "ok"
+    return True, f"ok{warn_suffix}"
+
+
+def plugin_mcp_ids(root: Path, *, tenant_id: str | None = None) -> set[str]:
+    """返回当前由 plugins.d 提供（未被 config/mcp.json 覆盖）的已启用插件 id 集合。"""
+    override_ids = {cfg.id for cfg in mcp_client.load_mcp_servers(root, tenant_id=tenant_id)}
+    return {
+        pm.id
+        for pm in discover_plugins(root, tenant_id=tenant_id)
+        if pm.enabled and pm.mcp and pm.id not in override_ids
+    }
 
 
 def effective_mcp_configs(root: Path, *, tenant_id: str | None = None) -> list[mcp_client.McpServerConfig]:
-    """合并 config/mcp.json 与已启用的 plugins.d/* 清单（去重，config/mcp.json 优先）。"""
+    """合并 config/mcp.json 与已启用的 plugins.d/* 清单（去重，config/mcp.json 优先，自动套用锁定的 ref）。"""
     by_id: dict[str, mcp_client.McpServerConfig] = {}
     for cfg in mcp_client.load_mcp_servers(root, tenant_id=tenant_id):
         by_id[cfg.id] = cfg
+    lock_plugins = load_lock(root, tenant_id=tenant_id).get("plugins") or {}
     for pm in discover_plugins(root, tenant_id=tenant_id):
         if not pm.enabled or not pm.mcp or pm.id in by_id:
             continue
+        mcp_raw = dict(pm.mcp)
+        lk = lock_plugins.get(pm.id)
+        if isinstance(lk, dict) and lk.get("resolved_ref") and isinstance(mcp_raw.get("args"), list):
+            orig_args = [str(x) for x in mcp_raw["args"]]
+            locked_ref = str(lk["resolved_ref"]).strip()
+            existing_ref = extract_pinned_ref(pm)
+            if existing_ref and locked_ref and locked_ref != "local" and existing_ref.lower() != locked_ref.lower():
+                sys.stderr.write(
+                    f"[plugins] {pm.id} 清单 ref ({existing_ref[:12]}) 与 mcp.lock.json ({locked_ref[:12]}) 不一致，已强制以锁为准\n"
+                )
+            mcp_raw["args"] = pin_mcp_args(orig_args, locked_ref)
         merged = {
             "id": pm.id,
             "name": pm.name,
@@ -310,7 +552,7 @@ def effective_mcp_configs(root: Path, *, tenant_id: str | None = None) -> list[m
             "enabled": True,
             "repo": pm.source,
             "description": pm.description,
-            **pm.mcp,
+            **mcp_raw,
         }
         by_id[pm.id] = mcp_client.McpServerConfig.from_dict(merged)
     return list(by_id.values())
@@ -325,6 +567,21 @@ def _cli_main(argv: list[str] | None = None) -> int:
     en.add_argument("plugin_id")
     dis = sub.add_parser("disable", help="热禁用插件（不卸载）")
     dis.add_argument("plugin_id")
+    for sub_name, help_text in (
+        ("install", "安装插件：解析 channel、拉取 tools/list、复核高危 diff 并写入 config/mcp.lock.json"),
+        ("upgrade", "升级插件：重新解析 channel、输出高危 diff 并更新 config/mcp.lock.json"),
+        ("lock", "为插件刷新/写入 config/mcp.lock.json 锁定记录"),
+    ):
+        sp = sub.add_parser(sub_name, help=help_text)
+        sp.add_argument("plugin_id")
+        sp.add_argument("--ref", default="", help="显式指定 git commit SHA 或 tag")
+        sp.add_argument("--version", default="", help="可选记录的版本号")
+        sp.add_argument("--yes", action="store_true", help="跳过新增高危工具的交互确认（CI 使用）")
+        sp.add_argument(
+            "--allow-unlisted",
+            action="store_true",
+            help="显式允许在安装探测阶段执行不在白名单内的 MCP 命令（高危，默认拒绝）",
+        )
     args = parser.parse_args(argv)
 
     if args.cmd == "list":
@@ -339,11 +596,36 @@ def _cli_main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "enable":
         toggle_plugin(root, args.plugin_id, True)
-        print(f"已启用插件 {args.plugin_id}（如需连接真机仍须 GK_ALLOW_LIVE=1）")
+        print(
+            f"已启用插件 {args.plugin_id}（如需连接真机仍须 GK_ALLOW_LIVE=1；运行时须先通过 install/lock 写入 mcp.lock.json）"
+        )
         return 0
     if args.cmd == "disable":
         toggle_plugin(root, args.plugin_id, False)
         print(f"已禁用插件 {args.plugin_id}")
+        return 0
+    if args.cmd in ("install", "upgrade", "lock"):
+        try:
+            res = install_or_upgrade_plugin(
+                root,
+                args.plugin_id,
+                ref=args.ref,
+                version=args.version,
+                yes=bool(args.yes),
+                allow_unlisted=bool(args.allow_unlisted),
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"操作失败：{exc}", file=sys.stderr)
+            return 1
+        diff = res["diff"]
+        print(
+            f"已锁定插件 {res['plugin_id']} ref={res['entry']['resolved_ref'][:12]} "
+            f"sha256={res['entry']['tool_schema_sha256'][:12]} "
+            f"(added={len(diff['added'])}, removed={len(diff['removed'])}, changed={len(diff['changed'])}, "
+            f"newly_high_risk={len(diff['newly_high_risk'])})"
+        )
+        for item in diff["newly_high_risk"]:
+            print(f"  [高危] {item['change']} {item['name']} -> {item['effects']}")
         return 0
     return 1
 

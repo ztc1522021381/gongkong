@@ -129,7 +129,7 @@ def test_mcp_probe_missing_binary_is_graceful():
             "enabled": True,
         }
     )
-    res = MC.probe_mcp_server(cfg)
+    res = MC.probe_mcp_server(cfg, strict_allowlist=False)
     assert res["ok"] is False
     assert "找不到" in res["error"] or "No such file" in res["error"]
 

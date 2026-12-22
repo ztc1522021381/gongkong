@@ -16,13 +16,9 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-ROOT = Path(r"E:\Desktop\DeepSeek\DSH work\gongkong")
-# 阶段 3 的起点：阶段 3-B（Linux 部署脚本）之前。
-# 不能用 3096733（阶段 0）—— 阶段 0/1/2 的多方向骨架改动当然在里面，
-# 那些是「为接入方向而做的框架准备」，不是「接入某个方向时改内核」。
-STAGE3_BASE = "92647cb"
-
-env = {"PATH": r"D:\git\bin;D:\git\cmd;D:\git\ucrt64\bin;" + __import__("os").environ.get("PATH", "")}
+ROOT = Path(__file__).resolve().parent.parent
+# 重新基线化到 v17.4 tag（P-4）：监控此后是否在不声明理由的情况下意外改动内核核心或金样例
+STAGE3_BASE = "v17.4"
 
 fails: list[str] = []
 
@@ -35,7 +31,7 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 def git(*args: str) -> str:
     r = subprocess.run(
-        ["git", "-C", str(ROOT), *args], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env
+        ["git", "-C", str(ROOT), *args], capture_output=True, text=True, encoding="utf-8", errors="replace"
     )
     return (r.stdout or "").strip()
 
@@ -81,6 +77,14 @@ def main() -> int:
         "web/app.js": "阶段 5：启动先问要不要登录 + 401 弹登录框 + 额度不足标未判定",
         "web/index.html": "阶段 5：账户区（默认隐藏）+ 登录遮罩 + account.js",
         "webapp/security.py": "阶段 6：Host 白名单可用 DSH_ALLOWED_HOSTS 追加（内网访问）",
+        "proxy.py": "v17.4+ (b29feba)：cp1252 Windows runner UTF-8 stdout/stderr 兼容修复",
+        "webapp/flash_approvals.py": "v17.4+ (65d90af)：Python 3.11 shutil.rmtree onerror 兼容修复",
+        "webapp/retention.py": "v17.4+ (858ef81/65d90af)：插件与格式/CI 同步修复",
+        "plugins.py": "v17.5：P-1 插件锁 install/upgrade/lock CLI 与 verify_lock 接线、P-2 toolchain_source、P-6 审计",
+        "plugins.d/ws63-nearlink-dap/plugin.json": "v17.5：P-2 source 与 mcp.args 一致、channel 改 commit 并锁 SHA",
+        "mcp_client.py": "v17.5：P-1 live_tools_by_server/unmount_server、P-3 删除死代码、R13 预设锁 SHA/版本",
+        "policy.py": "v17.5：3.2 新增 GOVERNANCE_ASSETS 治理资产登记表",
+        "pyproject.toml": "v17.5：版本号同步 0.17.5",
     }
     added = set(git("diff", "--name-only", "--diff-filter=A", STAGE3_BASE, "HEAD").split("\n"))
     modified_kernel = [f for f in kernel if f not in added]
@@ -136,13 +140,12 @@ def main() -> int:
     )
 
     print("\n=== 4. 嵌入式方向是否只靠 directions/ 目录 ===")
+    emb_dir = ROOT / "directions" / "embedded"
     emb = [f for f in changed if f.startswith("directions/embedded/")]
-    print(f"  directions/embedded/ 下 {len(emb)} 个文件：")
-    for f in emb:
-        print(f"    {f}")
-    check("嵌入式方向包自带 judge.py（无验收器不得上架）", "directions/embedded/judge.py" in emb)
-    check("嵌入式方向包自带 prompt.md（提示词不写死在 agent.py）", "directions/embedded/prompt.md" in emb)
-    check("嵌入式方向包自带工具适配器", "directions/embedded/tools.py" in emb)
+    print(f"  directions/embedded/ 相对 {STAGE3_BASE} 变更 {len(emb)} 个文件")
+    check("嵌入式方向包自带 judge.py（无验收器不得上架）", (emb_dir / "judge.py").is_file())
+    check("嵌入式方向包自带 prompt.md（提示词不写死在 agent.py）", (emb_dir / "prompt.md").is_file())
+    check("嵌入式方向包自带工具适配器", (emb_dir / "tools.py").is_file())
 
     print("\n=== 5. 方向包之间不能互相 import ===")
     for d in ("plc", "embedded", "chem"):

@@ -1,4 +1,4 @@
-# 合规、安全与治理说明（gongkong v0.17.4）
+# 合规、安全与治理说明（gongkong v0.17.5）
 
 > 产品定位：**离线 IEC 61131-3 ST 编写与三态逻辑仿真验收工作台（扫描周期时间基）**。
 > 默认不连接真机、不直接写入生产 PLC、不替代功能安全认证（SIL/PL）或 HAZOP/LOPA 审查。
@@ -29,6 +29,7 @@
   - 证据层（`out/tenants/*/acceptance/`，与 `runs` 物理分离）**永不被 `prune_runs` 删除**；
   - 审计层（`platform.db` `audit` 表）热库默认保留 180 天（`policy.RETENTION_DAYS_AUDIT`），按记录所属月份归档至只读 `out/audit_archive/audit-YYYYMM-*.jsonl` 并生成 `manifest.json`（含文件 SHA-256），同时在 `audit_anchors` 表写入连续锚点（归档后 `verify_audit_chain()` 仍连续可校验）；跨进程写入由 `runtime.file_lock` + `BEGIN IMMEDIATE` + `prev_hash` 唯一索引串行化；
   - 固件烧录快照按**租户**独立配额上限 100 份（`policy.MAX_OUT_SNAPSHOTS`），清理时跳过被 `pending`/`approved` 审批单引用的在途快照；启动时自动清理超过 6 小时的孤儿沙箱。
+- **插件与租户目录信任边界（P-1/P-5）**：`plugins.d/*` 启用的外部插件在启动前与 `tools/list` 后均须通过 `config/mcp.lock.json` 校验（未锁定或 schema 哈希漂移一律 fail-closed 拒挂并写 `plugin_lock_drift` 审计）。租户目录 `out/tenants/<id>/plugins.d/` 写权限等同于可为该租户配置 `offline` target 的 stdio MCP 命令（真机 target 仍受 `is_live_capable_mcp()` 拦截），生产环境应严格限制租户目录文件系统写权限。
 - **备份与应急响应**：
   - 关键数据：`out/platform.db`、`out/tenants/`、`out/accept.jsonl`、`projects/`。建议每日离线加密备份。
   - 若发生疑似密钥泄露或异常烧录审批：立即停止服务、`config/stm32_bridge.json` 置 `enabled=false, allow_flash=false`、吊销外部 API Key、清理 `sessions` 表并导出审计哈希链保全证据。

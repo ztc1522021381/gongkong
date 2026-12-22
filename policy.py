@@ -419,6 +419,20 @@ ENTRY_POINTS: tuple[str, ...] = (
     "embedded_desktop_bridge",
 )
 
+# 治理资产登记表（3.2：根治“声明了但没接线”）
+# 键：SSOT / 锁文件 / 环境开关 / 审计锚点；值：(指定生产模块相对路径, 必须调用的函数/符号)
+GOVERNANCE_ASSETS: dict[str, tuple[str, str]] = {
+    "tools/mcp_tool_inventory.json": ("mcp_client.py", "lookup_declared_effects"),
+    "config/mcp.lock.json": ("webapp/runner.py", "verify_lock"),
+    "config/mcp.lock.json (writer)": ("plugins.py", "record_upgrade_lock"),
+    "config/plugins.state.json": ("plugins.py", "discover_plugins"),
+    "GK_ALLOW_NATIVE_PIO": ("directions/embedded/tools.py", "flag"),
+    "GK_ENABLE_RENODE_SCRIPT": ("directions/embedded/tools.py", "flag"),
+    "audit_anchors": ("webapp/server.py", "verify_audit_chain"),
+    "policy.is_live_capable_mcp": ("webapp/server.py", "is_live_capable_mcp"),
+    "webapp/settings.py": ("webapp/runner.py", "PlatformSettings"),
+}
+
 # 默认保留期（天）与磁盘保护上限
 RETENTION_DAYS_RUNS = 30
 RETENTION_DAYS_AUDIT = 180
