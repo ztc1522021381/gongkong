@@ -187,7 +187,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._stream(params.get("task", "q1"), params.get("prompt") or None,
                          params.get("direction") or None, params.get("session") or None,
-                         ctx)
+                         ctx, params.get("target") or None)
             return
         fn = api.GET_ROUTES.get(path)
         if fn is None:
@@ -297,7 +297,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ SSE --
     def _stream(self, task: str, prompt: str | None = None, direction: str | None = None,
-                session: str | None = None, ctx=None) -> None:
+                session: str | None = None, ctx=None, target: str | None = None) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -345,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             t = threading.Thread(
                 target=run_task_blocking,
-                args=(task, q, prompt, direction, session, ctx),
+                args=(task, q, prompt, direction, session, ctx, target),
                 daemon=True)
         t.start()
 

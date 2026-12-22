@@ -175,6 +175,7 @@ class McpServerConfig:
     headers: dict[str, str] = field(default_factory=dict)
     enabled: bool = False
     direction: str = "embedded"
+    targets: list[str] = field(default_factory=list)
     timeout_s: float = 60.0
     allowed_tools: list[str] = field(default_factory=list)
     blocked_tools: list[str] = field(default_factory=list)
@@ -197,6 +198,7 @@ class McpServerConfig:
             headers={str(k): str(v) for k, v in (raw.get("headers") or {}).items()},
             enabled=_safe_bool(raw.get("enabled", False)),
             direction=str(raw.get("direction") or "embedded").strip() or "embedded",
+            targets=[str(x).strip().lower() for x in (raw.get("targets") or []) if str(x).strip()],
             timeout_s=max(5.0, min(float(raw.get("timeout_s") or 60.0), 600.0)),
             allowed_tools=[str(x) for x in (raw.get("allowed_tools") or []) if str(x).strip()],
             blocked_tools=[str(x) for x in (raw.get("blocked_tools") or []) if str(x).strip()],
@@ -218,6 +220,7 @@ class McpServerConfig:
             "headers": dict(self.headers),
             "enabled": self.enabled,
             "direction": self.direction,
+            "targets": list(self.targets),
             "timeout_s": self.timeout_s,
             "allowed_tools": list(self.allowed_tools),
             "blocked_tools": list(self.blocked_tools),
@@ -225,6 +228,26 @@ class McpServerConfig:
             "description": self.description,
             "repo": self.repo,
         }
+
+    def matches_target(self, direction_id: str, target_id: str | None = None) -> bool:
+        """按 (direction, target) 精确匹配 MCP 服务。
+
+        - direction 必须为目标方向或 '*'
+        - 当 target_id == 'offline' 时，不自动挂载任何绑定 PLC/嵌入式真机或厂商软件的 MCP
+          （仅保留方向为 '*' 的纯离线辅助仿真服务，如 COMSOL）
+        - 当指定具体 target_id（如 'siemens-tia'）时，仅挂载 targets 为空、含 '*' 或显式包含 target_id 的服务
+        """
+        did = (direction_id or "plc").strip().lower()
+        if not self.enabled or self.direction not in (did, "*"):
+            return False
+        tid = (target_id or "").strip().lower()
+        if not tid:
+            return True
+        if tid == "offline":
+            return self.direction == "*" and (not self.targets or "offline" in self.targets or "*" in self.targets)
+        if not self.targets or "*" in self.targets:
+            return True
+        return tid in self.targets
 
     def tool_effects(self, tool_name: str, description: str = "") -> list[str]:
         import policy as _pol

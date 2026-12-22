@@ -52,12 +52,13 @@ _EMB_NO_PROMPT = "请根据当前已配置的嵌入式工具链（模拟器或�
 def _collect_mcp_configs(
     direction_id: str | None,
     tenant_id: str | None = None,
+    target_id: str | None = None,
 ) -> list[mcp_client.McpServerConfig]:
     did = (direction_id or "plc").strip() or "plc"
     bridge = mcp_client.load_bridge_config(ROOT, tenant_id=tenant_id)
     cfgs: list[mcp_client.McpServerConfig] = []
     for c in mcp_client.load_mcp_servers(ROOT, tenant_id=tenant_id):
-        if not (c.enabled and c.direction in (did, "*")):
+        if not c.matches_target(did, target_id):
             continue
         mc = mcp_client.inject_comsol_env(c, bridge, fallback_root=ROOT)
         try:
@@ -75,7 +76,7 @@ def _collect_mcp_configs(
             if not isinstance(raw, dict):
                 continue
             mc = mcp_client.McpServerConfig.from_dict({"direction": did, **raw})
-            if mc.enabled and mc.id not in seen:
+            if mc.matches_target(did, target_id) and mc.id not in seen:
                 mc = mcp_client.inject_comsol_env(mc, bridge, fallback_root=ROOT)
                 try:
                     mcp_client.validate_mcp_command(mc, root=ROOT)
@@ -243,10 +244,11 @@ _RUN_CONCURRENCY_SEM = threading.BoundedSemaphore(_settings.PlatformSettings.fro
 
 def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None = None,
                       direction_id: str | None = None, session_id: str | None = None,
-                      ctx=None) -> None:
+                      ctx=None, target_id: str | None = None) -> None:
     """跑一次 agent。
 
     direction_id：按方向读提示词与工具清单；不给就用默认方向（PLC）。
+    target_id：可选目标设备/官方软件（如 siemens-tia / mitsubishi-gxw2 / stm32-keil / offline）。
     session_id：状态按 (session, task) 隔离，几个人同时用不串。
     ctx：身份上下文（阶段 5）。None 时退化成匿名上下文 —— 平台默认模型就是这样。
         决定产物落哪个租户目录、收尾扣谁的额度。
@@ -260,14 +262,14 @@ def run_task_blocking(task_id: str, q: "queue.Queue[dict]", prompt: str | None =
         q.put({"kind": "fatal", "message": "并发运行数已达上限，请稍后再试"})
         return
     try:
-        _run_task_blocking_inner(task_id, q, prompt, direction_id, session_id, ctx)
+        _run_task_blocking_inner(task_id, q, prompt, direction_id, session_id, ctx, target_id)
     finally:
         _RUN_CONCURRENCY_SEM.release()
 
 
 def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str | None = None,
                              direction_id: str | None = None, session_id: str | None = None,
-                             ctx=None) -> None:
+                             ctx=None, target_id: str | None = None) -> None:
     tracker = FaultTracker()
     started = time.time()
     started_iso = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started))
@@ -356,7 +358,7 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
         nonlocal mcp_mgr
         cfg = llm.LlmConfig.load(str(ROOT))
         tid = getattr(ctx, "tenant_id", None)
-        mcp_cfgs = _collect_mcp_configs(direction_id, tenant_id=tid)
+        mcp_cfgs = _collect_mcp_configs(direction_id, tenant_id=tid, target_id=target_id)
         if mcp_cfgs:
             mcp_mgr = mcp_client.McpManager(mcp_cfgs, strict_allowlist=True, root=ROOT)
             mounted = await asyncio.to_thread(mcp_mgr.connect_all)
@@ -460,7 +462,7 @@ def _run_task_blocking_inner(task_id: str, q: "queue.Queue[dict]", prompt: str |
                "prompt": (prompt or "").strip()[:200], "sandbox": bool(sandbox)})
 
         # 若本次挂载了 COMSOL 等长耗时仿真 MCP，允许单轮运行超时放宽到其配置上限（测试把 AGENT_TIMEOUT 调小时保持尊重）
-        mcp_pre = _collect_mcp_configs(direction_id, tenant_id=getattr(ctx, "tenant_id", None))
+        mcp_pre = _collect_mcp_configs(direction_id, tenant_id=getattr(ctx, "tenant_id", None), target_id=target_id)
         has_comsol_mcp = any(c.id.lower().startswith("comsol") for c in mcp_pre)
         run_timeout = (
             max(AGENT_TIMEOUT, int(max((c.timeout_s for c in mcp_pre), default=0)))

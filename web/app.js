@@ -874,7 +874,9 @@ async function runAgent(task, prompt) {
     return;
   }
   const es = new EventSource("/api/run?task=" + encodeURIComponent(task) + "&ticket=" + encodeURIComponent(tk.ticket)
-    + "&direction=" + encodeURIComponent(S.direction) + "&session=" + encodeURIComponent(S.session)
+    + "&direction=" + encodeURIComponent(S.direction)
+    + "&target=" + encodeURIComponent(S.target || "offline")
+    + "&session=" + encodeURIComponent(S.session)
     + (prompt ? "&prompt=" + encodeURIComponent(prompt) : ""));
   S.agentEs = es;
   let toolCount = 0;
@@ -1355,6 +1357,7 @@ function mcpRenderServers() {
         <button class="ghost" data-mcp-del="${i}" style="padding:2px 8px;font-size:11px">移除</button>
       </div>
       <div class="mcp-card-meta">${esc(s.transport === "http" ? (s.url || "") : ([s.command, ...(s.args || [])].join(" ")))}</div>
+      <div class="frow" style="margin:4px 0 0;gap:6px"><label style="width:auto;font-size:11px;color:var(--dim)">目标平台</label><input data-mcp-targets="${i}" value="${esc((s.targets || []).join(","))}" placeholder="留空=* 通用，或填 siemens-tia,mitsubishi-gxw2" style="flex:1;font-size:11px;padding:2px 6px"></div>
       <div class="mcp-tools-preview" id="mcpTestRes${i}" style="${s._probe ? "" : "display:none"}">${esc(s._probe || "")}</div>
     </div>`).join("");
   box.querySelectorAll("[data-mcp-en]").forEach(el => {
@@ -1362,6 +1365,11 @@ function mcpRenderServers() {
   });
   box.querySelectorAll("[data-mcp-dir]").forEach(el => {
     el.onchange = () => { MCP_STATE.servers[+el.dataset.mcpDir].direction = el.value; };
+  });
+  box.querySelectorAll("[data-mcp-targets]").forEach(el => {
+    el.onchange = () => {
+      MCP_STATE.servers[+el.dataset.mcpTargets].targets = el.value.split(",").map(x => x.trim().toLowerCase()).filter(Boolean);
+    };
   });
   box.querySelectorAll("[data-mcp-del]").forEach(el => {
     el.onclick = () => { MCP_STATE.servers.splice(+el.dataset.mcpDel, 1); mcpRenderServers(); };
@@ -1427,20 +1435,25 @@ async function flashLoadApprovals() {
       return;
     }
     box.innerHTML = items.map(a => {
-      const fname = (a.source_path || a.snapshot_path || "").split(/[\\/]/).pop() || "(未知固件)";
+      const isMcp = String(a.action || "").startsWith("mcp:");
       const exp = a.expires_at ? new Date(a.expires_at * 1000).toLocaleTimeString() : "—";
       const btns = a.status === "pending"
         ? `<button type="button" class="primary" data-fa-ok="${esc(a.id)}" style="padding:2px 8px;font-size:11px">批准一次</button> <button type="button" class="ghost" data-fa-no="${esc(a.id)}" style="padding:2px 8px;font-size:11px">拒绝</button>`
         : `<button type="button" class="ghost" data-fa-no="${esc(a.id)}" style="padding:2px 8px;font-size:11px">撤销</button>`;
+      const metaLine = isMcp
+        ? `动作目标：${esc(a.source_path || a.action)} · 申请人：${esc(a.requested_by || "agent")}`
+        : `固件：${esc((a.source_path || a.snapshot_path || "").split(/[\\/]/).pop() || "(未知固件)")} · 探针：${esc(a.probe_serial || "默认")} · 地址：${esc(a.load_addr || "默认")} · 申请人：${esc(a.requested_by || "agent")}`;
+      const shaLabel = isMcp ? "参数摘要 SHA-256" : "固件快照 SHA-256";
+      const kindTag = isMcp ? "MCP 高危动作" : (a.action || "flash");
       return `<div class="mcp-card">
         <div class="mcp-card-top">
           <span class="mcp-id">${esc(a.id)}</span>
           <span style="font-size:11px;color:${a.status === "approved" ? "var(--ok)" : "var(--warn, #d97706)"}">${esc(a.status)}</span>
-          <span style="font-size:11px;color:var(--dim)">${esc(a.action || "flash")} · 过期 ${esc(exp)}</span>
+          <span style="font-size:11px;color:var(--dim)">${esc(kindTag)} · 过期 ${esc(exp)}</span>
           <span class="spacer"></span>${btns}
         </div>
-        <div class="mcp-card-meta">固件：${esc(fname)} · 探针：${esc(a.probe_serial || "默认")} · 地址：${esc(a.load_addr || "默认")} · 申请人：${esc(a.requested_by || "agent")}</div>
-        <div class="mcp-card-meta" style="font-family:monospace;word-break:break-all">SHA-256: ${esc(a.file_sha256 || "—")}</div>
+        <div class="mcp-card-meta">${metaLine}</div>
+        <div class="mcp-card-meta" style="font-family:monospace;word-break:break-all">${shaLabel}: ${esc(a.file_sha256 || "—")}</div>
       </div>`;
     }).join("");
     box.querySelectorAll("[data-fa-ok]").forEach(el => {

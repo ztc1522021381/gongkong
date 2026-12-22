@@ -276,10 +276,15 @@ def balance_vendor(params: dict | None = None) -> dict:
 
 
 def directions(params: dict | None = None) -> dict:
-    """方向列表与展示配置。前端外壳按这些字段参数化页面，不写死任何方向的样式。"""
+    """方向列表与展示配置（含各方向可选目标平台/官方软件清单）。"""
     import directions as D
+    import policy as _pol
 
-    return {"directions": D.list_public(), "default": D.default_id()}
+    targets = {
+        d: [{"id": k, "label": lbl} for k, lbl in rows]
+        for d, rows in _pol.TARGETS_BY_DIRECTION.items()
+    }
+    return {"directions": D.list_public(), "default": D.default_id(), "targets": targets}
 
 
 def artifacts_list(params: dict) -> dict:
@@ -467,6 +472,8 @@ def mcp_config(params: dict | None = None) -> dict:
     servers_raw = [s.to_dict() for s in mcp_client.load_mcp_servers(ROOT, tenant_id=tid)]
     if not is_admin:
         servers_raw = [mcp_client.redact_mcp_server_dict(s) for s in servers_raw]
+    import policy as _pol
+
     return {
         "servers": servers_raw,
         "presets": mcp_client.ALL_MCP_PRESETS,
@@ -474,6 +481,7 @@ def mcp_config(params: dict | None = None) -> dict:
         "toolchains": mcp_client.probe_stm32_toolchains(bridge),
         "comsol": mcp_client.probe_comsol_toolchains(bridge),
         "skills": [s.public() for s in skills.discover_skills(ROOT, direction)],
+        "targets": {d: [{"id": k, "label": lbl} for k, lbl in rows] for d, rows in _pol.TARGETS_BY_DIRECTION.items()},
         "tenant_id": tid,
         "secret_redacted": not is_admin,
     }
@@ -925,6 +933,33 @@ def code_action(act: str, body: dict, ctx=None) -> dict:
     return r
 
 
+def export_tia_scl(body: dict) -> dict:
+    """将项目 ST 源码导出为西门子博图 TIA Portal `.scl`（未通过验收时仅允许草稿标记导出）。"""
+    from exporters import tia_scl
+
+    from . import identity as I
+    from . import store
+
+    pid = _pid(body.get("id") or body.get("task"))
+    ctx = _ctx(body)
+    src = registry.agent_source(pid) if body.get("use_candidate") else registry.load_source(pid)
+    if src is None:
+        raise FileNotFoundError("没有可导出的源码")
+    pkg = store.latest_acceptance(ctx, pid)
+    verdict = (pkg or {}).get("verdict") or "undetermined"
+    run_id = (pkg or {}).get("run_id")
+    require_verified = bool(body.get("require_verified", False))
+    res = tia_scl.export_to_scl(
+        src,
+        project_id=pid,
+        verdict=verdict,
+        acceptance_run_id=run_id,
+        require_verified=require_verified,
+    )
+    I.audit(ctx, "export_tia_scl", pid, f"verified={res['verified']} file={res['filename']}")
+    return res
+
+
 def project_delete(body: dict) -> dict:
     from . import identity as I
 
@@ -995,6 +1030,7 @@ POST_ROUTES = {
     "/api/spec/save": spec_save,
     "/api/import": import_st,
     "/api/code/save": code_save,
+    "/api/export/tia_scl": export_tia_scl,
     "/api/project/delete": project_delete,
 }
 for _act in ("accept", "rollback", "restore"):

@@ -6,6 +6,7 @@ async function loadDirections() {
   try {
     const r = await getJSON("/api/directions");
     S.directions = r.directions || [];
+    S.targetsByDir = r.targets || {};
     const def = r.default || "plc";
     const saved = sessionStorage.getItem("gk_direction");
     S.direction = (S.directions.find(d => d.id === saved) || S.directions.find(d => d.id === def)
@@ -51,6 +52,17 @@ function applyDirection() {
   S.model = ms.value || "";
   ms.onchange = () => { S.model = ms.value; };
   if (typeof syncEnhancedSelect === "function") { syncEnhancedSelect(sel); syncEnhancedSelect(ms); }
+  // 目标平台/官方软件下拉：按方向动态切换，自动决定运行期挂载哪组 MCP
+  const ts = $("targetSel");
+  if (ts) {
+    const tlist = (S.targetsByDir || {})[cfg.id] || [{ id: "offline", label: "仅离线仿真" }];
+    const savedT = sessionStorage.getItem("gk_target_" + cfg.id) || "offline";
+    const curT = tlist.find(t => t.id === savedT) ? savedT : tlist[0].id;
+    ts.innerHTML = tlist.map(t => `<option value="${esc(t.id)}"${t.id === curT ? " selected" : ""}>${esc(t.label)}</option>`).join("");
+    S.target = curT;
+    ts.onchange = () => { S.target = ts.value; sessionStorage.setItem("gk_target_" + cfg.id, ts.value); };
+    if (typeof syncEnhancedSelect === "function") syncEnhancedSelect(ts);
+  }
   // 建设中方向：不能运行 Agent（若正在运行则保留停止按钮可点）
   if (!S.agentBusy) {
     $("btnAgent").disabled = !cfg.available;

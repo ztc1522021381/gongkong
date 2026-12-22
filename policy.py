@@ -166,6 +166,33 @@ def requires_approval(effects: list[str]) -> bool:
     return any(e in (EFFECT_WRITE_DEVICE, EFFECT_EXEC_HOST, EFFECT_DESKTOP, EFFECT_UNKNOWN) for e in (effects or []))
 
 
+# --------------------------------------------------------------- 目标平台路由 ---
+TARGETS_BY_DIRECTION: dict[str, tuple[tuple[str, str], ...]] = {
+    "plc": (
+        ("offline", "仅离线仿真"),
+        ("siemens-tia", "西门子博图 TIA"),
+        ("mitsubishi-gxw2", "三菱 GX Works2"),
+        ("mitsubishi-gxw3", "三菱 GX Works3"),
+    ),
+    "embedded": (
+        ("offline", "仅离线仿真"),
+        ("stm32-cube", "STM32CubeIDE / CubeProg"),
+        ("stm32-keil", "Keil5 MDK"),
+        ("openocd", "OpenOCD 调试器"),
+        ("platformio", "PlatformIO"),
+    ),
+}
+
+
+def valid_target(direction_id: str, target_id: str | None) -> str:
+    """校验并返回合法的 target id，缺省/未知回退为 'offline'（fail-closed）。"""
+    tid = (target_id or "").strip().lower()
+    if not tid:
+        return "offline"
+    allowed = {k for k, _ in TARGETS_BY_DIRECTION.get((direction_id or "").strip().lower(), ())}
+    return tid if tid in allowed else "offline"
+
+
 # --------------------------------------------------------------- 入口矩阵 ---
 ENTRY_POINTS: tuple[str, ...] = (
     "web_http_sse",
