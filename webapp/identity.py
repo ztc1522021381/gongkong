@@ -39,9 +39,11 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-DB_PATH = ROOT / "out" / "platform.db"
+from gk.kernel import paths as gk_paths
+
+ROOT = gk_paths.repo_root()
+HERE = ROOT / "webapp"
+DB_PATH = gk_paths.db_path()
 
 # 默认租户：单机模式与迁移旧数据用
 DEFAULT_TENANT = "default"

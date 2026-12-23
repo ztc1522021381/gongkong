@@ -17,17 +17,18 @@ import sys
 import time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agent as agent_mod
 import llm as llm_mod
 import registry
 import run_plc
+from gk.kernel import paths as gk_paths
 from tools import ToolBox, build_toolbox
 
-AUDIT = HERE / "out" / "audit.jsonl"
-SCRATCH = HERE / "projects" / "scratch"  # 没有 main.st，不会出现在项目列表里
+HERE = gk_paths.repo_root()
+AUDIT = gk_paths.out_dir() / "audit.jsonl"
+SCRATCH = gk_paths.projects_dir() / "scratch"  # 没有 main.st，不会出现在项目列表里
 
 
 # ------------------------------------------------------------------ render ---

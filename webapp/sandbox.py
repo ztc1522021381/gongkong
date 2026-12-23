@@ -45,9 +45,11 @@ import tempfile
 import time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-SANDBOX_ROOT = ROOT / "out" / "sandbox"
+from gk.kernel import paths as gk_paths
+
+ROOT = gk_paths.repo_root()
+HERE = ROOT / "webapp"
+SANDBOX_ROOT = gk_paths.out_dir() / "sandbox"
 
 # 需要从代码源复制进工作区的文件（保持相对路径）。
 #

@@ -13,11 +13,12 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
-HERE = Path(__file__).resolve().parent.parent
-HISTORY = HERE / "out" / "history.jsonl"
-AUDIT = HERE / "out" / "audit.jsonl"
+from gk.kernel import paths as gk_paths
+
+HERE = gk_paths.repo_root()
+HISTORY = gk_paths.out_dir() / "history.jsonl"
+AUDIT = gk_paths.out_dir() / "audit.jsonl"
 
 
 def append_history(row: dict) -> None:

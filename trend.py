@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import json
 import random
-from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-CACHE_DIR = HERE / "out" / "signal_cache"
+from gk.kernel import paths as gk_paths
+
+HERE = gk_paths.repo_root()
+CACHE_DIR = gk_paths.out_dir() / "signal_cache"
 
 SAMPLE_S = 30  # 采样周期（秒）
 RSI_N = 14  # RSI 窗口（帧）

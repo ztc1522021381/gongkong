@@ -21,9 +21,10 @@ from pathlib import Path
 
 import llm
 import points
+from gk.kernel import paths as gk_paths
 
-HERE = Path(__file__).resolve().parent
-TEST_DIR = HERE / "out" / "tests"
+HERE = gk_paths.repo_root()
+TEST_DIR = gk_paths.out_dir() / "tests"
 
 RULE_DOC = """联锁规则用这种固定写法（单条件，不要写 AND/OR/且）：
   "DoorLocked=0 → 下一周期 DrumFwd=0、DrumRev=0"

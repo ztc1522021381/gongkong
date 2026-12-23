@@ -22,9 +22,10 @@ import time
 from pathlib import Path
 
 import points
+from gk.kernel import paths as gk_paths
 
-HERE = Path(__file__).resolve().parent
-PROJECTS_DIR = HERE / "projects"
+HERE = gk_paths.repo_root()
+PROJECTS_DIR = gk_paths.projects_dir()
 ST_EXTS = {".st", ".txt", ".iec", ".stl"}
 
 

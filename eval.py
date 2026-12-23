@@ -25,14 +25,16 @@ import sys
 import time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agent as agent_mod  # noqa: E402
 import llm  # noqa: E402
 import registry  # noqa: E402
 import run_plc  # noqa: E402
 import verdict as V  # noqa: E402
+from gk.kernel import paths as gk_paths  # noqa: E402
+
+HERE = gk_paths.repo_root()
 from tools import ToolBox, build_toolbox  # noqa: E402
 
 AUDIT = HERE / "out" / "audit.jsonl"

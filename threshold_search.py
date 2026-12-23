@@ -20,12 +20,12 @@ import json
 import re
 import threading
 import time
-from pathlib import Path
 
 import trend
+from gk.kernel import paths as gk_paths
 
-HERE = Path(__file__).resolve().parent
-HIST_PATH = HERE / "out" / "tune_history.json"
+HERE = gk_paths.repo_root()
+HIST_PATH = gk_paths.out_dir() / "tune_history.json"
 MAX_EDITS = 3
 
 _LOCK = threading.Lock()

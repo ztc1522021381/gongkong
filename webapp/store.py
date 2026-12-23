@@ -22,10 +22,12 @@ import re
 import time
 from pathlib import Path
 
+from gk.kernel import paths as gk_paths
+
 from . import identity as I
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+ROOT = gk_paths.repo_root()
+HERE = ROOT / "webapp"
 
 # 租户 id 只允许安全字符（要拼进路径，必须严防穿越）
 _TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -44,6 +46,8 @@ def _check_tenant(tenant_id: str) -> str:
 def tenant_root(ctx: I.Context) -> Path:
     """租户根目录。所有租户数据都在它下面，路径穿越一律拒绝。"""
     _check_tenant(ctx.tenant_id)
+    if ROOT == gk_paths.repo_root():
+        return gk_paths.tenant_dir(ctx.tenant_id)
     return ROOT / "out" / "tenants" / ctx.tenant_id
 
 

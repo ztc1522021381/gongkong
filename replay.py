@@ -24,9 +24,10 @@ from pathlib import Path
 import points
 import registry
 import run_plc
+from gk.kernel import paths as gk_paths
 
-HERE = Path(__file__).resolve().parent
-OUT = HERE / "out"
+HERE = gk_paths.repo_root()
+OUT = gk_paths.out_dir()
 FAULTS = OUT / "faults.jsonl"
 REPLAY_DIR = OUT / "_replay"
 
