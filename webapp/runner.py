@@ -1044,87 +1044,101 @@ def _run_task_blocking_inner(
         # 销毁必须无条件执行 —— 归档/回写任何一步抛异常都不能让沙箱留下来。
         # 残留的沙箱会占磁盘，且下次 cleanup_orphans 要等 6 小时才清。
         if sandbox is not None:
-            try:
-                arch_dir = ROOT / "out" / "runs" / (run_id_hint or "unknown")
-                for keep in ("agent.st", "spec.draft.json", "tests.last.json", "agent.prev.st.bak"):
-                    try:
-                        sandbox.archive(keep, arch_dir)
-                    except Exception as e:  # noqa: BLE001 - 单个文件归档失败不影响其他
-                        sys.stderr.write(f"[web] 归档 {keep} 失败：{e}\n")
-            except Exception as e:  # noqa: BLE001
-                sys.stderr.write(f"[web] 归档阶段失败：{type(e).__name__}: {e}\n")
-            # 候选版回写 projects/<id>/ —— 「接受候选版」读的就是
-            # registry.agent_source 这个路径。
-            #
-            # 并发保护：两个并发运行 A、B 都会回写，后完成的覆盖先完成的。
-            # A 的验收包 code_sha256 记的是 A 的代码，若 B 覆盖了 agent.st，
-            # 用户看 A 的验收包点「接受」就会撞上闸门。
-            # 所以回写前先比完成时间：只有「本次是该项目最新完成的运行」
-            # 才写 agent.st；否则只归档（out/runs/ 里那份仍然完整）。
-            try:
-                from io_util import atomic_write_text, path_lock
-
-                _writeback = True
-                from . import store as _st
-
-                my_finished_ts = time.time()
-                rows = _st.list_runs(ctx, 10)
-                for r in rows:
-                    if r.get("project_id") != task_id or r.get("run_id") == run_id:
-                        continue
-                    other = r.get("finished_at") or 0
-                    other_ts = 0.0
-                    if isinstance(other, (int, float)):
-                        other_ts = float(other)
-                    elif isinstance(other, str):
-                        other_ts = _st._parse_iso(other)
-                    # 只有存在「比本次更晚完成」的运行才放弃回写，避免死代码 other_ts > time.time()
-                    if other_ts and my_finished_ts and other_ts > my_finished_ts:
-                        _writeback = False
-                        sys.stderr.write(f"[web] 已有更新的运行完成，候选版只归档不回写：{r.get('run_id')}\n")
-                        break
-                if _writeback and not is_embedded and not locals().get("run_cancelled"):
-                    proj_dir = registry.project_dir(task_id)
-                    cand_content = sandbox.read("agent.st")
-                    if cand_content and run_id:
-                        try:
-                            import verdict as _V
-
-                            from . import evidence as _evidence
-
-                            base_src = ""
-                            try:
-                                base_src = registry.load_source(task_id) or ""
-                            except Exception:  # noqa: BLE001
-                                base_src = ""
-                            spec_sha = ""
-                            try:
-                                spec_sha = _V.sha256_text(_evidence.canonical_spec_text(registry.load_spec(task_id)))
-                            except Exception:  # noqa: BLE001
-                                spec_sha = ""
-                            _st.save_candidate(
-                                ctx,
-                                run_id,
-                                task_id,
-                                content=cand_content,
-                                base_sha256=_V.sha256_text(base_src) if base_src else "",
-                                spec_sha256=spec_sha,
-                            )
-                        except Exception as e:  # noqa: BLE001
-                            sys.stderr.write(f"[web] 保存按运行隔离候选版失败：{e}\n")
-                    with path_lock(proj_dir / "agent.st"):
-                        for name in ("agent.st", "agent.prev.st.bak"):
-                            content = sandbox.read(name)
-                            if content:
-                                atomic_write_text(proj_dir / name, content)
-            except Exception as e:  # noqa: BLE001
-                sys.stderr.write(f"[web] 回写候选版失败：{type(e).__name__}: {e}\n")
-            # 销毁单独一个 try —— 前面任何失败都不能让它跳过
-            try:
-                sandbox.destroy()
-            except Exception as e:  # noqa: BLE001
-                sys.stderr.write(f"[web] 销毁沙箱失败：{type(e).__name__}: {e}\n")
+            _cleanup_sandbox(
+                sandbox=sandbox,
+                ctx=ctx,
+                task_id=task_id,
+                run_id=run_id,
+                run_id_hint=run_id_hint,
+                is_embedded=is_embedded,
+                run_cancelled=bool(locals().get("run_cancelled")),
+            )
         q.put(None)
+
+
+def _cleanup_sandbox(
+    *,
+    sandbox,
+    ctx,
+    task_id: str,
+    run_id: str | None,
+    run_id_hint: str,
+    is_embedded: bool,
+    run_cancelled: bool,
+) -> None:
+    """沙箱收尾阶段（阶段 6.1 拆分）：归档 → 按运行保存候选版 → 兼容回写 → 无条件销毁。"""
+    try:
+        arch_dir = ROOT / "out" / "runs" / (run_id_hint or "unknown")
+        for keep in ("agent.st", "spec.draft.json", "tests.last.json", "agent.prev.st.bak"):
+            try:
+                sandbox.archive(keep, arch_dir)
+            except Exception as e:  # noqa: BLE001 - 单个文件归档失败不影响其他
+                sys.stderr.write(f"[web] 归档 {keep} 失败：{e}\n")
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"[web] 归档阶段失败：{type(e).__name__}: {e}\n")
+
+    try:
+        from io_util import atomic_write_text, path_lock
+
+        _writeback = True
+        from . import store as _st
+
+        my_finished_ts = time.time()
+        rows = _st.list_runs(ctx, 10)
+        for r in rows:
+            if r.get("project_id") != task_id or r.get("run_id") == run_id:
+                continue
+            other = r.get("finished_at") or 0
+            other_ts = 0.0
+            if isinstance(other, (int, float)):
+                other_ts = float(other)
+            elif isinstance(other, str):
+                other_ts = _st._parse_iso(other)
+            if other_ts and my_finished_ts and other_ts > my_finished_ts:
+                _writeback = False
+                sys.stderr.write(f"[web] 已有更新的运行完成，候选版只归档不回写：{r.get('run_id')}\n")
+                break
+        if _writeback and not is_embedded and not run_cancelled:
+            proj_dir = registry.project_dir(task_id)
+            cand_content = sandbox.read("agent.st")
+            if cand_content and run_id:
+                try:
+                    import verdict as _V
+
+                    from . import evidence as _evidence
+
+                    base_src = ""
+                    try:
+                        base_src = registry.load_source(task_id) or ""
+                    except Exception:  # noqa: BLE001
+                        base_src = ""
+                    spec_sha = ""
+                    try:
+                        spec_sha = _V.sha256_text(_evidence.canonical_spec_text(registry.load_spec(task_id)))
+                    except Exception:  # noqa: BLE001
+                        spec_sha = ""
+                    _st.save_candidate(
+                        ctx,
+                        run_id,
+                        task_id,
+                        content=cand_content,
+                        base_sha256=_V.sha256_text(base_src) if base_src else "",
+                        spec_sha256=spec_sha,
+                    )
+                except Exception as e:  # noqa: BLE001
+                    sys.stderr.write(f"[web] 保存按运行隔离候选版失败：{e}\n")
+            with path_lock(proj_dir / "agent.st"):
+                for name in ("agent.st", "agent.prev.st.bak"):
+                    content = sandbox.read(name)
+                    if content:
+                        atomic_write_text(proj_dir / name, content)
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"[web] 回写候选版失败：{type(e).__name__}: {e}\n")
+
+    try:
+        sandbox.destroy()
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"[web] 销毁沙箱失败：{type(e).__name__}: {e}\n")
 
 
 def run_selftest_blocking(q: "queue.Queue[dict]") -> None:

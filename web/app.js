@@ -152,6 +152,7 @@ function inject(cycle, obj) {
 
 /* ---------------- 控制 ---------------- */
 function tick() {
+  if (typeof document !== "undefined" && document.hidden) return;
   if (!S.playing || !S.trace.length) return;
   S.cur = Math.min(S.trace.length, S.cur + S.speed);
   if (S.cur >= S.trace.length) { S.playing = false; speak("回放到末尾（第 " + S.cycles + " 周期）。要看完整流程再点「⏹ 停止」后「▶ 启动」。"); }

@@ -33,9 +33,9 @@
   <div class="modal" role="dialog" aria-modal="true" aria-label="登录">
     <h3>登录</h3>
     <div class="db-note" style="margin:0 0 10px">当前模型是「其他模型」（自己配的 key 或反代），需要登录以记录用量。</div>
-    <div class="frow"><label>租户</label><input id="lgTenant" placeholder="default" value="default"></div>
-    <div class="frow"><label>用户名</label><input id="lgUser" autocomplete="username"></div>
-    <div class="frow"><label>口令</label><input id="lgPass" type="password" autocomplete="current-password"></div>
+    <div class="frow"><label for="lgTenant">租户</label><input id="lgTenant" placeholder="default" value="default"></div>
+    <div class="frow"><label for="lgUser">用户名</label><input id="lgUser" autocomplete="username"></div>
+    <div class="frow"><label for="lgPass">口令</label><input id="lgPass" type="password" autocomplete="current-password"></div>
     <div class="frow" id="lgStatus">—</div>
     <div class="btns"><button id="lgGo" class="primary">登录</button></div>
   </div>
@@ -45,12 +45,12 @@
   <div class="modal" role="dialog" aria-modal="true" aria-label="模型接口">
     <div class="modal-hd"><h3>模型接口</h3><button type="button" class="modal-x" data-close="llmMask" title="关闭 (Esc)" aria-label="关闭">×</button></div>
     <div class="modal-body">
-      <div class="frow"><label>预设</label><select id="llmPreset"></select></div>
-      <div class="frow"><label>名称</label><input id="llmName" placeholder="DeepSeek 官方"></div>
-      <div class="frow"><label>Base URL</label><input id="llmUrl" placeholder="https://api.deepseek.com"></div>
-      <div class="frow"><label>模型</label><input id="llmModel" placeholder="deepseek-chat"></div>
-      <div class="frow"><label>API Key</label><input id="llmKey" type="password" placeholder="留空 = 沿用已保存的"></div>
-      <div class="frow"><label>温度 / max_tokens</label><input id="llmTemp" style="width:70px"> <input id="llmMax" style="width:110px"></div>
+      <div class="frow"><label for="llmPreset">预设</label><select id="llmPreset"></select></div>
+      <div class="frow"><label for="llmName">名称</label><input id="llmName" placeholder="DeepSeek 官方"></div>
+      <div class="frow"><label for="llmUrl">Base URL</label><input id="llmUrl" placeholder="https://api.deepseek.com"></div>
+      <div class="frow"><label for="llmModel">模型</label><input id="llmModel" placeholder="deepseek-chat"></div>
+      <div class="frow"><label for="llmKey">API Key</label><input id="llmKey" type="password" placeholder="留空 = 沿用已保存的"></div>
+      <div class="frow"><label for="llmTemp">温度 / max_tokens</label><input id="llmTemp" style="width:70px"> <input id="llmMax" style="width:110px" aria-label="max_tokens"></div>
       <div class="frow" id="llmStatus">—</div>
     </div>
     <div class="btns modal-ft"><button id="llmTest">测试</button><button id="llmSave" class="primary">保存</button><button id="llmReset" class="ghost">恢复默认</button><button id="llmClose" class="ghost">关闭</button></div>
@@ -600,7 +600,7 @@
   <div class="modal" role="dialog" aria-modal="true" aria-label="题面 → AI 草案" style="width:min(960px,92vw)">
     <div class="modal-hd"><h3>题面 → AI 草案<span id="taskProj" style="font-size:11px;color:var(--dim);font-weight:400;margin-left:8px"></span></h3><button type="button" class="modal-x" data-close="taskMask" title="关闭 (Esc)" aria-label="关闭">×</button></div>
     <div class="modal-body">
-      <div class="frow" style="align-items:flex-start"><label>题面</label>
+      <div class="frow" style="align-items:flex-start"><label for="taskText">题面</label>
         <textarea id="taskText" rows="7" placeholder="粘贴题面：工艺描述、I/O 清单、步序、联锁要求、要验证的点。有 task.md 会自动带入。"></textarea></div>
       <div class="btns" style="justify-content:flex-start;margin-top:8px">
         <button id="taskSave" class="ghost">保存为 task.md</button>
