@@ -1159,6 +1159,29 @@ ADMIN_POST = frozenset(
     }
 )
 
+# 声明式路由权限表（阶段 2.4 + 6.10）：每条路由必须声明最低所需角色（public / user / engineer / admin）
+GET_ROUTE_PERMISSIONS: dict[str, str] = {
+    path: ("public" if path in PUBLIC_GET else ("admin" if path in ADMIN_GET else "user")) for path in GET_ROUTES
+}
+POST_ROUTE_PERMISSIONS: dict[str, str] = {
+    path: ("public" if path in PUBLIC_POST else ("admin" if path in ADMIN_POST else "user")) for path in POST_ROUTES
+}
+for _eng_path in ("/api/tests/clear", "/api/spec/draft/start", "/api/spec/draft/cancel", "/api/spec/draft/clear"):
+    if _eng_path in POST_ROUTE_PERMISSIONS:
+        POST_ROUTE_PERMISSIONS[_eng_path] = "engineer"
+
+
+def validate_route_permissions() -> None:
+    """启动自检：每条 GET/POST 路由必须显式登记权限，防新接口漏配（阶段 2.4）。"""
+    missing_get = sorted(set(GET_ROUTES) - set(GET_ROUTE_PERMISSIONS))
+    missing_post = sorted(set(POST_ROUTES) - set(POST_ROUTE_PERMISSIONS))
+    if missing_get or missing_post:
+        raise RuntimeError(f"存在未声明权限的路由：GET={missing_get} POST={missing_post}")
+    allowed = {"public", "user", "engineer", "admin"}
+    bad = [(p, r) for p, r in [*GET_ROUTE_PERMISSIONS.items(), *POST_ROUTE_PERMISSIONS.items()] if r not in allowed]
+    if bad:
+        raise RuntimeError(f"存在非法路由权限声明：{bad}")
+
 
 def _with_ctx(fn):
     """给只收一个参数的接口包上 ctx。

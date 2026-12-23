@@ -45,7 +45,10 @@ def test_password_hash_not_reversible():
 
 def test_hash_length_is_sha256():
     h, _ = I.hash_password("x")
-    assert len(h) == 64  # sha256 hex
+    # 阶段 2.4：口令哈希格式升级为 pbkdf2_sha256$<rounds>$<salt>$<64位hex>
+    parts = h.split("$")
+    assert len(parts) == 4 and parts[0] == "pbkdf2_sha256" and int(parts[1]) > 0
+    assert len(parts[3]) == 64  # sha256 hex
 
 
 # ------------------------------------------------------------ 账户 --------

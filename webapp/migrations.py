@@ -51,7 +51,14 @@ def _step_1_baseline(c: sqlite3.Connection) -> None:
     )
 
 
-STEPS: tuple[StepFn, ...] = (_step_1_baseline,)
+def _step_2_user_disabled(c: sqlite3.Connection) -> None:
+    """v2（阶段 2.4）：users 表增加 disabled 列，支持停用用户并吊销全部会话。"""
+    cols = {r[1] for r in c.execute("PRAGMA table_info(users)").fetchall()}
+    if cols and "disabled" not in cols:
+        c.execute("ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0")
+
+
+STEPS: tuple[StepFn, ...] = (_step_1_baseline, _step_2_user_disabled)
 
 
 def backup_db(db_path: Path) -> Path | None:

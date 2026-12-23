@@ -221,8 +221,9 @@ class Handler(BaseHTTPRequestHandler):
                 payload = fn(params)
             else:
                 ctx = self._context(params)
-                if path in api.ADMIN_GET and getattr(ctx, "role", "user") != "admin":
-                    raise PermissionError("当前为普通用户，无权查看管理员配置")
+                req_role = api.GET_ROUTE_PERMISSIONS.get(path, "admin")
+                if not identity.role_allows(getattr(ctx, "role", "user"), req_role):
+                    raise PermissionError(f"当前角色无权访问该接口（需要 {req_role}）")
                 payload = fn(params, ctx)
         except Exception as exc:  # noqa: BLE001 - 统一映射
             self._error(exc)
@@ -302,8 +303,9 @@ class Handler(BaseHTTPRequestHandler):
                 payload, cookie = fn(req, self.headers.get("User-Agent") or "")
             else:
                 ctx = self._context(req)
-                if path in api.ADMIN_POST and getattr(ctx, "role", "user") != "admin":
-                    raise PermissionError("当前为普通用户，无权执行管理员操作")
+                req_role = api.POST_ROUTE_PERMISSIONS.get(path, "admin")
+                if not identity.role_allows(getattr(ctx, "role", "user"), req_role):
+                    raise PermissionError(f"当前角色无权执行该操作（需要 {req_role}）")
                 payload, cookie = fn(req, ctx), None
         except Exception as exc:  # noqa: BLE001 - 统一映射
             self._error(exc)
@@ -448,6 +450,7 @@ def main() -> int:
     import policy as _pol
 
     cur_settings = settings.PlatformSettings.from_env()
+    api.validate_route_permissions()
     bridge_cfg = _mc.load_bridge_config(ROOT)
     has_live_mcp = any(
         _pol.is_live_capable_mcp(c.enabled, c.direction, c.targets) for c in _plugins.effective_mcp_configs(ROOT)

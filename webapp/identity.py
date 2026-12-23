@@ -77,13 +77,28 @@ class Unauthenticated(PermissionError):
 
 
 ROLE_ADMIN = "admin"
+ROLE_ENGINEER = "engineer"
 ROLE_USER = "user"
-ROLE_LABELS = {ROLE_ADMIN: "管理员", ROLE_USER: "普通用户"}
+ROLES = (ROLE_USER, ROLE_ENGINEER, ROLE_ADMIN)
+ROLE_RANK = {ROLE_USER: 1, ROLE_ENGINEER: 2, ROLE_ADMIN: 3}
+ROLE_LABELS = {ROLE_ADMIN: "管理员", ROLE_ENGINEER: "工程师", ROLE_USER: "普通用户"}
 
 
 def normalize_role(role: str | None) -> str:
-    """只分两层权限：admin（管理员）与 user（普通用户，兼容旧库 member）。"""
-    return ROLE_ADMIN if (role or "").strip().lower() == ROLE_ADMIN else ROLE_USER
+    """三层角色：user（普通用户，兼容旧库 member）/ engineer（工程师）/ admin（管理员）。"""
+    norm = (role or "").strip().lower()
+    if norm == ROLE_ADMIN:
+        return ROLE_ADMIN
+    if norm == ROLE_ENGINEER:
+        return ROLE_ENGINEER
+    return ROLE_USER
+
+
+def role_allows(actual_role: str | None, required_role: str | None) -> bool:
+    req = (required_role or "public").strip().lower()
+    if req == "public":
+        return True
+    return ROLE_RANK.get(normalize_role(actual_role), 0) >= ROLE_RANK.get(req, 99)
 
 
 def default_local_role() -> str:
@@ -278,16 +293,41 @@ def init_db() -> None:
 
 
 # --------------------------------------------------------------- 口令 ------
-def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
+def hash_password(password: str, salt: str | None = None, *, rounds: int | None = None) -> tuple[str, str]:
+    """口令哈希内嵌轮数：`pbkdf2_sha256$<rounds>$<salt>$<hex>`（阶段 2.4）。"""
     salt = salt or secrets.token_hex(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), PBKDF2_ROUNDS)
-    return dk.hex(), salt
+    r = int(rounds if rounds is not None else PBKDF2_ROUNDS)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), r)
+    return f"pbkdf2_sha256${r}${salt}${dk.hex()}", salt
+
+
+def _parse_pw_hash(pw_hash: str) -> tuple[int, str, str] | None:
+    if isinstance(pw_hash, str) and pw_hash.startswith("pbkdf2_sha256$"):
+        parts = pw_hash.split("$", 3)
+        if len(parts) == 4:
+            try:
+                return int(parts[1]), parts[2], parts[3]
+            except ValueError:
+                return None
+    return None
+
+
+def needs_rehash(pw_hash: str) -> bool:
+    parsed = _parse_pw_hash(pw_hash)
+    if parsed is None:
+        return True
+    return parsed[0] < int(PBKDF2_ROUNDS)
 
 
 def verify_password(password: str, pw_hash: str, pw_salt: str) -> bool:
-    got, _ = hash_password(password, pw_salt)
-    # 恒定时间比较，避免时序侧信道
-    return hmac.compare_digest(got, pw_hash)
+    parsed = _parse_pw_hash(pw_hash)
+    if parsed is not None:
+        r, salt, digest = parsed
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), r)
+        return hmac.compare_digest(dk.hex(), digest)
+    # 兼容旧库裸 hex 哈希
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), pw_salt.encode("utf-8"), PBKDF2_ROUNDS)
+    return hmac.compare_digest(dk.hex(), pw_hash)
 
 
 # --------------------------------------------------------------- 账户 ------
@@ -319,20 +359,96 @@ def create_user(tenant_id: str, username: str, password: str, role: str = "membe
 def authenticate(tenant_id: str, username: str, password: str) -> str | None:
     """验口令，成功返回 user_id，失败返回 None。
 
-    失败时不区分「用户不存在」与「口令错」—— 避免用户名枚举。
+    失败时不区分「用户不存在」「口令错」「已停用」—— 避免用户名枚举；
+    口令哈希轮数低于当前 PBKDF2_ROUNDS 时顺手升级（阶段 2.4）。
     """
     init_db()
     with _db() as c:
         row = c.execute(
-            "SELECT user_id,pw_hash,pw_salt FROM users WHERE tenant_id=? AND username=?", (tenant_id, username)
+            "SELECT user_id,pw_hash,pw_salt,COALESCE(disabled,0) AS disabled"
+            " FROM users WHERE tenant_id=? AND username=?",
+            (tenant_id, username),
         ).fetchone()
     if not row:
-        # 即使用户不存在也算一次哈希，抹掉时序差异
         hash_password(password, "dummy-salt-for-timing")
         return None
     if not verify_password(password, row["pw_hash"], row["pw_salt"]):
         return None
+    if int(row["disabled"]):
+        return None
+    if needs_rehash(row["pw_hash"]):
+        new_hash, new_salt = hash_password(password)
+        with _LOCK, _db() as c:
+            c.execute(
+                "UPDATE users SET pw_hash=?, pw_salt=? WHERE user_id=?",
+                (new_hash, new_salt, row["user_id"]),
+            )
     return row["user_id"]
+
+
+def revoke_user_sessions(user_id: str) -> int:
+    """立即吊销指定用户的全部会话（改角色/停用/重置口令/踢下线用）。"""
+    init_db()
+    with _LOCK, _db() as c:
+        cur = c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        return int(cur.rowcount or 0)
+
+
+def set_user_role(user_id: str, role: str) -> str:
+    """修改用户角色并立即删除其全部会话（阶段 2.4）。"""
+    norm = normalize_role(role)
+    init_db()
+    with _LOCK, _db() as c:
+        c.execute("UPDATE users SET role=? WHERE user_id=?", (norm, user_id))
+        c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+    return norm
+
+
+def set_user_disabled(user_id: str, disabled: bool) -> None:
+    """停用/启用用户；停用时立即删除其全部会话（阶段 2.4）。"""
+    init_db()
+    with _LOCK, _db() as c:
+        c.execute("UPDATE users SET disabled=? WHERE user_id=?", (1 if disabled else 0, user_id))
+        if disabled:
+            c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+
+
+def reset_user_password(user_id: str, password: str) -> None:
+    """重置用户口令并立即删除其全部会话（阶段 2.4）。"""
+    if not password:
+        raise ValueError("口令不能为空")
+    pw_hash, pw_salt = hash_password(password)
+    init_db()
+    with _LOCK, _db() as c:
+        c.execute("UPDATE users SET pw_hash=?, pw_salt=? WHERE user_id=?", (pw_hash, pw_salt, user_id))
+        c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+
+
+def find_user_id(tenant_id: str, username: str) -> str | None:
+    init_db()
+    with _db() as c:
+        row = c.execute(
+            "SELECT user_id FROM users WHERE tenant_id=? AND username=?",
+            (tenant_id, username),
+        ).fetchone()
+    return str(row["user_id"]) if row else None
+
+
+def list_users(tenant_id: str | None = None) -> list[dict]:
+    init_db()
+    with _db() as c:
+        if tenant_id:
+            rows = c.execute(
+                "SELECT user_id,tenant_id,username,role,COALESCE(disabled,0) AS disabled,created_at"
+                " FROM users WHERE tenant_id=? ORDER BY created_at ASC",
+                (tenant_id,),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT user_id,tenant_id,username,role,COALESCE(disabled,0) AS disabled,created_at"
+                " FROM users ORDER BY tenant_id ASC, created_at ASC"
+            ).fetchall()
+    return [dict(r) for r in rows]
 
 
 # --------------------------------------------------------------- 会话 ------
