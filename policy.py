@@ -433,6 +433,81 @@ GOVERNANCE_ASSETS: dict[str, tuple[str, str]] = {
     "webapp/settings.py": ("webapp/runner.py", "PlatformSettings"),
 }
 
+# ------------------------------------------------- 统一时限与上限（阶段 3.2） ---
+from dataclasses import dataclass as _dataclass
+import time as _time
+
+
+@_dataclass(frozen=True)
+class ExecutionLimits:
+    step_timeout_s: float = 30.0
+    tool_timeout_s: float = 120.0
+    run_timeout_s: float = 240.0
+    max_cycles: int = 10_000
+    max_tests: int = 100
+    max_mutants: int = 200
+    max_source_bytes: int = 512 * 1024
+    max_points: int = 500
+
+
+DEFAULT_LIMITS_BY_DIRECTION: dict[str, ExecutionLimits] = {
+    "plc": ExecutionLimits(step_timeout_s=30.0, tool_timeout_s=120.0, run_timeout_s=240.0),
+    "embedded": ExecutionLimits(step_timeout_s=60.0, tool_timeout_s=600.0, run_timeout_s=900.0),
+}
+
+
+def validate_limits(lim: ExecutionLimits) -> None:
+    """校验时限层级：单步时限 < 工具时限 < 运行时限（阶段 3.2）。"""
+    if not (0 < lim.step_timeout_s < lim.tool_timeout_s < lim.run_timeout_s):
+        raise ValueError(
+            f"时限层级非法：必须满足 0 < step ({lim.step_timeout_s}s) < tool ({lim.tool_timeout_s}s) < run ({lim.run_timeout_s}s)"
+        )
+
+
+def limits_for_direction(direction_id: str | None) -> ExecutionLimits:
+    lim = DEFAULT_LIMITS_BY_DIRECTION.get((direction_id or "plc").strip().lower(), DEFAULT_LIMITS_BY_DIRECTION["plc"])
+    validate_limits(lim)
+    return lim
+
+
+def check_input_caps(
+    *,
+    cycles: int | None = None,
+    tests_count: int | None = None,
+    mutants_count: int | None = None,
+    source_bytes: int | None = None,
+    points_count: int | None = None,
+    limits: ExecutionLimits | None = None,
+) -> None:
+    """统一输入上限校验：超限直接拒绝并明确报告上限值（阶段 3.2）。"""
+    lim = limits or DEFAULT_LIMITS_BY_DIRECTION["plc"]
+    if cycles is not None and int(cycles) > lim.max_cycles:
+        raise ValueError(f"扫描周期数 {cycles} 超过上限 {lim.max_cycles}")
+    if tests_count is not None and int(tests_count) > lim.max_tests:
+        raise ValueError(f"用例数 {tests_count} 超过上限 {lim.max_tests}")
+    if mutants_count is not None and int(mutants_count) > lim.max_mutants:
+        raise ValueError(f"变异数 {mutants_count} 超过上限 {lim.max_mutants}")
+    if source_bytes is not None and int(source_bytes) > lim.max_source_bytes:
+        raise ValueError(f"源码大小 {source_bytes}B 超过上限 {lim.max_source_bytes}B")
+    if points_count is not None and int(points_count) > lim.max_points:
+        raise ValueError(f"点位数 {points_count} 超过上限 {lim.max_points}")
+
+
+class Deadline:
+    """单调时钟截止时间：向下传递剩余预算，杜绝多层超时互相打架（阶段 3.2）。"""
+
+    def __init__(self, timeout_s: float):
+        self.timeout_s = max(0.0, float(timeout_s))
+        self.expires_at = _time.monotonic() + self.timeout_s
+
+    def remaining(self, *, cap: float | None = None) -> float:
+        rem = max(0.0, self.expires_at - _time.monotonic())
+        return min(rem, float(cap)) if cap is not None else rem
+
+    def expired(self) -> bool:
+        return self.remaining() <= 0.0
+
+
 # 默认保留期（天）与磁盘保护上限
 RETENTION_DAYS_RUNS = 30
 RETENTION_DAYS_AUDIT = 180
