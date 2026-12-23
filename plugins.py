@@ -312,11 +312,7 @@ def record_upgrade_lock(
         "ref_kind": eff_ref_kind,
         "resolved_version": str(resolved_version).strip(),
         "tool_schema_sha256": compute_tools_digest(new_tools),
-        "tools": [
-            validate_tool_manifest_entry(t, direction=direction)
-            for t in new_tools
-            if t.get("name")
-        ],
+        "tools": [validate_tool_manifest_entry(t, direction=direction) for t in new_tools if t.get("name")],
         "locked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     lock["plugins"][pid] = entry

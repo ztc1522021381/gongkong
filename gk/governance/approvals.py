@@ -39,9 +39,7 @@ def verify_approval_binding(
         want = str(expected_sha256).strip().lower()
         actual = str(record.get("file_sha256") or "").strip().lower()
         if not want or want != actual:
-            raise PermissionError(
-                f"审批参数哈希不匹配（页面显示={want[:16]}…，实际单据={actual[:16]}…），已拒绝批准。"
-            )
+            raise PermissionError(f"审批参数哈希不匹配（页面显示={want[:16]}…，实际单据={actual[:16]}…），已拒绝批准。")
     if expected_view_sha256 is not None:
         want_v = str(expected_view_sha256).strip().lower()
         actual_v = approval_view_hash(record).lower()

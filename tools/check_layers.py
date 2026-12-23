@@ -52,6 +52,8 @@ LAYERS: dict[str, tuple[int, str | None]] = {
     "plugins.py": (2, None),
     "tools.py": (2, None),
     # Layer 3: engine
+    "gk/engine/__init__.py": (3, None),
+    "gk/engine/runs.py": (3, None),
     "agent.py": (3, None),
     "llm.py": (3, None),
     "skills.py": (3, None),
