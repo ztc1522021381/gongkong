@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 
 _VAR_BLOCK = re.compile(r"VAR(_INPUT|_OUTPUT|_GLOBAL|_TEMP)?\s*(.*?)END_VAR", re.S | re.I)
@@ -20,11 +19,8 @@ _NAME_LIST = re.compile(r"^\s*((?:[A-Za-z_]\w*\s*,\s*)*[A-Za-z_]\w*)\s*:\s*([A-Z
 _CASE_LABEL = re.compile(r"^\s*(\d+)\s*:", re.M)
 
 
-def load(task: str) -> dict:
-    """兼容旧调用：交给注册表按项目 id 取 spec。"""
-    import registry  # 延迟导入，避免循环
-
-    return registry.load_spec(task)
+# points.py is strictly pure (no filesystem/registry dependency).
+# Callers should read specs via registry.load_spec(task).
 
 
 # ------------------------------------------------------------ 自动推断 ---
@@ -1101,12 +1097,4 @@ def ai_meta(name: str) -> tuple[str, float, float]:
 
 
 if __name__ == "__main__":
-    import sys
-
-    import registry
-
-    for pid in sys.argv[1:] or ["q1", "q2", "q3"]:
-        spec = registry.load_spec(pid)
-        src = registry.load_source(pid)
-        print(pid, json.dumps(check_consistency(spec, src), ensure_ascii=False))
-        print(io_lines(spec))
+    print("points.py is a pure parsing module; use `registry.load_spec(pid)` to load project specs.")

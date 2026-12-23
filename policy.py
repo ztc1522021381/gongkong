@@ -93,66 +93,12 @@ PROBE_SERIAL_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{3,63}$")
 HEX_ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{1,16}$")
 
 # --------------------------------------------------------------- 环境白名单 ---
-SAFE_CHILD_ENV_KEYS = (
-    "PATH",
-    "SYSTEMROOT",
-    "WINDIR",
-    "TEMP",
-    "TMP",
-    "HOME",
-    "USERPROFILE",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "LANG",
-    "LC_ALL",
-    "PYTHONUTF8",
-    "PYTHONIOENCODING",
-)
-# 用户附加 env 键名白名单前缀/集合（彻底拦截 npm_config_registry / UV_INDEX / GIT_CONFIG_* / LD_PRELOAD 等）
-ALLOWED_EXTRA_ENV_KEYS = frozenset(
-    {
-        "LANG",
-        "LC_ALL",
-        "TERM",
-        "LOG_LEVEL",
-        "PYTHONUTF8",
-        "PYTHONIOENCODING",
-        "COMSOL_BIN",
-        "COMSOL_ALLOWED_ROOTS",
-        "COMSOL_WORKSPACE",
-        "NO_COLOR",
-        "TZ",
-    }
-)
-ALLOWED_EXTRA_ENV_PREFIXES = ("COMSOL_",)
-
-BLOCKED_CHILD_ENV_KEYS = frozenset(
-    {
-        "LD_PRELOAD",
-        "LD_LIBRARY_PATH",
-        "DYLD_INSERT_LIBRARIES",
-        "DYLD_LIBRARY_PATH",
-        "PYTHONPATH",
-        "PYTHONSTARTUP",
-        "PYTHONHOME",
-        "PYTHONUSERBASE",
-        "NODE_OPTIONS",
-        "NODE_PATH",
-        "UV_INDEX",
-        "UV_INDEX_URL",
-        "UV_EXTRA_INDEX_URL",
-        "PIP_INDEX_URL",
-        "PIP_EXTRA_INDEX_URL",
-        "NPM_CONFIG_REGISTRY",
-        "NPM_CONFIG_PREFIX",
-        "PATH",
-        "COMSPEC",
-        "SHELL",
-        "DEEPSEEK_API_KEY",
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "API_KEY",
-    }
+# A3：唯一定义已下沉至 runtime.py，这里反过来引用保持兼容。
+from runtime import (  # noqa: E402, F401
+    ALLOWED_EXTRA_ENV_KEYS,
+    ALLOWED_EXTRA_ENV_PREFIXES,
+    BLOCKED_CHILD_ENV_KEYS,
+    SAFE_CHILD_ENV_KEYS,
 )
 
 # --------------------------------------------------------------- 风险与 effects ---

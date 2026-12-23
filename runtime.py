@@ -19,7 +19,68 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import policy
+# --------------------------------------------------------------- 环境白名单 ---
+# A3：下沉到 runtime.py，避免内核层反向依赖治理层 policy.py；policy.py 反过来重导出。
+SAFE_CHILD_ENV_KEYS = (
+    "PATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "LANG",
+    "LC_ALL",
+    "PYTHONUTF8",
+    "PYTHONIOENCODING",
+)
+ALLOWED_EXTRA_ENV_KEYS = frozenset(
+    {
+        "LANG",
+        "LC_ALL",
+        "TERM",
+        "LOG_LEVEL",
+        "PYTHONUTF8",
+        "PYTHONIOENCODING",
+        "COMSOL_BIN",
+        "COMSOL_ALLOWED_ROOTS",
+        "COMSOL_WORKSPACE",
+        "NO_COLOR",
+        "TZ",
+    }
+)
+ALLOWED_EXTRA_ENV_PREFIXES = ("COMSOL_",)
+
+BLOCKED_CHILD_ENV_KEYS = frozenset(
+    {
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "PYTHONUSERBASE",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "UV_INDEX",
+        "UV_INDEX_URL",
+        "UV_EXTRA_INDEX_URL",
+        "PIP_INDEX_URL",
+        "PIP_EXTRA_INDEX_URL",
+        "NPM_CONFIG_REGISTRY",
+        "NPM_CONFIG_PREFIX",
+        "PATH",
+        "COMSPEC",
+        "SHELL",
+        "DEEPSEEK_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "API_KEY",
+    }
+)
 
 
 @contextlib.contextmanager
@@ -86,19 +147,19 @@ def minimal_env(
     allowed_extra_keys: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> dict[str, str]:
     """构造最小子进程环境变量。默认对 extra_env 也执行键名白名单（支持服务级 required_env 声明）。"""
-    env = {k: os.environ[k] for k in policy.SAFE_CHILD_ENV_KEYS if k in os.environ}
+    env = {k: os.environ[k] for k in SAFE_CHILD_ENV_KEYS if k in os.environ}
     env.setdefault("PYTHONUTF8", "1")
     declared = {str(k).strip().upper() for k in (allowed_extra_keys or []) if str(k).strip()}
     for k, v in (extra_env or {}).items():
         ks = str(k).strip()
         ku = ks.upper()
-        if not ks or ku in policy.BLOCKED_CHILD_ENV_KEYS or ku.startswith("GIT_CONFIG"):
+        if not ks or ku in BLOCKED_CHILD_ENV_KEYS or ku.startswith("GIT_CONFIG"):
             continue
         if not allow_all_extra:
             if (
-                ku not in policy.ALLOWED_EXTRA_ENV_KEYS
+                ku not in ALLOWED_EXTRA_ENV_KEYS
                 and ku not in declared
-                and not ku.startswith(policy.ALLOWED_EXTRA_ENV_PREFIXES)
+                and not ku.startswith(ALLOWED_EXTRA_ENV_PREFIXES)
             ):
                 continue
         env[ks] = str(v)

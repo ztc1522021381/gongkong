@@ -111,7 +111,7 @@ def run(task: str, source: str, cycles: int, injections: dict | None, plc_exe: P
     """跑一次重放，返回 trace + 汇总。编译失败抛 RuntimeError(原文)。"""
     import tempfile
 
-    spec = points.load(task)
+    spec = registry.load_spec(task)
     inj = normalize_injections(injections)
     # 注入的变量必须在当前程序里（agent 改过变量名时点表可能对不上），否则子进程会炸出不友好的堆栈
     stvars = points.parse_st_vars(source)
