@@ -301,21 +301,26 @@ def _requirements_of(project_dir: Path) -> list[dict]:
     return [r for r in (reqs or []) if isinstance(r, dict)]
 
 
-def _peripherals_of(project_dir: Path) -> set[str]:
-    """读项目声明要用到的外设（用于检查模拟器有没有对应模型）。"""
+def _board_of(project_dir: Path) -> str:
+    """从 platformio.ini 读取板子型号（阶段 5.2：与外设列表分离）。"""
     p = project_dir / "platformio.ini"
+    if not p.exists():
+        return ""
+    text = p.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"^\s*board\s*=\s*(\S+)", text, re.M)
+    return m.group(1).strip().lower() if m else ""
+
+
+def _peripherals_of(project_dir: Path) -> set[str]:
+    """读项目声明要用到的外设（阶段 5.2：仅读 requirements.json，不再把 board 型号混入外设）。"""
     want: set[str] = set()
-    if p.exists():
-        text = p.read_text(encoding="utf-8", errors="replace")
-        for m in re.finditer(r"^\s*board\s*=\s*(\S+)", text, re.M):
-            want.add(m.group(1).strip())
     r = project_dir / "requirements.json"
     if r.exists():
         try:
             data = json.loads(r.read_text(encoding="utf-8"))
             for req in data.get("requirements") or []:
                 for per in req.get("peripherals") or []:
-                    want.add(str(per))
+                    want.add(str(per).strip().lower())
         except (json.JSONDecodeError, OSError):
             pass
     return want

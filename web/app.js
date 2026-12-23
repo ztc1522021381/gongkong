@@ -1640,7 +1640,7 @@ async function taskTestRun() {
     r.results.forEach(x => { TD.results[x.key] = x; });
     renderTaskDiff(TD.diff);
     const c = {pass: 0, fail: 0, weak: 0, noscn: 0}; r.results.forEach(x => { c[x.verdict] = (c[x.verdict] || 0) + 1; });
-    taskStatus(`试跑完成：${c.pass || 0} 条通过且有效 · ${c.fail || 0} 条失败 · ${c.weak || 0} 条无判别力${c.noscn ? " · " + c.noscn + " 条场景未建立（用例要改）" : ""}${c.fail ? "（失败 = 程序没做到这条用例，正是要给评委看的）" : ""}`, c.fail ? "bad" : "ok");
+    taskStatus(`试跑完成：${c.pass || 0} 条通过且有效 · ${c.fail || 0} 条失败 · ${c.weak || 0} 条无判别力${c.noscn ? " · " + c.noscn + " 条场景未建立（用例要改）" : ""}`, c.fail ? "bad" : "ok");
   } catch (e) { taskStatus("试跑失败：" + e.message, "bad"); }
   finally { if (tr) tr.disabled = false; }
 }
@@ -1711,7 +1711,7 @@ $("bSpecRestore").onclick = async () => {
 };
 setInterval(tick, 260);
 
-$("ver").textContent = "v12 · 路线B 阈值自搜索";
+$("ver").textContent = "v17.5+ · 工控 ST 仿真验收工作台";
 
 /* ================= 趋势预警（路线B）=================
    前端只负责播放与画图；RSI / 斜率 / R² / 判定全部来自后端纯计算接口（同一游标结果恒定）。 */
@@ -1743,7 +1743,7 @@ function sigRender(a) {
     const el = $("sigRow" + k);
     const cls = SIG_CLS[p.verdict] || "grey";
     el.className = "sigrow " + (cls === "early" ? "early" : cls);
-    $("sigNm" + k).innerHTML = `${p.cn}<small>${p.tag}${r.trip ? " · 跳闸线 " + r.trip : ""}</small>`;
+    $("sigNm" + k).innerHTML = `${esc(p.cn)}<small>${esc(p.tag)}${r.trip ? " · 跳闸线 " + esc(r.trip) : ""}</small>`;
     $("sigV" + k).innerHTML = (p.value == null ? "—" : p.value.toFixed(1)) + `<small>${p.unit || ""}</small>`;
     $("sigSpark" + k).innerHTML = sigSpark(r, p.series || []);
     $("sigM" + k).innerHTML = `RSI <b>${p.rsi == null ? "—" : p.rsi.toFixed(0)}</b> · 温升 <b>${p.slope == null ? "—" : p.slope.toFixed(2)}</b> ℃/min<br>R² <b>${p.r2 == null ? "—" : p.r2.toFixed(2)}</b> · 连升 <b>${p.rise}</b> 帧`;
@@ -1787,7 +1787,7 @@ async function sigLoadDatasets() {
   const r = await getJSON("/api/signal/datasets");
   if (r.error) return;
   SIG.ds = r.datasets; SIG.inject = !!r.inject;
-  $("sigDs").innerHTML = r.datasets.filter((d) => !d.blind).map((d) => `<option value="${d.kind}">${d.name}${d.demo ? "" : "（验收用）"}</option>`).join("");
+  $("sigDs").innerHTML = r.datasets.filter((d) => !d.blind).map((d) => `<option value="${esc(d.kind)}">${esc(d.name)}${d.demo ? "" : "（验收用）"}</option>`).join("");
   $("sigDesc").textContent = ((r.datasets.find((d) => d.kind === SIG.kind) || {}).desc || "") + (r.kept_rounds.length ? `　·　当前阈值已由自搜索改动（保留 ${r.kept_rounds.length} 轮）` : "");
   $("sigDs").onchange = () => { sigStop(); SIG.kind = $("sigDs").value; $("sigDesc").textContent = (SIG.ds.find((d) => d.kind === SIG.kind) || {}).desc || ""; sigSet(SIG.cur); };
   $("sigDesc").textContent = (SIG.ds.find((d) => d.kind === SIG.kind) || {}).desc || "";
@@ -1851,12 +1851,12 @@ function rsiRender(st) {
   const hist = st.history;
   $("rsiMem").innerHTML = hist.length ? hist.map(h => `<tr>
       <td class="l">${h.round}</td>
-      <td class="l" style="font-family:Consolas,monospace;font-size:11px">${(h.edits || []).map(e => String(e).replace(/^模板\[/, "模板 ")).join("<br>")}</td>
-      <td class="l" style="color:var(--dim)">${(h.rationale || "—").replace(/^['"\s]+|['"\s]+$/g, "").replace(/\\n/g, " ")}</td>
-      <td class="l" style="color:var(--dim)">${(h.expect || "—").replace(/^['"\s]+|['"\s]+$/g, "").replace(/\\n/g, " ")}</td>
+      <td class="l" style="font-family:Consolas,monospace;font-size:11px">${(h.edits || []).map(e => esc(String(e).replace(/^模板\[/, "模板 "))).join("<br>")}</td>
+      <td class="l" style="color:var(--dim)">${esc((h.rationale || "—").replace(/^['"\s]+|['"\s]+$/g, "").replace(/\\n/g, " "))}</td>
+      <td class="l" style="color:var(--dim)">${esc((h.expect || "—").replace(/^['"\s]+|['"\s]+$/g, "").replace(/\\n/g, " "))}</td>
       <td class="l">${h.train_before} → <b>${h.train_after}</b></td>
       <td class="l">${h.blind_before ?? "—"} → <b>${h.blind_after ?? "—"}</b></td>
-      <td class="l">${h.kept ? `<span class="k y">保留</span>` : `<span class="k n">撤回</span>`} <span style="color:var(--dim)">${h.pruned || ""}</span></td>
+      <td class="l">${h.kept ? `<span class="k y">保留</span>` : `<span class="k n">撤回</span>`} <span style="color:var(--dim)">${esc(h.pruned || "")}</span></td>
     </tr>`).join("") : `<tr><td colspan="7" class="empty">还没跑</td></tr>`;
   window._lastRsiHist = hist;
   rsiChart(hist);
