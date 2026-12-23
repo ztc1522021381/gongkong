@@ -233,23 +233,21 @@ def test_list_active(_tmp_root):
 
 # ------------------------------------------------- 源码复制清单完整性 -------
 def test_source_files_include_runtime_state(_tmp_root):
-    """运行期状态必须带进沙箱 —— 否则 agent 读不到自己上次写的东西。
-
-    read_file 工具被 _safe_path 限制在 project_dir 内，沙箱下就是沙箱目录：
-    清单漏了这些文件，agent 调 read_file 一律返回「不存在」。
-    """
-    for name in ("spec.draft.json", "agent.st", "agent.prev.st.bak"):
-        assert name in SB.SOURCE_FILES, f"SOURCE_FILES 漏了 {name}"
+    """阶段 1.1：spec.draft.json 仍在 SOURCE_FILES；旧候选版 agent.st 不再直接复制为 agent.st。"""
+    assert "spec.draft.json" in SB.SOURCE_FILES
+    assert "agent.st" not in SB.SOURCE_FILES
+    assert "agent.prev.st.bak" not in SB.SOURCE_FILES
 
 
 def test_runtime_state_is_copied(_tmp_root):
-    """清单里的运行期状态真的被复制了。"""
-    for name in ("spec.draft.json", "agent.st", "agent.prev.st.bak"):
+    """spec.draft.json 原样复制；旧 agent.st 复制为只读参考 agent.base.st（阶段 1.1）。"""
+    for name in ("spec.draft.json", "agent.st"):
         (_tmp_root / name).write_text(f"{name} 的内容", encoding="utf-8")
     sb = SB.Sandbox("r1", _tmp_root).create()
-    for name in ("spec.draft.json", "agent.st", "agent.prev.st.bak"):
-        assert (sb.path / name).is_file(), f"{name} 没复制进去"
-        assert sb.read(name) == f"{name} 的内容"
+    assert (sb.path / "spec.draft.json").is_file()
+    assert sb.read("spec.draft.json") == "spec.draft.json 的内容"
+    assert not (sb.path / "agent.st").exists()
+    assert sb.read("agent.base.st") == "agent.st 的内容"
     sb.destroy()
 
 

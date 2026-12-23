@@ -225,19 +225,22 @@ def main() -> int:
             "code_action 的闸门走 store 读验收包（否则 code_sha256 比对被跳过）", "store.latest_acceptance" in src_act
         )
 
-        # ---------- 2e. 沙箱清单必须含运行期状态 ----------
-        missing = [n for n in ("spec.draft.json", "agent.st", "agent.prev.st.bak") if n not in SB.SOURCE_FILES]
-        check("沙箱复制清单含运行期状态（agent 读得到自己上次写的）", not missing, f"漏了 {missing}")
+        # ---------- 2e. 沙箱清单含 spec.draft.json，且不把旧 agent.st 伪装成本次保存（阶段 1.1） ----------
+        check(
+            "沙箱隔离旧候选版（agent.st 不在 SOURCE_FILES，spec.draft.json 保留）",
+            "spec.draft.json" in SB.SOURCE_FILES and "agent.st" not in SB.SOURCE_FILES,
+            f"SOURCE_FILES={SB.SOURCE_FILES}",
+        )
 
-        # ---------- 2f. code_source 不能恒为 project ----------
+        # ---------- 2f. code_source 来自冻结的 Subject（不退回尚未回写的 agent_source，阶段 1.1） ----------
         import inspect as _i
 
         target_fn = getattr(runner, "_run_task_blocking_inner", runner.run_task_blocking)
         runner_src = _i.getsource(target_fn)
         check(
-            "code_source 判定不依赖尚未回写的 agent_source",
-            "ran_candidate" in runner_src,
-            "用 registry.agent_source 会在回写前恒为 None，候选版被错标成工程版",
+            "code_source 判定来自冻结的 Subject（阶段 1.1）",
+            "subject = _evidence.freeze_plc" in runner_src and "cand = subject.source" in runner_src,
+            "收尾应只认沙箱冻结的 Subject",
         )
 
         # ---------- 3. 孤儿清理 ----------
