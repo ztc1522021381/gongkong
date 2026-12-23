@@ -42,15 +42,14 @@ function applyDirection() {
   });
   $("dirNote").textContent = cfg.disclaimer || "";
   $("dirNote").style.display = cfg.disclaimer ? "" : "none";
-  // 模型下拉：只列该方向认证清单里的模型
+  // 阶段 6.3：在后端按运行接收 model_id 清单前，明确提示当前仅按全局配置运行（避免用户误以为切换已生效）
   const ms = $("modelSel");
-  const cert = (cfg.models || {}).certified || [];
   const dflt = (cfg.models || {}).default || "";
-  ms.innerHTML = cert.length
-    ? cert.map(m => `<option value="${esc(m)}"${m === dflt ? " selected" : ""}>${esc(m)}</option>`).join("")
-    : '<option value="">（按全局配置）</option>';
-  S.model = ms.value || "";
-  ms.onchange = () => { S.model = ms.value; };
+  ms.innerHTML = `<option value="" selected>${esc(dflt ? dflt + "（按全局配置）" : "按全局配置")}</option>`;
+  ms.disabled = true;
+  ms.title = "模型由服务端全局配置决定（按运行切换清单待接入）";
+  S.model = "";
+  ms.onchange = null;
   if (typeof syncEnhancedSelect === "function") { syncEnhancedSelect(sel); syncEnhancedSelect(ms); }
   // 目标平台/官方软件下拉：按方向动态切换，自动决定运行期挂载哪组 MCP
   const ts = $("targetSel");

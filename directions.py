@@ -195,8 +195,12 @@ def _validate(did: str, m: dict, root: Path) -> Direction:
 _cache: dict[str, Direction] | None = None
 
 
-def load_all(*, refresh: bool = False) -> dict[str, Direction]:
-    """扫描 directions/ 加载全部方向。目录不存在时返回空表（老部署不受影响）。"""
+def load_all(*, refresh: bool = False, strict: bool = True) -> dict[str, Direction]:
+    """扫描 directions/ 加载全部方向。
+
+    strict=True（默认）：保持严格校验语义，任一方向配置错误即抛 DirectionError。
+    strict=False（阶段 6.2）：单个方向配置写错时隔离为 available=False（“配置有误”），不影响其他方向。
+    """
     global _cache
     if _cache is not None and not refresh:
         return _cache
@@ -208,7 +212,19 @@ def load_all(*, refresh: bool = False) -> dict[str, Direction]:
             mf = d / MANIFEST_NAME
             if not mf.exists():
                 continue
-            out[d.name] = _validate(d.name, _read_manifest(mf), d)
+            try:
+                out[d.name] = _validate(d.name, _read_manifest(mf), d)
+            except Exception as exc:  # noqa: BLE001
+                if strict:
+                    raise
+                out[d.name] = Direction(
+                    id=d.name,
+                    name=d.name,
+                    root=d,
+                    manifest={},
+                    available=False,
+                    unavailable_reason=f"配置有误：{type(exc).__name__}: {exc}",
+                )
     _cache = out
     return out
 
