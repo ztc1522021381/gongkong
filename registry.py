@@ -280,6 +280,20 @@ def _verify_acceptance_gate(
     cand_sha = verdict.sha256_text(cand)
     if not code_sha or code_sha != cand_sha:
         raise PermissionError("候选版与验收包不是同一份代码（code_sha256 不匹配），拒绝接受。")
+    # 阶段 1.3：若验收包记录了 spec_sha256，则必须与当前规范化规格全文哈希一致
+    pkg_spec_sha = (pkg.get("artifacts") or {}).get("spec_sha256")
+    if pkg_spec_sha:
+        from webapp import evidence as _evidence
+
+        try:
+            cur_spec = load_spec(pid)
+            cur_spec_sha = verdict.sha256_text(_evidence.canonical_spec_text(cur_spec))
+        except Exception as e:  # noqa: BLE001
+            raise PermissionError(f"无法读取当前规格校验 spec_sha256：{e}") from e
+        if pkg_spec_sha != cur_spec_sha:
+            raise PermissionError(
+                f"规格已变更（spec_sha256 不匹配：验收包={str(pkg_spec_sha)[:16]}…，当前={cur_spec_sha[:16]}…），拒绝接受。"
+            )
 
     # 必须在服务端落盘目录找到同一份验收包（严格限定当前租户，禁止跨租户扫目录）
     disk_roots = [HERE]
@@ -346,43 +360,47 @@ def accept_agent_code(
     return {"ok": True, "id": pid, "source": cand, "accepted_verdict": v, "forced": bool(force)}
 
 
-def _append_accept_audit(pid: str, pkg: dict | None, forced: bool) -> None:
-    """接受候选版一律留痕（只追加，带 SHA-256 哈希链）。"""
+def _append_accept_audit(pid: str, pkg: dict | None, forced: bool, *, reason: str = "") -> None:
+    """接受候选版一律留痕（只追加，带 SHA-256 哈希链，path_lock 串行化防并发断链，阶段 1.3）。"""
     import hashlib
     import verdict
+    from io_util import path_lock
 
     d = HERE / "out"
     d.mkdir(parents=True, exist_ok=True)
     log_path = d / "accept.jsonl"
-    prev_hash = ""
-    if log_path.exists():
-        try:
-            lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-            for ln in reversed(lines):
-                ln = ln.strip()
-                if not ln:
-                    continue
-                obj = json.loads(ln)
-                if isinstance(obj, dict) and obj.get("row_hash"):
-                    prev_hash = str(obj["row_hash"])
-                break
-        except (OSError, json.JSONDecodeError):
-            prev_hash = ""
-    row = {
-        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "event": "accept_candidate",
-        "project": pid,
-        "forced": bool(forced),
-        "run_id": (pkg or {}).get("run_id"),
-        "verdict": (pkg or {}).get("verdict"),
-        "verdict_reason": (pkg or {}).get("verdict_reason"),
-        "acceptance_version": (pkg or {}).get("acceptance_version") or verdict.ACCEPTANCE_VERSION,
-        "prev_hash": prev_hash,
-    }
-    canon = json.dumps(row, ensure_ascii=False, sort_keys=True)
-    row["row_hash"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
-    with log_path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    with path_lock(log_path):
+        prev_hash = ""
+        if log_path.exists():
+            try:
+                lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                for ln in reversed(lines):
+                    ln = ln.strip()
+                    if not ln:
+                        continue
+                    obj = json.loads(ln)
+                    if isinstance(obj, dict) and obj.get("row_hash"):
+                        prev_hash = str(obj["row_hash"])
+                    break
+            except (OSError, json.JSONDecodeError):
+                prev_hash = ""
+        row = {
+            "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "event": "accept_candidate",
+            "project": pid,
+            "forced": bool(forced),
+            "run_id": (pkg or {}).get("run_id"),
+            "verdict": (pkg or {}).get("verdict"),
+            "verdict_reason": (pkg or {}).get("verdict_reason"),
+            "acceptance_version": (pkg or {}).get("acceptance_version") or verdict.ACCEPTANCE_VERSION,
+            "prev_hash": prev_hash,
+        }
+        if reason:
+            row["reason"] = str(reason)[:500]
+        canon = json.dumps(row, ensure_ascii=False, sort_keys=True)
+        row["row_hash"] = hashlib.sha256(canon.encode("utf-8")).hexdigest()
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 def rollback_agent_code(pid: str) -> dict:

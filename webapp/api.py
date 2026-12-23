@@ -928,7 +928,13 @@ def code_action(act: str, body: dict, ctx=None) -> dict:
     pid = _pid(body.get("id") or body.get("task"))
     eff_ctx = ctx or _ctx(body)
     if act == "accept":
-        pkg = store.latest_acceptance(eff_ctx, pid)
+        req_run_id = str(body.get("run_id") or "").strip()
+        if req_run_id:
+            pkg = store.load_acceptance(eff_ctx, req_run_id)
+            if pkg is None:
+                raise FileNotFoundError(f"找不到指定运行 {req_run_id!r} 的验收包")
+        else:
+            pkg = store.latest_acceptance(eff_ctx, pid)
         cand = registry.agent_source(pid)
         if cand is not None and pkg:
             want = (pkg.get("artifacts") or {}).get("code_sha256")
@@ -941,7 +947,7 @@ def code_action(act: str, body: dict, ctx=None) -> dict:
         r = registry.accept_agent_code(
             pid, force=bool(body.get("force")), gate=pkg, tenant_id=getattr(eff_ctx, "tenant_id", None)
         )
-        I.audit(eff_ctx, "code_accept", pid, f"forced={bool(body.get('force'))}")
+        I.audit(eff_ctx, "code_accept", pid, f"forced={bool(body.get('force'))} run_id={req_run_id}")
     else:
         fn = {"rollback": registry.rollback_agent_code, "restore": registry.restore_backup}[act]
         r = fn(pid)
@@ -967,7 +973,13 @@ def export_tia_scl(body: dict) -> dict:
     src = registry.agent_source(pid) if body.get("use_candidate") else registry.load_source(pid)
     if src is None:
         raise FileNotFoundError("没有可导出的源码")
-    pkg = store.latest_acceptance(ctx, pid, verify_hash=True)
+    req_run_id = str(body.get("run_id") or "").strip()
+    if req_run_id:
+        pkg = store.load_acceptance(ctx, req_run_id, verify_hash=True)
+        if pkg is None:
+            raise FileNotFoundError(f"找不到指定运行 {req_run_id!r} 的验收包")
+    else:
+        pkg = store.latest_acceptance(ctx, pid, verify_hash=True)
     # A-10：统一从 PlatformSettings 读取 GK_EXPORT_ALLOW_UNVERIFIED
     cur_cfg = _settings.PlatformSettings.from_env()
     allow_draft = bool(body.get("allow_draft")) and bool(cur_cfg.export_allow_unverified)
