@@ -62,33 +62,54 @@ def balance(ctx: I.Context) -> float:
     return float(row["balance"]) if row else 0.0
 
 
-def grant(ctx: I.Context, amount: float, reason: str = "充值", user_id: str | None = None) -> float:
-    """加额度。返回新余额。"""
+def grant(
+    ctx: I.Context,
+    amount: float,
+    reason: str = "充值",
+    user_id: str | None = None,
+    *,
+    kind: str = "grant",
+    run_id: str | None = None,
+) -> float:
+    """加额度。返回新余额（阶段 2.8：显式记录 kind 与 run_id，避免预占退回被记成充值）。"""
     if amount <= 0:
         raise ValueError("充值金额必须为正")
     _ensure(ctx)
     now = time.time()
+    amt = round(float(amount), 3)
     with I._LOCK, I._db() as c:
-        c.execute("UPDATE credits SET balance=balance+?, updated_at=? WHERE tenant_id=?", (amount, now, ctx.tenant_id))
         c.execute(
-            "INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,created_at) VALUES(?,?,?,?,?,?)",
-            (ctx.tenant_id, user_id or ctx.user_id, amount, reason, None, now),
+            "UPDATE credits SET balance=ROUND(balance+?,3), updated_at=? WHERE tenant_id=?", (amt, now, ctx.tenant_id)
+        )
+        c.execute(
+            "INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,kind,created_at) VALUES(?,?,?,?,?,?,?)",
+            (ctx.tenant_id, user_id or ctx.user_id, amt, reason, run_id, kind, now),
         )
         row = c.execute("SELECT balance FROM credits WHERE tenant_id=?", (ctx.tenant_id,)).fetchone()
     return float(row["balance"])
 
 
-def charge(ctx: I.Context, amount: float, reason: str, run_id: str | None = None) -> float:
+def charge(
+    ctx: I.Context,
+    amount: float,
+    reason: str,
+    run_id: str | None = None,
+    *,
+    kind: str = "charge",
+) -> float:
     """扣额度。余额可以为负（欠费），但新运行会被预检拦住。返回新余额。"""
     if amount < 0:
         raise ValueError("扣费金额不能为负")
     _ensure(ctx)
     now = time.time()
+    amt = round(float(amount), 3)
     with I._LOCK, I._db() as c:
-        c.execute("UPDATE credits SET balance=balance-?, updated_at=? WHERE tenant_id=?", (amount, now, ctx.tenant_id))
         c.execute(
-            "INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,created_at) VALUES(?,?,?,?,?,?)",
-            (ctx.tenant_id, ctx.user_id, -amount, reason, run_id, now),
+            "UPDATE credits SET balance=ROUND(balance-?,3), updated_at=? WHERE tenant_id=?", (amt, now, ctx.tenant_id)
+        )
+        c.execute(
+            "INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,kind,created_at) VALUES(?,?,?,?,?,?,?)",
+            (ctx.tenant_id, ctx.user_id, -amt, reason, run_id, kind, now),
         )
         row = c.execute("SELECT balance FROM credits WHERE tenant_id=?", (ctx.tenant_id,)).fetchone()
     return float(row["balance"])
@@ -109,38 +130,78 @@ def precheck(ctx: I.Context, estimated: float = MIN_TO_START) -> float:
 
 
 def reserve(ctx: I.Context, amount: float = MIN_TO_START, run_id: str | None = None) -> float:
-    """原子预占额度：单条 UPDATE ... WHERE balance >= ?，防止并发运行双花透支。"""
+    """原子预占额度：单条 UPDATE ... WHERE balance >= ?，并登记 reservations 表（阶段 2.8）。"""
     if ctx.is_anonymous:
         return float("inf")
-    need = max(MIN_TO_START, min(float(amount), RUN_CAP))
+    need = round(max(MIN_TO_START, min(float(amount), RUN_CAP)), 3)
     _ensure(ctx)
     now = time.time()
     with I._LOCK, I._db() as c:
         cur = c.execute(
-            "UPDATE credits SET balance=balance-?, updated_at=? WHERE tenant_id=? AND balance>=?",
+            "UPDATE credits SET balance=ROUND(balance-?,3), updated_at=? WHERE tenant_id=? AND balance>=?",
             (need, now, ctx.tenant_id, need),
         )
         if cur.rowcount == 0:
             row = c.execute("SELECT balance FROM credits WHERE tenant_id=?", (ctx.tenant_id,)).fetchone()
             raise InsufficientCredit(float(row["balance"]) if row else 0.0, need)
         c.execute(
-            "INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,created_at) VALUES(?,?,?,?,?,?)",
-            (ctx.tenant_id, ctx.user_id, -need, "运行预占", run_id, now),
+            "INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,kind,created_at) VALUES(?,?,?,?,?,?,?)",
+            (ctx.tenant_id, ctx.user_id, -need, "运行预占", run_id, "reserve", now),
         )
+        if run_id:
+            c.execute(
+                "INSERT OR REPLACE INTO reservations(run_id,tenant_id,user_id,amount,status,created_at)"
+                " VALUES(?,?,?,?,'open',?)",
+                (run_id, ctx.tenant_id, ctx.user_id, need, now),
+            )
         return need
 
 
 def settle(ctx: I.Context, reserved: float, actual: float, reason: str, run_id: str | None = None) -> float:
-    """结算预占额度：退回多余部分或补扣差额（单次不超过 RUN_CAP）。"""
+    """结算预占额度：退回多余部分（kind=refund）或补扣差额（kind=settle_extra），关闭 reservation。"""
     if ctx.is_anonymous:
         return float("inf")
-    capped_actual = max(0.0, min(float(actual), RUN_CAP))
-    diff = float(reserved) - capped_actual
+    capped_actual = round(max(0.0, min(float(actual), RUN_CAP)), 3)
+    diff = round(float(reserved) - capped_actual, 3)
+    if run_id:
+        with I._LOCK, I._db() as c:
+            c.execute("UPDATE reservations SET status='settled', settled_at=? WHERE run_id=?", (time.time(), run_id))
     if abs(diff) < 1e-9:
         return balance(ctx)
     if diff > 0:
-        return grant(ctx, diff, f"{reason}（预占退回）", user_id=ctx.user_id)
-    return charge(ctx, -diff, f"{reason}（超预占补扣）", run_id=run_id)
+        return grant(ctx, diff, f"{reason}（预占退回）", user_id=ctx.user_id, kind="refund", run_id=run_id)
+    return charge(ctx, -diff, f"{reason}（超预占补扣）", run_id=run_id, kind="settle_extra")
+
+
+def refund_orphan_reservations() -> int:
+    """启动时退回所有没有对应活跃运行的未结算预占（阶段 2.8）。"""
+    I.init_db()
+    now = time.time()
+    count = 0
+    with I._LOCK, I._db() as c:
+        rows = c.execute(
+            "SELECT r.run_id, r.tenant_id, r.user_id, r.amount"
+            " FROM reservations r"
+            " LEFT JOIN run_jobs j ON j.run_id=r.run_id"
+            " WHERE r.status='open' AND (j.run_id IS NULL OR j.status NOT IN ('queued','running'))"
+        ).fetchall()
+        for r in rows:
+            amt = round(float(r["amount"]), 3)
+            c.execute(
+                "UPDATE credits SET balance=ROUND(balance+?,3), updated_at=? WHERE tenant_id=?",
+                (amt, now, r["tenant_id"]),
+            )
+            c.execute(
+                "INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,kind,created_at)"
+                " VALUES(?,?,?,?,?,?,?)",
+                (r["tenant_id"], r["user_id"], amt, "启动退回孤儿预占", r["run_id"], "refund", now),
+            )
+            c.execute(
+                "UPDATE reservations SET status='refunded', settled_at=? WHERE run_id=?",
+                (now, r["run_id"]),
+            )
+            count += 1
+    return count
 
 
 def tokens_to_credits(tokens: int) -> float:
@@ -169,7 +230,7 @@ def ledger(ctx: I.Context, limit: int = 100) -> list[dict]:
     I.init_db()
     with I._db() as c:
         rows = c.execute(
-            "SELECT id,user_id,delta,reason,run_id,created_at FROM credit_ledger"
+            "SELECT id,user_id,delta,reason,run_id,COALESCE(kind,'legacy') AS kind,created_at FROM credit_ledger"
             " WHERE tenant_id=? ORDER BY id DESC LIMIT ?",
             (ctx.tenant_id, limit),
         ).fetchall()

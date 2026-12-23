@@ -536,11 +536,15 @@ def main() -> int:
         sys.stderr.write(f"[web] 启动清理失败：{type(e).__name__}: {e}\n")
 
     try:
+        from . import credits as _credits
         from . import jobs as _jobs
 
         interrupted = _jobs.recover_interrupted_jobs()
         if interrupted:
             print(f"恢复中断的后台任务 {len(interrupted)} 个（已标记 interrupted）")
+        refunded = _credits.refund_orphan_reservations()
+        if refunded:
+            print(f"启动退回孤儿预占 {refunded} 笔")
     except Exception as e:  # noqa: BLE001
         sys.stderr.write(f"[web] 恢复中断任务失败：{type(e).__name__}: {e}\n")
 

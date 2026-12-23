@@ -125,11 +125,33 @@ def _step_4_run_jobs_and_events(c: sqlite3.Connection) -> None:
     )
 
 
+def _step_5_credit_kinds_and_reservations(c: sqlite3.Connection) -> None:
+    """v5（阶段 2.8）：credit_ledger 增加 kind 列，新增 reservations 表用于崩溃退回。"""
+    cols = {r[1] for r in c.execute("PRAGMA table_info(credit_ledger)").fetchall()}
+    if cols and "kind" not in cols:
+        c.execute("ALTER TABLE credit_ledger ADD COLUMN kind TEXT NOT NULL DEFAULT 'legacy'")
+    c.execute(
+        """
+        CREATE TABLE IF NOT EXISTS reservations (
+            run_id      TEXT PRIMARY KEY,
+            tenant_id   TEXT NOT NULL,
+            user_id     TEXT NOT NULL,
+            amount      REAL NOT NULL,
+            status      TEXT NOT NULL DEFAULT 'open',
+            created_at  REAL NOT NULL,
+            settled_at  REAL
+        )
+        """
+    )
+    c.execute("CREATE INDEX IF NOT EXISTS idx_reservations_open ON reservations(status, created_at)")
+
+
 STEPS: tuple[StepFn, ...] = (
     _step_1_baseline,
     _step_2_user_disabled,
     _step_3_projects_and_candidates,
     _step_4_run_jobs_and_events,
+    _step_5_credit_kinds_and_reservations,
 )
 
 
