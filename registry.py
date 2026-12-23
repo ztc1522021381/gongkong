@@ -528,12 +528,25 @@ def spec_hash(spec: dict) -> str:
 
 
 def save_test_results(
-    pid: str, results: list[dict], coverage: dict, code_source: str = "project", spec: dict | None = None
+    pid: str,
+    results: list[dict],
+    coverage: dict,
+    code_source: str = "project",
+    spec: dict | None = None,
+    *,
+    code_text: str | None = None,
 ) -> dict:
+    # 阶段 6.10：记录实际被测代码的哈希，不再把候选版结果记成正式版 main.st 的哈希
+    if code_text is not None:
+        actual_src = code_text
+    elif code_source == "agent":
+        actual_src = agent_source(pid) or load_source(pid)
+    else:
+        actual_src = load_source(pid)
     rec = {
         "at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "code_source": code_source,
-        "code_hash": hashlib.md5(load_source(pid).encode("utf-8"), usedforsecurity=False).hexdigest()[:10],
+        "code_hash": hashlib.md5(actual_src.encode("utf-8"), usedforsecurity=False).hexdigest()[:10],
         "code_is_candidate": code_source == "agent",
         "spec_hash": spec_hash(spec) if spec else None,
         "results": results,

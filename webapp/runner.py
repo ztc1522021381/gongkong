@@ -787,7 +787,7 @@ def _run_task_blocking_inner(
                         }
                         try:
                             clean_res = [{k: v for k, v in item.items() if k != "rule_records"} for item in res]
-                            registry.save_test_results(task_id, clean_res, cov, "agent", spec)
+                            registry.save_test_results(task_id, clean_res, cov, "agent", spec, code_text=src)
                         except Exception as e:  # noqa: BLE001
                             sys.stderr.write(f"[web] 留档用例结果失败：{type(e).__name__}: {e}\n")
                         # 把场景用例中的规则判定结果与 stimulus_test_ids 融合进规则四态（强制同哈希）

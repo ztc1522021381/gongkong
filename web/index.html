@@ -30,7 +30,7 @@
 
 <!-- 登录遮罩：只在「配了自己的 key/反代」且未登录时出现。平台默认模型不需要登录。 -->
 <div id="loginMask" class="modal-mask" style="display:none">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="登录">
     <h3>登录</h3>
     <div class="db-note" style="margin:0 0 10px">当前模型是「其他模型」（自己配的 key 或反代），需要登录以记录用量。</div>
     <div class="frow"><label>租户</label><input id="lgTenant" placeholder="default" value="default"></div>
@@ -42,7 +42,7 @@
 </div>
 
 <div id="llmMask" class="modal-mask" style="display:none">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="模型接口">
     <div class="modal-hd"><h3>模型接口</h3><button type="button" class="modal-x" data-close="llmMask" title="关闭 (Esc)" aria-label="关闭">×</button></div>
     <div class="modal-body">
       <div class="frow"><label>预设</label><select id="llmPreset"></select></div>
@@ -58,7 +58,7 @@
 </div>
 
 <div id="mcpMask" class="modal-mask" style="display:none">
-  <div class="modal mcp-modal">
+  <div class="modal mcp-modal" role="dialog" aria-modal="true" aria-label="外部工具链 / COMSOL / MCP 接口">
     <div class="modal-hd"><h3>外部工具链 / COMSOL / MCP 接口</h3><button type="button" class="modal-x" data-close="mcpMask" title="关闭 (Esc)" aria-label="关闭">×</button></div>
     <div class="modal-body">
       <div class="mcp-sec">
@@ -597,7 +597,7 @@
 <div id="speakToast" class="speak-toast" role="status" aria-live="polite"></div>
 
 <div id="taskMask" class="modal-mask" style="display:none">
-  <div class="modal" style="width:min(960px,92vw)">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="题面 → AI 草案" style="width:min(960px,92vw)">
     <div class="modal-hd"><h3>题面 → AI 草案<span id="taskProj" style="font-size:11px;color:var(--dim);font-weight:400;margin-left:8px"></span></h3><button type="button" class="modal-x" data-close="taskMask" title="关闭 (Esc)" aria-label="关闭">×</button></div>
     <div class="modal-body">
       <div class="frow" style="align-items:flex-start"><label>题面</label>
