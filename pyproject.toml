@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gongkong"
-version = "0.17.5"
+version = "0.18.0"
 description = "离线 IEC 61131-3 ST 编写与三态逻辑仿真验收工作台（含可选嵌入式与 COMSOL MCP 适配器）"
 readme = "README.md"
 requires-python = ">=3.11"

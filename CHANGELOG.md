@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (post v17.5)
+## v0.18.0 (2026-12-23)
 
 ### Stage 1 — 结论可信
 - **1.1** 新增 `webapp/evidence.py` 冻结单一不可变 `Subject`，收尾只认沙箱中保存的 `agent.st`（旧候选版改为 `agent.base.st` 只读参考）；规则与场景结果绑定 `source_sha256`；修复 `tools.py` 中 `save_file(name, source)` 缺少默认参数导致的静默失败。
