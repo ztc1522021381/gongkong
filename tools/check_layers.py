@@ -58,7 +58,11 @@ LAYERS: dict[str, tuple[int, str | None]] = {
     "agent.py": (3, None),
     "llm.py": (3, None),
     "skills.py": (3, None),
+    # Layer 4: packs (common)
+    "gk/packs/__init__.py": (4, None),
     # Layer 4: packs (plc)
+    "gk/packs/plc/__init__.py": (4, "plc"),
+    "gk/packs/plc/pack.py": (4, "plc"),
     "compiler_probe.py": (4, "plc"),
     "directions/plc/judge.py": (4, "plc"),
     "eval.py": (4, "plc"),
@@ -74,6 +78,8 @@ LAYERS: dict[str, tuple[int, str | None]] = {
     "threshold_search.py": (4, "plc"),
     "trend.py": (4, "plc"),
     # Layer 4: packs (embedded)
+    "gk/packs/embedded/__init__.py": (4, "embedded"),
+    "gk/packs/embedded/pack.py": (4, "embedded"),
     "directions/embedded/desktop_bridge.py": (4, "embedded"),
     "directions/embedded/judge.py": (4, "embedded"),
     "directions/embedded/renode.py": (4, "embedded"),
