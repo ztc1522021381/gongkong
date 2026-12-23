@@ -25,30 +25,32 @@ def _step_1_baseline(c: sqlite3.Connection) -> None:
             c.execute("ALTER TABLE audit ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''")
         if "row_hash" not in cols:
             c.execute("ALTER TABLE audit ADD COLUMN row_hash TEXT NOT NULL DEFAULT ''")
-    # 确保审批表结构已纳入统一迁移基线（不再散落于各自模块单独建表）
+    # 确保审批表结构已纳入统一迁移基线（与 webapp/flash_approvals.py 字段完全一致）
     c.execute(
         """
         CREATE TABLE IF NOT EXISTS flash_approvals (
-            id            TEXT PRIMARY KEY,
-            tenant_id     TEXT NOT NULL,
-            action        TEXT NOT NULL,
-            target_path   TEXT NOT NULL,
-            snapshot_path TEXT NOT NULL DEFAULT '',
-            file_sha256   TEXT NOT NULL,
-            probe_serial  TEXT NOT NULL DEFAULT '',
-            chip          TEXT NOT NULL DEFAULT '',
-            status        TEXT NOT NULL DEFAULT 'pending',
-            requested_by  TEXT NOT NULL DEFAULT '',
-            approved_by   TEXT NOT NULL DEFAULT '',
-            created_at    REAL NOT NULL,
-            expires_at    REAL NOT NULL,
-            decided_at    REAL,
-            consumed_at   REAL,
-            result_ok     INTEGER,
-            result_detail TEXT NOT NULL DEFAULT ''
+            id              TEXT PRIMARY KEY,
+            tenant_id       TEXT NOT NULL,
+            action          TEXT NOT NULL,
+            source_path     TEXT NOT NULL,
+            snapshot_path   TEXT NOT NULL,
+            file_sha256     TEXT NOT NULL,
+            probe_serial    TEXT NOT NULL DEFAULT '',
+            load_addr       TEXT NOT NULL DEFAULT '',
+            expected_chip   TEXT NOT NULL DEFAULT '',
+            requested_by    TEXT NOT NULL DEFAULT '',
+            run_id          TEXT NOT NULL DEFAULT '',
+            status          TEXT NOT NULL,
+            created_at      REAL NOT NULL,
+            expires_at      REAL NOT NULL,
+            decided_by      TEXT,
+            decided_at      REAL,
+            consumed_at     REAL,
+            result_note     TEXT
         )
         """
     )
+    c.execute("CREATE INDEX IF NOT EXISTS idx_flash_appr_tenant ON flash_approvals(tenant_id, created_at DESC)")
 
 
 def _step_2_user_disabled(c: sqlite3.Connection) -> None:
