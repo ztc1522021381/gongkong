@@ -80,6 +80,7 @@ LAYERS: dict[str, tuple[int, str | None]] = {
     # Layer 4: packs (chip_eda)
     "gk/packs/chip_eda/__init__.py": (4, "chip_eda"),
     "gk/packs/chip_eda/pack.py": (4, "chip_eda"),
+    "gk/packs/chip_eda/runner.py": (4, "chip_eda"),
     # Layer 4: packs (embedded)
     "gk/packs/embedded/__init__.py": (4, "embedded"),
     "gk/packs/embedded/pack.py": (4, "embedded"),
