@@ -284,7 +284,7 @@ def _verify_acceptance_gate(
     # 阶段 1.3：若验收包记录了 spec_sha256，则必须与当前规范化规格全文哈希一致
     pkg_spec_sha = (pkg.get("artifacts") or {}).get("spec_sha256")
     if pkg_spec_sha:
-        from webapp import evidence as _evidence
+        from gk.governance import evidence as _evidence
 
         try:
             cur_spec = load_spec(pid)
@@ -298,13 +298,9 @@ def _verify_acceptance_gate(
 
     # 必须在服务端落盘目录找到同一份验收包（严格限定当前租户，禁止跨租户扫目录）
     disk_roots = [HERE]
-    try:
-        from webapp import store as _store
-
-        if Path(_store.ROOT) not in disk_roots:
-            disk_roots.append(Path(_store.ROOT))
-    except ImportError:
-        pass
+    gk_root = gk_paths.repo_root()
+    if gk_root not in disk_roots:
+        disk_roots.append(gk_root)
     found_disk: Path | None = None
     tid = (tenant_id or "default").strip() or "default"
     for root in disk_roots:

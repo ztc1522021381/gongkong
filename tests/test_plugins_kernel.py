@@ -220,8 +220,8 @@ def test_p6_toggle_plugin_writes_audit_when_ctx_given(tmp_path, monkeypatch):
     I.init_db()
 
     ctx = I.Context("default", "admin1", "sess-a", is_anonymous=False, role=I.ROLE_ADMIN)
-    plugins.toggle_plugin(tmp_path, "demo-dap", True, audit_ctx=ctx)
-    plugins.toggle_plugin(tmp_path, "demo-dap", False, audit_ctx=ctx)
+    plugins.toggle_plugin(tmp_path, "demo-dap", True, audit_ctx=ctx, audit=I.audit)
+    plugins.toggle_plugin(tmp_path, "demo-dap", False, audit_ctx=ctx, audit=I.audit)
 
     with I._LOCK, I._db() as c:
         rows = c.execute("SELECT action, target FROM audit WHERE action LIKE 'plugin_%' ORDER BY id ASC").fetchall()

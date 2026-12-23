@@ -1443,10 +1443,18 @@ class MountedMcpTool:
 class McpManager:
     """运行期 MCP 会话管理器：按方向连接启用的 MCP 服务并回收子进程。"""
 
-    def __init__(self, configs: list[McpServerConfig], *, strict_allowlist: bool = True, root: Path | None = None):
+    def __init__(
+        self,
+        configs: list[McpServerConfig],
+        *,
+        strict_allowlist: bool = True,
+        root: Path | None = None,
+        approvals: Any = None,
+    ):
         self.configs = [c for c in configs if c.enabled]
         self.strict_allowlist = strict_allowlist
         self.root = root
+        self.approvals = approvals
         self.clients: dict[str, McpStdioClient | McpHttpClient] = {}
         self.errors: dict[str, str] = {}
         self.mounted: dict[str, MountedMcpTool] = {}
@@ -1517,9 +1525,15 @@ class McpManager:
             }
         approved_rec: dict[str, Any] | None = None
         if client.cfg.tool_needs_approval(mt.remote_name, mt.description):
-            from webapp import flash_approvals as _fa
-
-            approved, rec = _fa.consume_or_request_action(
+            if self.approvals is None:
+                return {
+                    "ok": False,
+                    "text": (
+                        f"安全审批拦截：未配置审批服务，拒绝调用高危/未知外部工具 {mt.server_id}.{mt.remote_name}。"
+                    ),
+                    "raw": {"error": "approvals_missing"},
+                }
+            approved, rec = self.approvals.consume_or_request_action(
                 tenant_id=tenant_id,
                 action=f"mcp:{mt.server_id}:{mt.remote_name}",
                 payload_desc=f"{mt.server_id}.{mt.remote_name}",
@@ -1537,11 +1551,9 @@ class McpManager:
                 }
             approved_rec = rec
         res = client.call_tool(mt.remote_name, arguments)
-        if approved_rec is not None:
-            from webapp import flash_approvals as _fa
-
+        if approved_rec is not None and self.approvals is not None:
             try:
-                _fa.record_result(
+                self.approvals.record_result(
                     approved_rec["id"],
                     tenant_id,
                     requested_by,

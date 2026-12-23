@@ -118,12 +118,6 @@ def _run_cli(cmd: list[str], cwd: Path, timeout: float = _CLI_TIMEOUT_S) -> subp
     return subprocess.CompletedProcess(cmd, res.returncode, res.stdout, res.stderr)
 
 
-def _load_flash_approvals():
-    from webapp import flash_approvals as _fa
-
-    return _fa
-
-
 def _as_bool(v: Any) -> bool:
     from io_util import as_bool
 
@@ -138,6 +132,7 @@ def build_embedded_toolbox(
     bridge_cfg: dict[str, Any] | None = None,
     tenant_id: str = "default",
     requested_by: str = "agent",
+    approvals: Any = None,
 ) -> ToolBox:
     """构造嵌入式方向完整 ToolBox：模拟器核心工具 + 可选桌面 CLI 桥 + 外部开源 MCP。"""
     root = Path(root_dir or ROOT)
@@ -374,7 +369,9 @@ def build_embedded_toolbox(
                 addr = (load_addr or ("0x08000000" if target_path.suffix.lower() == ".bin" else "")).strip()
                 if addr and not policy.HEX_ADDR_RE.fullmatch(addr):
                     return ToolResult(False, f"非法的烧录地址：{addr!r}（必须是 0x 十六进制地址）")
-                fa = _load_flash_approvals()
+                if approvals is None:
+                    return ToolResult(False, "未注入审批服务，拒绝写入真机 Flash。")
+                fa = approvals
                 try:
                     ps = fa.validate_probe_serial(probe_serial)
                 except PermissionError as e:
@@ -538,16 +535,21 @@ def build_embedded_toolbox(
             )
         )
         # A-8：已下架永远返回失败的僵尸工具 keil_flash，避免模型空耗调用轮次
+        cube_actions = ["probe_info", "cubemx_gen", "cubeide_build"]
+        cube_desc = "调用 STM32Cube 工具链：probe_info / cubemx_gen / cubeide_build（未注入审批服务，已禁用烧录）。"
+        if approvals is not None:
+            cube_actions.append("cubeprog_flash")
+            cube_desc = "调用 STM32Cube 工具链：probe_info / cubemx_gen / cubeide_build / cubeprog_flash（烧录只读私有快照并走服务端人工审批单）。"
         box.register(
             Tool(
                 "cube_cli",
-                "调用 STM32Cube 工具链：probe_info / cubemx_gen / cubeide_build / cubeprog_flash（烧录只读私有快照并走服务端人工审批单）。",
+                cube_desc,
                 {
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["probe_info", "cubemx_gen", "cubeide_build", "cubeprog_flash"],
+                            "enum": cube_actions,
                         },
                         "path": {"type": "string"},
                         "probe_serial": {"type": "string", "description": "可选：严格校验的探针序列号"},

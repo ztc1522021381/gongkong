@@ -470,8 +470,12 @@ def _run_task_blocking_inner(
         if mcp_cfgs:
             import plugins as _plugins
 
+            from . import flash_approvals as _flash_approvals
+
             plugin_ids = _plugins.plugin_mcp_ids(ROOT, tenant_id=tid)
-            mcp_mgr = mcp_client.McpManager(mcp_cfgs, strict_allowlist=True, root=ROOT)
+            mcp_mgr = mcp_client.McpManager(
+                mcp_cfgs, strict_allowlist=True, root=ROOT, approvals=_flash_approvals
+            )
             mounted = await asyncio.to_thread(mcp_mgr.connect_all)
             # 运行时工具 schema 哈希二次校验（P-1：防上游静默篡改工具定义）
             for sid in list(mcp_mgr.clients):
@@ -508,6 +512,8 @@ def _run_task_blocking_inner(
                 _spec.loader.exec_module(_emb_bridge)
             finally:
                 sys.modules.pop("embedded_desktop_bridge", None)
+            from . import flash_approvals as _flash_approvals
+
             bridge_cfg = mcp_client.load_bridge_config(ROOT, tenant_id=tid)
             box = _emb_bridge.build_embedded_toolbox(
                 work_dir,
@@ -516,6 +522,7 @@ def _run_task_blocking_inner(
                 bridge_cfg=bridge_cfg,
                 tenant_id=tid or "default",
                 requested_by=getattr(ctx, "user_id", "agent"),
+                approvals=_flash_approvals,
             )
         else:
             # 显式传入编译器路径：缺编译器时不阻塞 ToolBox 初始化，收尾统一写未判定验收包

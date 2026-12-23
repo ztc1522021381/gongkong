@@ -25,9 +25,7 @@ if "%ARGS%"=="" set "ARGS=--demo"
 
 echo.
 echo === plc-lab ^> %ARGS% ===
-if /i "%ARGS%"=="--drill" (
-  .venv\Scripts\python.exe drill.py
-) else if /i "%ARGS%"=="--web" (
+if /i "%ARGS%"=="--web" (
   start "" http://127.0.0.1:7860/
   .venv\Scripts\python.exe web.py
 ) else (

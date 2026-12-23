@@ -110,7 +110,7 @@ def test_p0_2_and_p1_10_mcp_approval_reachable_end_to_end(tmp_path, monkeypatch)
     assert cfg.tool_needs_approval("write_coils") is True
     assert cfg.tool_mountable("write_coils") is True
 
-    mgr = MC.McpManager([cfg], strict_allowlist=False, root=tmp_path)
+    mgr = MC.McpManager([cfg], strict_allowlist=False, root=tmp_path, approvals=flash_approvals)
     try:
         mounted = mgr.connect_all()
         assert len(mounted) == 1

@@ -135,11 +135,14 @@ def toggle_plugin(
     *,
     tenant_id: str | None = None,
     audit_ctx: object | None = None,
+    audit: Any = None,
 ) -> dict[str, bool]:
-    """热启停插件（仅写独立 state 文件，不改源码与清单，不卸载插件；提供 audit_ctx 时留痕审计）。"""
+    """热启停插件（仅写独立 state 文件，不改源码与清单，不卸载插件；提供 audit_ctx 时必须显式传入 audit 回调）。"""
     pid = (plugin_id or "").strip().lower()
     if not ID_RE.fullmatch(pid):
         raise ValueError(f"非法插件 id：{pid!r}")
+    if audit_ctx is not None and audit is None:
+        raise ValueError("提供 audit_ctx 时必须显式传入 audit 回调（已移除对 webapp.identity 的反向依赖）。")
     cur = load_state(root, tenant_id)
     cur[pid] = bool(enabled)
     atomic_write_json(
@@ -147,10 +150,8 @@ def toggle_plugin(
         {"schema_version": 1, "enabled": cur, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
         mode=0o600,
     )
-    if audit_ctx is not None:
-        from webapp import identity as _I
-
-        _I.audit(
+    if audit_ctx is not None and audit is not None:
+        audit(
             audit_ctx,
             "plugin_enable" if enabled else "plugin_disable",
             pid,
