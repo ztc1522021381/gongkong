@@ -249,6 +249,41 @@ def diff_tools(
     }
 
 
+def validate_tool_manifest_entry(tool: dict[str, Any], *, direction: str = "") -> dict[str, Any]:
+    """校验并规范化外部工具清单项（D4）。
+
+    - ``rollback`` 若提供，只允许 ``gk.kernel.scope.ROLLBACK_CLASSES`` 中的三个值。
+    - ``approval_required`` 永远由平台按 ``effects`` 计算，清单自称 ``false`` 无效。
+    """
+    from gk.kernel.scope import ROLLBACK_CLASSES
+
+    name = str(tool.get("name") or "").strip()
+    if not name:
+        raise ValueError("工具清单项缺少 name")
+    desc = str(tool.get("description") or "")[:300]
+    declared_effects = list(tool.get("effects") or ()) or None
+    effects = policy.classify_tool_effects(
+        name,
+        desc,
+        direction=direction,
+        declared_effects=declared_effects,
+    )
+    rollback = tool.get("rollback")
+    if rollback is not None:
+        rb = str(rollback).strip()
+        if rb not in ROLLBACK_CLASSES:
+            raise ValueError(f"工具 {name!r} 的 rollback 字段非法：{rb!r}（仅允许 {list(ROLLBACK_CLASSES)}）")
+    else:
+        rb = "irreversible"
+    return {
+        "name": name,
+        "description": desc,
+        "effects": effects,
+        "rollback": rb,
+        "approval_required": policy.requires_approval(effects),
+    }
+
+
 def record_upgrade_lock(
     root: Path,
     plugin_id: str,
@@ -278,16 +313,7 @@ def record_upgrade_lock(
         "resolved_version": str(resolved_version).strip(),
         "tool_schema_sha256": compute_tools_digest(new_tools),
         "tools": [
-            {
-                "name": str(t.get("name") or ""),
-                "description": str(t.get("description") or "")[:300],
-                "effects": policy.classify_tool_effects(
-                    str(t.get("name") or ""),
-                    str(t.get("description") or ""),
-                    direction=direction,
-                    declared_effects=list(t.get("effects") or ()) or None,
-                ),
-            }
+            validate_tool_manifest_entry(t, direction=direction)
             for t in new_tools
             if t.get("name")
         ],
