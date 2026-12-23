@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import time
@@ -550,13 +549,16 @@ def apply_sections(cur: dict, draft: dict, accept: dict) -> dict:
 
 
 def _run(source: str, cycles: int, inj: dict) -> list[dict]:
+    import tempfile
+
     import run_plc
 
     TEST_DIR.mkdir(parents=True, exist_ok=True)
-    st = TEST_DIR / (hashlib.md5(source.encode("utf-8"), usedforsecurity=False).hexdigest()[:10] + ".st")
-    st.write_text(source, encoding="utf-8")
-    r = run_plc.simulate_in_subprocess(st, int(cycles), inj or {}, None)
-    return r.get("trace") or []
+    with tempfile.TemporaryDirectory(prefix="spec-", dir=str(TEST_DIR)) as tmp:
+        st = Path(tmp) / "main.st"
+        st.write_text(source, encoding="utf-8")
+        r = run_plc.simulate_in_subprocess(st, int(cycles), inj or {}, None)
+        return r.get("trace") or []
 
 
 def _check(trace: list[dict], expect: dict) -> tuple[bool, str]:

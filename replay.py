@@ -108,18 +108,21 @@ def normalize_injections(inj: dict | None) -> dict[str, dict]:
 
 def run(task: str, source: str, cycles: int, injections: dict | None, plc_exe: Path | None = None) -> dict:
     """跑一次重放，返回 trace + 汇总。编译失败抛 RuntimeError(原文)。"""
+    import tempfile
+
     spec = points.load(task)
-    REPLAY_DIR.mkdir(parents=True, exist_ok=True)
-    st_path = REPLAY_DIR / f"{task}.st"
-    st_path.write_text(source, encoding="utf-8")
     inj = normalize_injections(injections)
     # 注入的变量必须在当前程序里（agent 改过变量名时点表可能对不上），否则子进程会炸出不友好的堆栈
     stvars = points.parse_st_vars(source)
     unknown = sorted({name for vals in inj.values() for name in vals if name not in stvars})
     if unknown:
         raise RuntimeError(f"注入的变量 {', '.join(unknown)} 不在当前程序里：点表与代码不一致，请检查 ST 变量名")
+    REPLAY_DIR.mkdir(parents=True, exist_ok=True)
     try:
-        r = run_plc.simulate_in_subprocess(st_path, int(cycles), inj, plc_exe)
+        with tempfile.TemporaryDirectory(prefix="replay-", dir=str(REPLAY_DIR)) as tmp:
+            st_path = Path(tmp) / "main.st"
+            st_path.write_text(source, encoding="utf-8")
+            r = run_plc.simulate_in_subprocess(st_path, int(cycles), inj, plc_exe)
     except RuntimeError as e:
         # 只保留子进程输出的第一行有效信息，去掉 traceback 噪音
         lines = [ln for ln in str(e).splitlines() if ln.strip() and not ln.strip().startswith(("File ", "    "))]
