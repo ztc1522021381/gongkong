@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.18.1 (2026-12-23)
+
+### Phase A — 拆依赖（六层架构基座）
+- **A1** 新增 `gk/kernel/paths.py`（纯标准库，支持 `GK_REPO_ROOT`），统一接管仓库、输出、租户、工程、包路径。
+- **A2** 解开五处倒挂引用并删除失效的 `drill.py`：`webapp/evidence.py` 下沉至 `gk/governance/evidence.py`（保留兼容垫片）；`McpManager` 与 `desktop_bridge.build_embedded_toolbox` 改为显式注入 `approvals`；`plugins.toggle_plugin` 改为显式注入 `audit`。
+- **A3** `runtime.py` ↔ `policy.py` 与 `points.py` ↔ `registry.py` 解环。
+- **A4** 新增 AST 分层检查器 `tools/check_layers.py` 并接入 CI；将通用 `BaseToolBox` 下沉至 `gk/bus/tools.py` 后，**全仓 76 个文件 0 条例外边**（`ALLOWLIST == {}`）。
+
+### Phase D — 瘦内核与安全闸门
+- **D1** 新增 `gk/kernel/scope.py`（线程安全 LIFO `Scope`、`RunContext`、四类副作用说明与三枚举 `ROLLBACK_CLASSES`）；`webapp/runner.py` 清理路径已接入 `Scope`。
+- **D2** 新增 `gk/governance/approvals.py`，“所见即所批”视图/参数哈希校验接入 `flash_approvals.approve()`。
+- **D3** **移除 `policy.py` 的 `_READONLY_PREFIXES` 自动放行**（未声明 `effects` 的外部工具默认 `EFFECT_UNKNOWN` 拒绝）；加强 `_DESC_DANGEROUS_RE` 捕获 `flash firmware/image/board/...`。
+- **D4** `plugins.py` 新增 `validate_tool_manifest_entry()`（校验 `rollback` 三枚举、强制平台按 `effects` 计算 `approval_required`）。
+- **D5** 新增 `gk/engine/runs.py` 四阶段运行生命周期包装器。
+
+### Phase F & H — 方向包边界与静默捕获治理
+- **F1–F3** 新增 `gk/bus/packs.py`（`DirectionPack` Protocol、`JudgeResult`、`PackRegistry`）以及 `gk/packs/plc/pack.py`、`gk/packs/embedded/pack.py` 适配器。
+- **H4** 清除剩余 5 处比赛残留注释。
+- **H5** 9 处高风险静默 `except: pass` 改为 stderr 日志；新增 `tools/check_no_silent_except.py` CI 门禁（`gk/` 严格 0 处，全仓 39/39）。
+
 ## v0.18.0 (2026-12-23)
 
 ### Stage 1 — 结论可信
