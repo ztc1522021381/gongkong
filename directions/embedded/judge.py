@@ -48,7 +48,11 @@ def requirement_records(requirements: list[dict], tests: list[dict], run_aborted
         一部分测试 —— 没出现的测试算「未执行」而不是「不存在」，否则会把
         「有测试失败」误判成「需求无法解析」。
     """
-    by_id = {t.get("id"): t for t in tests or []}
+    by_id_all: dict[str, list[dict]] = {}
+    for t in tests or []:
+        tid_k = t.get("id")
+        by_id_all.setdefault(tid_k, []).append(t)
+    dup_ids = {k for k, v in by_id_all.items() if k and len(v) > 1}
     out: list[dict] = []
     for req in requirements or []:
         rid = req.get("id") or req.get("text", "")[:24] or "(未命名需求)"
@@ -82,7 +86,7 @@ def requirement_records(requirements: list[dict], tests: list[dict], run_aborted
             rec["note"] = "这条需求没有任何单元测试覆盖"
             out.append(rec)
             continue
-        missing = [t for t in tids if t not in by_id]
+        missing = [t for t in tids if t not in by_id_all]
         if missing and not run_aborted:
             # 正常运行但测试不存在：配置错误，说清楚
             rec["state"] = V.UNPARSEABLE
@@ -90,12 +94,16 @@ def requirement_records(requirements: list[dict], tests: list[dict], run_aborted
             out.append(rec)
             continue
 
-        linked = [by_id[t] for t in tids if t in by_id]
+        linked = [item for t in tids if t in by_id_all for item in by_id_all[t]]
+        linked_dups = sorted(t for t in tids if t in dup_ids)
+        dup_note = f"重复测试 id：{', '.join(linked_dups)}" if linked_dups else ""
         skipped = [t for t in linked if t.get("skipped")]
         if skipped:
             # 测试被跳过：模拟器缺外设模型或条件不满足 → 未判定，不是通过
             rec["state"] = V.UNCOVERED
             rec["note"] = "测试被跳过：" + "；".join(f"{t.get('id')}（{t.get('reason') or '无原因'}）" for t in skipped)
+            if dup_note:
+                rec["note"] += f"；{dup_note}"
             rec["trigger_seen_cycles"] = [t.get("id") for t in linked]
             out.append(rec)
             continue
@@ -103,8 +111,7 @@ def requirement_records(requirements: list[dict], tests: list[dict], run_aborted
         rec["trigger_seen_cycles"] = [t.get("id") for t in linked]
         rec["expect_checked"] = True
         if failed:
-            # 已抓到失败：优先记失败。中途终止导致没跑到的测试记在 note 里，
-            # 但不能把「有测试失败」稀释成未覆盖 —— 那样会把未通过变成未判定。
+            # 已抓到失败：优先记失败（同名测试有一次失败就算失败，阶段 1.2）。
             rec["state"] = V.EXECUTED_FAIL
             rec["fails"] = [
                 {"tag": t.get("id"), "expected": "测试通过", "actual": t.get("reason") or "测试失败"} for t in failed
@@ -112,17 +119,26 @@ def requirement_records(requirements: list[dict], tests: list[dict], run_aborted
             rec["checks"] = [
                 {"cycle": None, "trigger": {"tag": "test", "value": t.get("id")}, "fails": rec["fails"]} for t in failed
             ]
+            notes: list[str] = []
+            if dup_note:
+                notes.append(dup_note)
             if missing:
-                rec["note"] = f"另有测试因运行中途终止没有执行：{', '.join(missing)}"
+                notes.append(f"另有测试因运行中途终止没有执行：{', '.join(missing)}")
+            if notes:
+                rec["note"] = "；".join(notes)
             out.append(rec)
             continue
         if missing:
             # 运行中途断了：这些测试没跑到 → 未覆盖（不是通过）
             rec["state"] = V.UNCOVERED
             rec["note"] = f"测试运行中途终止，这些测试没有执行：{', '.join(missing)}"
+            if dup_note:
+                rec["note"] += f"；{dup_note}"
             out.append(rec)
             continue
         rec["state"] = V.EXECUTED_PASS
+        if dup_note:
+            rec["note"] = dup_note
         rec["checks"] = [{"cycle": None, "trigger": {"tag": "test", "value": t.get("id")}, "fails": []} for t in linked]
         out.append(rec)
     return out
@@ -159,14 +175,18 @@ def _scenes_for_verdict(scenes: dict) -> dict:
                 results.append({"name": r.get("name"), "verdict": "pass", "killed": 1})
             elif r.get("state") == V.EXECUTED_FAIL:
                 results.append({"name": r.get("name"), "verdict": "fail", "killed": 0})
-    # 变异：嵌入式的判别力 = 「跑过的测试数」。没跑过就是没验证判别力。
-    tried = len(results)
-    killed = sum(1 for r in results if r["verdict"] == "pass")
+    # 阶段 1.2：不再用“通过的测试数”冒充变异数，如实标明判别力来自需求测试
     return {
         "ran": bool(sc.get("ran")),
         "reason": sc.get("reason") or "",
         "results": results,
-        "mutants": {"ran": bool(results), "killed": killed, "tried": tried},
+        "strength": "requirement_tests",
+        "mutants": {
+            "ran": False,
+            "killed": 0,
+            "tried": 0,
+            "note": "判别力来自需求测试，没有做变异",
+        },
     }
 
 
@@ -178,6 +198,7 @@ def decide(
     consistency_ok: bool | None,
     compiler: dict,
     static_findings: list[dict] | None = None,
+    static_ran: bool = True,
     requirements_declared: int | None = None,
     timeout: bool = False,
     **_: object,
@@ -229,6 +250,12 @@ def decide(
             ],
         }
 
+    if not static_ran:
+        return {
+            "verdict": V.UNDETERMINED,
+            "reasons": ["static_check_missing:静态检查未执行，不能判通过"],
+        }
+
     base = V.decide_verdict(
         rules=rules,
         scenes=_scenes_for_verdict(scenes),
@@ -236,6 +263,7 @@ def decide(
         consistency_ok=consistency_ok,
         compiler=compiler,
         expected_rule_count=requirements_declared,
+        strength="requirement_tests",
     )
     if base["verdict"] == V.FAIL:
         return base

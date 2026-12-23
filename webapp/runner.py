@@ -131,19 +131,30 @@ def _finalize_embedded_run(
     ag,
     emb_state: dict,
     direction_id: str,
+    work_dir: Path | None = None,
 ) -> tuple[str, list[str], list[dict], dict, dict, bool, dict, list[dict]]:
-    """把嵌入式/STM32 运行结果汇总为平台统一三态 verdict + 验收包 + 产物。"""
+    """把嵌入式/STM32 运行结果汇总为平台统一三态 verdict + 验收包 + 产物（阶段 1.2 绑定工程级哈希）。"""
     import results as _R
+    from . import evidence as _evidence
 
     pio_data = emb_state.get("pio_data") or {}
     rule_recs = list(pio_data.get("rules") or [])
     tests = list(pio_data.get("tests") or [])
+    bundle_files: list[dict[str, str]] = []
+    bundle_sha = ""
+    if work_dir is not None and Path(work_dir).is_dir():
+        bundle_files, bundle_sha = _evidence.bundle(Path(work_dir))
+
+    pio_bundle_sha = str(pio_data.get("bundle_sha256") or "")
     if timed_out:
         verdict = V.UNDETERMINED
         reasons = [f"run_timeout:agent 超过 {AGENT_TIMEOUT}s 未完成"]
     elif pio_data.get("verdict") in (V.PASS, V.FAIL, V.UNDETERMINED):
         verdict = pio_data["verdict"]
         reasons = list(pio_data.get("verdict_reason") or [])
+        if verdict == V.PASS and pio_bundle_sha and bundle_sha and pio_bundle_sha != bundle_sha:
+            verdict = V.UNDETERMINED
+            reasons = ["bundle_changed_after_test:测试通过后工程文件被修改，旧结论已失效"]
     else:
         verdict = V.FAIL if emb_state.get("tool_errors") else V.UNDETERMINED
         reasons = list(emb_state.get("tool_errors") or [])
@@ -156,7 +167,8 @@ def _finalize_embedded_run(
         "ran": bool(tests),
         "reason": "" if tests else "本次未调用 pio_test 模拟器回归",
         "results": tests,
-        "mutants": {"ran": False, "killed": 0, "tried": 0},
+        "strength": "requirement_tests",
+        "mutants": {"ran": False, "killed": 0, "tried": 0, "note": "判别力来自需求测试，没有做变异"},
     }
     tc = mcp_client.probe_stm32_toolchains(mcp_client.load_bridge_config(ROOT))
     compiler = {
@@ -167,6 +179,13 @@ def _finalize_embedded_run(
     run_id = V.new_run_id(task_id, started)
     files = emb_state.get("files") or {}
     last_path, last_code = next(reversed(list(files.items())), ("", ""))
+    artifacts = {
+        "code_path": last_path,
+        "code_sha256": V.sha256_text(last_code) if last_code else "",
+        "files": bundle_files,
+        "bundle_sha256": bundle_sha or pio_bundle_sha,
+        "strength": "requirement_tests",
+    }
     pkg = V.build_acceptance(
         run_id=run_id,
         project_id=task_id,
@@ -174,7 +193,7 @@ def _finalize_embedded_run(
         finished_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         verdict=verdict,
         verdict_reason=reasons,
-        artifacts={"code_path": last_path, "code_sha256": V.sha256_text(last_code) if last_code else ""},
+        artifacts=artifacts,
         rules=rule_recs,
         scenes=scenes,
         consistency={"ok": True, "error": None, "detail": {}},
@@ -637,6 +656,7 @@ def _run_task_blocking_inner(
                 ag=ag,
                 emb_state=emb_state,
                 direction_id=direction_id or "embedded",
+                work_dir=work_dir,
             )
             run_id = pkg["run_id"]
             cand = None

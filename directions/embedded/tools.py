@@ -423,11 +423,14 @@ def check(project_dir: Path, env: str | None = None) -> ToolResult:
     raw_parts: list[str] = []
 
     # 1. pio check（扫 src/，配置来自 platformio.ini）
+    pio_ran = False
+    cppcheck_ran = False
     cmd = ["pio", "check"]
     if env:
         cmd += ["-e", env]
     try:
         proc = _run(cmd, project_dir, CHECK_TIMEOUT, "pio check")
+        pio_ran = True
         out = (proc.stdout or "") + (proc.stderr or "")
         raw_parts.append(out)
         findings.extend(_parse_cppcheck(out))
@@ -445,6 +448,7 @@ def check(project_dir: Path, env: str | None = None) -> ToolResult:
                 CHECK_TIMEOUT,
                 "cppcheck",
             )
+            cppcheck_ran = True
             out = (proc.stdout or "") + (proc.stderr or "")
             raw_parts.append(out)
             findings.extend(_parse_cppcheck(out))
@@ -475,6 +479,9 @@ def check(project_dir: Path, env: str | None = None) -> ToolResult:
         ok,
         msg,
         {
+            "ran": bool(pio_ran or cppcheck_ran),
+            "pio_ran": pio_ran,
+            "cppcheck_ran": cppcheck_ran,
             "findings": findings[:200],
             "blocking": len(blocking),
             "scanned": ["src"] + extra_dirs,
@@ -509,6 +516,9 @@ def test(project_dir: Path, env: str | None = None) -> ToolResult:
             "默认拒绝无容器隔离的 native 测试；请改用 Renode 目标平台或显式设置 GK_ALLOW_NATIVE_PIO=1。",
             {"verdict": "undetermined", "verdict_reason": ["native_host_exec_blocked"], "toolchain": st},
         )
+    from webapp import evidence as _evidence
+
+    bundle_files_before, bundle_sha_before = _evidence.bundle(project_dir)
     cmd = ["pio", "test"]
     if env:
         cmd += ["-e", env]
@@ -516,6 +526,7 @@ def test(project_dir: Path, env: str | None = None) -> ToolResult:
         proc = _run(cmd, project_dir, TEST_TIMEOUT, "pio test")
     except EmbeddedError as e:
         return ToolResult(False, str(e), {"toolchain": st, "verdict": "undetermined"})
+    bundle_files_after, bundle_sha_after = _evidence.bundle(project_dir)
     out = (proc.stdout or "") + (proc.stderr or "")
     tests = _parse_pio_test(out)
     reqs = _requirements_of(project_dir)
@@ -545,29 +556,38 @@ def test(project_dir: Path, env: str | None = None) -> ToolResult:
     # 静态检查也要进验收判据：编译通过 ≠ 代码安全。
     # 单独跑 check()（它会补扫 lib/ 与 test/），把高危发现交给 judge。
     static_findings: list[dict] = []
+    static_ran = False
     try:
         cr = check(project_dir, env)
         static_findings = cr.data.get("findings") or []
+        static_ran = bool(cr.data.get("ran", False))
     except Exception as e:  # noqa: BLE001 - 静态检查失败不能吞掉结论，但要留痕
         sys.stderr.write(f"[embedded] 静态检查失败：{type(e).__name__}: {e}\n")
     # 编译是否通过：看 pio test 有没有先编译成功
     built = not re.search(r"\berror\b.*\bcompil", out, re.I) and proc.returncode in (0, 1)
     gcc_path = st.get("gcc")
     gcc_sha = V.sha256_file(Path(gcc_path)) if gcc_path else None
-    dec = judge.decide(
-        rules=recs,
-        scenes={
-            "ran": bool(tests),
-            "reason": "" if tests else "没有解析到任何测试结果",
-            "missing_peripherals": missing_periph,
-            "results": tests,
-        },
-        validate_ok=built,
-        consistency_ok=True,
-        compiler={"ok": bool(gcc_path), "sha256": gcc_sha, "path": gcc_path, "reason": None},
-        static_findings=static_findings,
-        requirements_declared=len(reqs),
-    )
+    if bundle_sha_before != bundle_sha_after:
+        dec = {
+            "verdict": V.UNDETERMINED,
+            "reasons": ["bundle_changed_during_test:测试执行期间工程文件发生变化，结论失效"],
+        }
+    else:
+        dec = judge.decide(
+            rules=recs,
+            scenes={
+                "ran": bool(tests),
+                "reason": "" if tests else "没有解析到任何测试结果",
+                "missing_peripherals": missing_periph,
+                "results": tests,
+            },
+            validate_ok=built,
+            consistency_ok=True,
+            compiler={"ok": bool(gcc_path), "sha256": gcc_sha, "path": gcc_path, "reason": None},
+            static_findings=static_findings,
+            static_ran=static_ran,
+            requirements_declared=len(reqs),
+        )
     verdict = dec["verdict"]
     counts = V.rule_counts(recs)
     # rule_counts 的键名：rules_total / rules_executed / rules_passed /
@@ -603,7 +623,13 @@ def test(project_dir: Path, env: str | None = None) -> ToolResult:
             "missing_peripherals": missing_periph,
             "toolchain": st,
             "static_findings": static_findings,
+            "static_ran": static_ran,
             "static_blocking": sum(1 for f in static_findings if f.get("severity") == "error"),
+            "bundle_sha256_before": bundle_sha_before,
+            "bundle_sha256_after": bundle_sha_after,
+            "bundle_sha256": bundle_sha_after,
+            "files": bundle_files_after,
+            "strength": "requirement_tests",
             "raw_tail": out[-1500:],
         },
     )

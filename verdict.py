@@ -365,6 +365,7 @@ def decide_verdict(
     spec_error: str | None = None,
     expected_rule_count: int | None = None,
     subject_sha256: str | None = None,
+    strength: str = "mutation",
 ) -> dict:
     """整次三态。返回 {"verdict", "reasons"}；reasons 是可读的原因列表。
 
@@ -453,20 +454,22 @@ def decide_verdict(
             bad = [r for r in sc_results if r.get("verdict") != "pass"]
             for r in bad:
                 reasons.append(f"scene_{r.get('verdict')}:{r.get('name')}")
-            weak = [r for r in sc_results if r.get("verdict") == "pass" and not (r.get("killed") or 0)]
-            for r in weak:
-                reasons.append(f"mutant_weak:{r.get('name')}")
-        mut = sc.get("mutants") or {}
-        tried_raw = mut.get("tried")
-        killed_raw = mut.get("killed")
-        valid_tried = isinstance(tried_raw, int) and not isinstance(tried_raw, bool)
-        valid_killed = isinstance(killed_raw, int) and not isinstance(killed_raw, bool)
-        if not valid_tried or not valid_killed:
-            reasons.append("mutants_invalid:变异统计缺失或非整数（拒绝按 0 或假通过处理）")
-        elif tried_raw <= 0:
-            reasons.append("mutants_not_tried:无法生成变异，用例判别力未验证")
-        elif killed_raw <= 0:
-            reasons.append("mutants_all_survived:变异全灭")
+            if strength == "mutation":
+                weak = [r for r in sc_results if r.get("verdict") == "pass" and not (r.get("killed") or 0)]
+                for r in weak:
+                    reasons.append(f"mutant_weak:{r.get('name')}")
+        if strength == "mutation":
+            mut = sc.get("mutants") or {}
+            tried_raw = mut.get("tried")
+            killed_raw = mut.get("killed")
+            valid_tried = isinstance(tried_raw, int) and not isinstance(tried_raw, bool)
+            valid_killed = isinstance(killed_raw, int) and not isinstance(killed_raw, bool)
+            if not valid_tried or not valid_killed:
+                reasons.append("mutants_invalid:变异统计缺失或非整数（拒绝按 0 或假通过处理）")
+            elif tried_raw <= 0:
+                reasons.append("mutants_not_tried:无法生成变异，用例判别力未验证")
+            elif killed_raw <= 0:
+                reasons.append("mutants_all_survived:变异全灭")
 
     if validate_ok is not True:
         reasons.append("validate_failed" if validate_ok is False else "validate_missing")
