@@ -473,9 +473,7 @@ def _run_task_blocking_inner(
             from . import flash_approvals as _flash_approvals
 
             plugin_ids = _plugins.plugin_mcp_ids(ROOT, tenant_id=tid)
-            mcp_mgr = mcp_client.McpManager(
-                mcp_cfgs, strict_allowlist=True, root=ROOT, approvals=_flash_approvals
-            )
+            mcp_mgr = mcp_client.McpManager(mcp_cfgs, strict_allowlist=True, root=ROOT, approvals=_flash_approvals)
             mounted = await asyncio.to_thread(mcp_mgr.connect_all)
             # 运行时工具 schema 哈希二次校验（P-1：防上游静默篡改工具定义）
             for sid in list(mcp_mgr.clients):
