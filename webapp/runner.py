@@ -132,6 +132,7 @@ def _finalize_embedded_run(
     emb_state: dict,
     direction_id: str,
     work_dir: Path | None = None,
+    run_timeout_s: int | None = None,
 ) -> tuple[str, list[str], list[dict], dict, dict, bool, dict, list[dict]]:
     """把嵌入式/STM32 运行结果汇总为平台统一三态 verdict + 验收包 + 产物（阶段 1.2 绑定工程级哈希）。"""
     import results as _R
@@ -145,10 +146,15 @@ def _finalize_embedded_run(
     if work_dir is not None and Path(work_dir).is_dir():
         bundle_files, bundle_sha = _evidence.bundle(Path(work_dir))
 
+    eff_timeout = int(run_timeout_s if run_timeout_s is not None else AGENT_TIMEOUT)
+    stop_reason = "timeout" if timed_out else str(getattr(ag, "stop_reason", "completed") or "completed")
     pio_bundle_sha = str(pio_data.get("bundle_sha256") or "")
     if timed_out:
         verdict = V.UNDETERMINED
-        reasons = [f"run_timeout:agent 超过 {AGENT_TIMEOUT}s 未完成"]
+        reasons = [f"run_timeout:agent 超过 {eff_timeout}s 未完成"]
+    elif stop_reason != "completed":
+        verdict = V.UNDETERMINED
+        reasons = [f"{stop_reason}:模型循环未正常完成（stop_reason={stop_reason}）"]
     elif pio_data.get("verdict") in (V.PASS, V.FAIL, V.UNDETERMINED):
         verdict = pio_data["verdict"]
         reasons = list(pio_data.get("verdict_reason") or [])
@@ -657,6 +663,7 @@ def _run_task_blocking_inner(
                 emb_state=emb_state,
                 direction_id=direction_id or "embedded",
                 work_dir=work_dir,
+                run_timeout_s=run_timeout,
             )
             run_id = pkg["run_id"]
             cand = None
@@ -798,9 +805,15 @@ def _run_task_blocking_inner(
 
             # 规格声明的规则条数：判定器交回的记录数必须与之相等，否则未判定
             expected = len((spec or {}).get("interlocks") or []) + len((spec or {}).get("safety") or [])
+            stop_reason = "timeout" if timed_out else str(getattr(ag, "stop_reason", "completed") or "completed")
             if timed_out:
-                # 超时如实标未判定，不再回放旧记录
-                dec = {"verdict": V.UNDETERMINED, "reasons": [f"run_timeout:agent 超过 {AGENT_TIMEOUT}s 未完成"]}
+                # 超时如实标未判定，写实际时限（阶段 1.6）
+                dec = {"verdict": V.UNDETERMINED, "reasons": [f"run_timeout:agent 超过 {run_timeout}s 未完成"]}
+            elif stop_reason != "completed":
+                dec = {
+                    "verdict": V.UNDETERMINED,
+                    "reasons": [f"{stop_reason}:模型循环未正常完成（stop_reason={stop_reason}）"],
+                }
             elif subject is None:
                 dec = {
                     "verdict": V.UNDETERMINED,
@@ -849,7 +862,8 @@ def _run_task_blocking_inner(
                     "turns": getattr(ag, "turns_used", 0),
                     "tool_calls": getattr(ag, "tool_calls_total", 0),
                     "timed_out": timed_out,
-                    "finished": bool(text),
+                    "stop_reason": stop_reason,
+                    "finished": bool(text) and stop_reason == "completed",
                 },
                 expected_rule_count=expected,
                 model={

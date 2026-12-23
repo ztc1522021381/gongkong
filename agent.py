@@ -48,6 +48,7 @@ class Agent:
         self.usage_total = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         self.tool_calls_total = 0
         self.turns_used = 0
+        self.stop_reason = "completed"
 
     def _emit(self, kind: str, **data: Any) -> None:
         self.on_event(Event(kind, data))
@@ -73,8 +74,10 @@ class Agent:
                     done = ev
 
             if done is None:
+                self.stop_reason = "stream_error"
                 self._emit("error", message="流式响应异常结束")
-                break
+                self._emit("done", text=final_text or "(流式响应异常结束)", stop_reason="stream_error")
+                return final_text or "(流式响应异常结束)"
 
             for k in self.usage_total:
                 self.usage_total[k] += done.usage.get(k, 0)
@@ -97,8 +100,9 @@ class Agent:
                 self._emit("message_end", text=done.text)
 
             if not done.tool_calls:
+                self.stop_reason = "completed"
                 self._emit("turn_end", turn=turn, reason="no_tool_calls")
-                self._emit("done", text=final_text)
+                self._emit("done", text=final_text, stop_reason="completed")
                 return final_text
 
             # 并发执行工具（但按调用顺序回填，保证消息序列合法）
@@ -112,7 +116,8 @@ class Agent:
 
             self._emit("turn_end", turn=turn, reason="tool_calls", results=[r.ok for r in results])
 
-        self._emit("done", text=final_text or "(达到最大轮次上限)")
+        self.stop_reason = "max_turns"
+        self._emit("done", text=final_text or "(达到最大轮次上限)", stop_reason="max_turns")
         return final_text or "(达到最大轮次上限)"
 
     async def _run_tool(self, call: ToolCallRequest) -> ToolResult:
