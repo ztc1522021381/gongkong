@@ -153,6 +153,9 @@ function withSession(url) {
 }
 async function getJSON(url) {
   const r = await fetch(withSession(url), {cache: "no-store"});
+  if (r.status === 401 && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("auth:expired", {detail: {url}}));
+  }
   const txt = await r.text();
   try {
     const d = txt ? JSON.parse(txt) : {};
@@ -163,6 +166,9 @@ async function getJSON(url) {
 async function postJSON(url, body) {
   const b = Object.assign({session: SESSION}, body || {});
   const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json", "X-CSRF-Token": CSRF}, body: JSON.stringify(b)});
+  if (r.status === 401 && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("auth:expired", {detail: {url}}));
+  }
   const txt = await r.text();
   try {
     const d = txt ? JSON.parse(txt) : {};

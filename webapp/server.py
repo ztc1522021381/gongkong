@@ -340,6 +340,11 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b'data: {"kind":"fatal","message":"unknown task"}\n\n')
             return
 
+        # 阶段 2.3：身份检查与额度检查解耦，强制登录模式下绝不因未配外部模型而跳过身份校验
+        if identity.is_required() and (ctx is None or getattr(ctx, "is_anonymous", True)):
+            self.wfile.write(b'data: {"kind":"fatal","message":"login required"}\n\n')
+            return
+
         # 额度预检：不够就不让运行开始。
         # 平台默认模型（没配自己的 key/反代）不预检 —— 自用不产生外部费用。
         try:

@@ -78,17 +78,26 @@ async function loadAuthStatus() {
   applyRoleUI();
 }
 
-function needsAccount() {
+function loginRequired() {
+  return !!AUTH.required;
+}
+
+function showBilling() {
   return !!(AUTH.scope && AUTH.scope.needs_identity);
+}
+
+function needsAccount() {
+  return loginRequired() || showBilling();
 }
 
 function applyAuthUI() {
   const box = $("acctBox");
   const vb = $("btnVendorBal");
   const mask = $("loginMask");
+  const balEl = $("acctBal");
   if (!box) return;
   if (!needsAccount()) {
-    // 平台默认模型：完全隐藏账户 UI 与厂商余额显示
+    // 非强制登录且平台默认模型：完全隐藏账户 UI 与厂商余额显示
     AUTH.vendorLoaded = false;
     box.style.display = "none";
     if (vb) { vb.style.display = "none"; vb.textContent = "厂商余额：—"; vb.className = "chip vendor-res"; }
@@ -96,7 +105,8 @@ function applyAuthUI() {
     return;
   }
   box.style.display = "";
-  const canQueryVendor = !(AUTH.required && (!AUTH.ctx || AUTH.ctx.is_anonymous));
+  const billing = showBilling();
+  const canQueryVendor = billing && !(AUTH.required && (!AUTH.ctx || AUTH.ctx.is_anonymous));
   if (vb) vb.style.display = canQueryVendor ? "" : "none";
   if (canQueryVendor && !AUTH.vendorLoaded && !AUTH.vendorBusy) {
     queryVendorBalance(true);
@@ -106,10 +116,13 @@ function applyAuthUI() {
     if (mask) mask.style.display = "none";
   } else {
     $("acctUser").textContent = "未登录";
-    // required 模式且未登录 → 强制登录
-    if (mask) mask.style.display = AUTH.required ? "" : "none";
+    // 阶段 2.3：loginRequired() 仅看 AUTH.required，不依赖是否配外部模型
+    if (mask) mask.style.display = loginRequired() ? "" : "none";
   }
-  $("acctBal").textContent = AUTH.balance == null ? "—" : AUTH.balance.toFixed(2) + " 点";
+  if (balEl) {
+    balEl.style.display = billing ? "" : "none";
+    balEl.textContent = AUTH.balance == null ? "—" : AUTH.balance.toFixed(2) + " 点";
+  }
 }
 
 async function refreshMe() {
@@ -121,12 +134,13 @@ async function refreshMe() {
     AUTH.balance = r.balance;
     AUTH.scope = r.scope || AUTH.scope;
     if (AUTH.ctx && AUTH.ctx.role) {
-      AUTH.role = AUTH.ctx.role === "user" ? "user" : "admin";
-      AUTH.canSwitchRole = !(AUTH.required && needsAccount());
+      // 阶段 6.10：未知角色一律按普通用户显示，绝不默认映射为 admin
+      AUTH.role = AUTH.ctx.role === "admin" ? "admin" : "user";
+      AUTH.canSwitchRole = !AUTH.required;
     }
     applyAuthUI();
     applyRoleUI();
-    if (!(AUTH.required && (!AUTH.ctx || AUTH.ctx.is_anonymous))) {
+    if (showBilling() && !(AUTH.required && (!AUTH.ctx || AUTH.ctx.is_anonymous))) {
       queryVendorBalance(true);
     }
   } catch (e) { /* 拿不到就保持现状 */ }
@@ -145,10 +159,12 @@ async function doLogin() {
     st.textContent = "登录成功"; st.className = "";
     $("lgPass").value = "";
     AUTH.ctx = r.context || null;
-    if (AUTH.ctx && AUTH.ctx.role) AUTH.role = AUTH.ctx.role === "user" ? "user" : "admin";
+    if (AUTH.ctx && AUTH.ctx.role) AUTH.role = AUTH.ctx.role === "admin" ? "admin" : "user";
     await refreshMe();
     applyAuthUI();
     applyRoleUI();
+    window.dispatchEvent(new CustomEvent("auth:login", {detail: AUTH.ctx}));
+    if (typeof loadProjects === "function") { try { loadProjects(); } catch (e) {} }
     speak("已登录 " + tenant + " / " + username);
   } catch (e) {
     st.textContent = "登录失败：" + e.message; st.className = "err";
@@ -229,4 +245,11 @@ function bindAuthUI() {
   if (out) out.onclick = doLogout;
   const vb = $("btnVendorBal");
   if (vb) vb.onclick = () => queryVendorBalance(false);
+  window.addEventListener("auth:expired", () => {
+    if (!AUTH.required) return;
+    AUTH.ctx = null;
+    applyAuthUI();
+    const st = $("lgStatus");
+    if (st) { st.textContent = "登录已过期，请重新登录"; st.className = "err"; }
+  });
 }
