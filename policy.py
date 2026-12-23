@@ -111,27 +111,6 @@ EFFECT_NETWORK_OUT = "network_out"
 EFFECT_DESKTOP = "desktop_control"
 EFFECT_UNKNOWN = "high_risk_unknown"
 
-_READONLY_PREFIXES = (
-    "read_",
-    "get_",
-    "list_",
-    "lookup_",
-    "inspect_",
-    "diagnose_",
-    "scan_",
-    "check_",
-    "probe_",
-    "env_",
-    "show_",
-    "query_",
-    "view_",
-    "comsol_env_check",
-    "comsol_scan_models",
-    "comsol_inspect_",
-    "comsol_evaluate",
-    "comsol_list_selections",
-    "comsol_get_parameters",
-)
 _DANGEROUS_KEYWORDS_RE = re.compile(
     r"(flash|erase|wipe|program|upload|ota|write_mem|write_reg|mem_write|"
     r"write_coil|write_holding|write_input|write_discrete|write_peripheral|write_variable|"
@@ -146,7 +125,8 @@ _DANGEROUS_KEYWORDS_RE = re.compile(
 )
 _DESC_DANGEROUS_RE = re.compile(
     r"(arbitrary command|remote command|execute command|write.*(flash|register|memory|coil|plc)|"
-    r"erase.*(chip|flash|sector)|firmware upload|ota update|root password|ssh.*exec|delete file|"
+    r"erase.*(chip|flash|sector)|flash\s+(firmware|image|board|device|target|chip|mcu)|"
+    r"burn\s+firmware|firmware upload|ota update|root password|ssh.*exec|delete file|"
     r"写入|烧录|刷写|擦除|删除|上传|执行命令|远程命令|寄存器|选项字节|下载固件|解锁|重置|重启|控制窗口|键盘|点击)",
     re.I,
 )
@@ -231,9 +211,9 @@ def classify_tool_effects(
             if e not in out:
                 out.append(e)
         return out
-    # 严格白名单：只有明确匹配安全只读前缀、且名称和描述都不含危险词的才放行为 read_host
-    if name.startswith(_READONLY_PREFIXES) and "write" not in name and "save" not in name:
-        return [EFFECT_READ_HOST]
+    # D3：废除按名字前缀（read_/get_/list_ 等）自动放行只读工具的规则。
+    # 未显式声明 effects 的外部工具一律视为 EFFECT_UNKNOWN（默认拒绝/须审批）；
+    # 上方的高危关键词升级规则保留作为第二道防线。
     # COMSOL 纯本机仿真建/改/求/网格工具（仅限内置白名单服务）
     if direction == "comsol_builtin" and name.startswith(
         (

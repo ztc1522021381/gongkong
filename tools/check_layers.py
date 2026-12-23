@@ -45,6 +45,8 @@ LAYERS: dict[str, tuple[int, str | None]] = {
     "policy.py": (1, None),
     "verdict.py": (1, None),
     # Layer 2: bus
+    "gk/bus/__init__.py": (2, None),
+    "gk/bus/tools.py": (2, None),
     "directions.py": (2, None),
     "mcp_client.py": (2, None),
     "plugins.py": (2, None),

@@ -16,21 +16,10 @@ import shutil
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
-# 这些操作永远不会出现在工具表里。答辩时的设计声明。
-FORBIDDEN = frozenset(
-    {
-        "write_plc",  # 直接写真实 PLC
-        "force_device",  # 强制设备点位
-        "mouse_click",  # 模拟鼠标
-        "keyboard_input",  # 模拟键盘
-        "delete_file",  # 删文件
-        "shell",  # 任意命令
-    }
-)
+from gk.bus.tools import FORBIDDEN, Tool, ToolResult  # noqa: F401
 
 # 仿真周期数上限：和手操台回放同一个口径，防止模型一句 cycles=10**9 把机器跑死。
 MAX_SIM_CYCLES = 5000
@@ -44,37 +33,7 @@ class SpecError(RuntimeError):
     """
 
 
-@dataclass
-class ToolResult:
-    ok: bool
-    content: str  # 给模型看的
-    data: dict = field(default_factory=dict)  # 给 UI / 断言看的
-
-    def as_message(self, call_id: str, name: str) -> dict:
-        return {
-            "role": "tool",
-            "tool_call_id": call_id,
-            "name": name,
-            "content": self.content,
-        }
-
-
-@dataclass
-class Tool:
-    name: str
-    description: str
-    parameters: dict  # JSON Schema
-    fn: Callable[..., ToolResult]
-
-    def schema(self) -> dict:
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": self.parameters,
-            },
-        }
+# ToolResult 和 Tool 已下沉至 gk.bus.tools 并在此重导出（D3）。
 
 
 class ToolBox:

@@ -95,6 +95,19 @@ def test_mcp_stdio_client_and_manager_mount(tmp_path, monkeypatch):
             "blocked_tools": ["erase_all"],
         }
     )
+    # D3：未显式声明 effects 的外部工具（即使以 diagnose_ 开头）默认拒绝
+    probe_undeclared = MC.probe_mcp_server(cfg, strict_allowlist=False)
+    assert probe_undeclared["ok"] is True
+    assert probe_undeclared["total_tools"] == 2
+    assert probe_undeclared["tools"] == []
+
+    # 显式声明 read_host 后才允许免审批挂载
+    orig_effects = MC.McpServerConfig.tool_effects
+    monkeypatch.setattr(
+        MC.McpServerConfig,
+        "tool_effects",
+        lambda self, name, desc="": ["read_host"] if name == "diagnose_fault" else orig_effects(self, name, desc),
+    )
     probe = MC.probe_mcp_server(cfg, strict_allowlist=False)
     assert probe["ok"] is True
     assert probe["total_tools"] == 2
