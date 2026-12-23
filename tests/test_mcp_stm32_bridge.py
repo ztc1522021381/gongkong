@@ -82,7 +82,8 @@ def test_skills_discovered_and_injected_for_embedded():
     assert "stm32-swd-debug" in prompt
 
 
-def test_mcp_stdio_client_and_manager_mount(tmp_path):
+def test_mcp_stdio_client_and_manager_mount(tmp_path, monkeypatch):
+    monkeypatch.setenv("GK_ALLOW_LIVE", "1")
     srv = _write_fake_mcp_server(tmp_path / "fake_mcp.py")
     cfg = MC.McpServerConfig.from_dict(
         {
@@ -227,6 +228,7 @@ def test_api_mcp_config_roundtrip(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     monkeypatch.setattr(api, "ROOT", tmp_path)
+    monkeypatch.setenv("GK_ALLOW_LIVE", "1")
     saved = api.mcp_config_save(
         {
             "direction": "embedded",

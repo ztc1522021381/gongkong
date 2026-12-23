@@ -573,11 +573,19 @@ def mcp_config_save(body: dict) -> dict:
         if not isinstance(incoming, list):
             raise ValueError("servers 必须是数组")
         validated: list[mcp_client.McpServerConfig] = []
+        import policy as _pol
+
         for raw in incoming:
             if not isinstance(raw, dict):
                 raise ValueError("servers 元素必须是对象")
             cfg = mcp_client.McpServerConfig.from_dict(raw)
             mcp_client.validate_mcp_command(cfg, root=ROOT)
+            if _pol.is_live_capable_mcp(cfg.enabled, cfg.direction, cfg.targets) and not _pol.flag(
+                "GK_ALLOW_LIVE", False
+            ):
+                raise PermissionError(
+                    f"拒绝启用真机方向 MCP 服务 {cfg.id!r}：需先在服务端显式设置 GK_ALLOW_LIVE=1（阶段 3.3）。"
+                )
             validated.append(cfg)
         mcp_client.save_mcp_servers(ROOT, validated, tenant_id=tid)
         summary = [

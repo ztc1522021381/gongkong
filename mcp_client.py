@@ -491,9 +491,13 @@ def inject_comsol_env(
     if b.get("comsol_bin") and "COMSOL_BIN" not in out.env:
         out.env["COMSOL_BIN"] = str(b["comsol_bin"])
     if "COMSOL_ALLOWED_ROOTS" not in out.env:
+        # 阶段 3.3：不再默认放行整个仓库根目录，必须由部署方显式配置 comsol_allowed_roots（且不能是仓库根/config）
         roots = [str(r).strip() for r in (b.get("comsol_allowed_roots") or []) if str(r).strip()]
-        if not roots and fallback_root is not None:
-            roots = [str(fallback_root)]
+        if roots and fallback_root is not None:
+            repo_r = Path(fallback_root).resolve()
+            cfg_r = (repo_r / "config").resolve()
+            safe_roots = [r for r in roots if Path(r).resolve() not in (repo_r, cfg_r)]
+            roots = safe_roots
         if roots:
             out.env["COMSOL_ALLOWED_ROOTS"] = os.pathsep.join(roots)
     return out
@@ -1500,6 +1504,17 @@ class McpManager:
         client = self.clients.get(mt.server_id)
         if client is None:
             return {"ok": False, "text": f"MCP 服务 {mt.server_id} 未连接", "raw": {}}
+        # 阶段 3.3：每次调用都实时复核 GK_ALLOW_LIVE（运行中关掉开关立即失效）
+        import policy as _pol
+
+        if _pol.is_live_capable_mcp(client.cfg.enabled, client.cfg.direction, client.cfg.targets) and not _pol.flag(
+            "GK_ALLOW_LIVE", False
+        ):
+            return {
+                "ok": False,
+                "text": f"真机开关已关闭：外部 MCP 服务 {mt.server_id} 涉及真机目标，需显式设置 GK_ALLOW_LIVE=1。",
+                "raw": {},
+            }
         if client.cfg.tool_needs_approval(mt.remote_name, mt.description):
             from webapp import flash_approvals as _fa
 
