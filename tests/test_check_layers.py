@@ -23,9 +23,7 @@ def test_real_repo_passes_layer_check():
 
 def test_allowlist_has_no_webapp_or_web_targets():
     cl = _load_checker()
-    for (_src, dst), reason in cl.ALLOWLIST.items():
-        assert not dst.startswith("webapp/"), f"allowlist forbids webapp target: {dst} ({reason})"
-        assert dst != "web.py", f"allowlist forbids web.py target ({reason})"
+    assert cl.ALLOWLIST == {}, f"expected zero legacy allowlist edges, got: {cl.ALLOWLIST}"
 
 
 def test_catches_upward_import_inside_function():

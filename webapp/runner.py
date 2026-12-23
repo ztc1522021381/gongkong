@@ -551,7 +551,7 @@ def _run_task_blocking_inner(
         stats["ag"] = ag
         stats["box"] = box
         text_prompt = resolve_prompt(task_id, prompt, direction_id=direction_id)
-        feat = signal_mod.agent_context() if not is_embedded else ""  # 路线B 6.1：仅工控方向喂趋势摘要
+        feat = signal_mod.agent_context() if not is_embedded else ""  # 仅工控方向喂趋势摘要
         if feat:
             text_prompt += feat
             q.put({"kind": "signal_ctx", "summary": feat.strip()})

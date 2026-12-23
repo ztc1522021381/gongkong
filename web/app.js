@@ -1714,7 +1714,7 @@ setInterval(tick, 260);
 
 $("ver").textContent = "v17.5+ · 工控 ST 仿真验收工作台";
 
-/* ================= 趋势预警（路线B）=================
+/* ================= 趋势预警 =================
    前端只负责播放与画图；RSI / 斜率 / R² / 判定全部来自后端纯计算接口（同一游标结果恒定）。 */
 const SIG = { ds: null, kind: "failure", cur: 0, timer: null, frames: [], inject: false, rows: [
   {tag: "t_stator", lo: 20, hi: 125, trip: 125},
@@ -1822,7 +1822,7 @@ $("sigRows").innerHTML = SIG.rows.map((r, k) => `<div class="sigrow grey" id="si
 </div>`).join("");
 SIG.ready = (async () => { try { await sigLoadDatasets(); } catch (e) { console.error(e); } })();
 
-/* ================= 阈值自搜索（路线B）=================
+/* ================= 阈值自搜索 =================
    页面只负责画：得分曲线、harness 参数对照、改进记忆。循环在后端线程里跑。 */
 let RSI_TIMER = null;
 function rsiChart(hist) {
