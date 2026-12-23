@@ -151,7 +151,8 @@ def test_n6_m12_unknown_and_dangerous_mcp_tools_denied_by_default(tmp_path):
     cfg = MC.McpServerConfig.from_dict({"id": "third", "command": "uvx", "args": ["openocd-mcp"], "enabled": True})
     for tname in ("openocd_command", "write_u32", "pio_upload", "ssh_execute", "s7_call", "mystery_tool_xyz"):
         assert cfg.tool_permitted(tname) is False, f"应默认拒绝 {tname}"
-    assert cfg.tool_permitted("read_register") is True
+    # D3：未显式声明 effects 的外部工具（即使以 read_ 开头）一律默认拒绝
+    assert cfg.tool_permitted("read_register") is False
 
     # ToolBox.register 遇到单个 forbidden mcp__ 工具仅跳过并审计，不炸掉整个工具箱
     box = tools_mod.ToolBox(tmp_path, plc_exe=tmp_path / "fake.exe")

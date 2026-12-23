@@ -314,7 +314,8 @@ def test_mcp_hardening_env_cwd_risk_and_bool_parsing(tmp_path):
         {"id": "pyocd", "command": "uvx", "args": ["pyocd-debug-mcp"], "enabled": "false"}
     )
     assert cfg.enabled is False
-    assert cfg.tool_permitted("read_memory") is True
+    # D3：未显式声明 effects 的外部工具（即使以 read_ 开头）一律默认拒绝
+    assert cfg.tool_permitted("read_memory") is False
     assert cfg.tool_permitted("flash_firmware") is False
     assert cfg.tool_permitted("erase_chip") is False
     assert cfg.tool_permitted("click_mouse") is False
