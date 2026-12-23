@@ -18,9 +18,14 @@ def _truthy(name: str, default: bool = False) -> bool:
     return _pol.flag(name, default)
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+
 @dataclass(frozen=True)
 class PlatformSettings:
     auth_mode: str = "off"
+    deploy_mode: str = "local"
+    trusted_proxies: tuple[str, ...] = ()
     default_role: str = "user"
     allow_role_switch: bool = False
     allowed_hosts: tuple[str, ...] = ("127.0.0.1", "localhost", "::1", "[::1]")
@@ -37,11 +42,22 @@ class PlatformSettings:
     max_concurrent_sse: int = 16
     max_concurrent_runs: int = 4
     run_credit_cap: float = 200.0
+    login_max_fails_user_ip: int = 5
+    login_max_fails_user: int = 20
+    login_max_fails_ip: int = 50
     warnings: tuple[str, ...] = field(default_factory=tuple)
 
     @classmethod
     def from_env(cls) -> "PlatformSettings":
         auth = (os.environ.get("DSH_AUTH") or "off").strip().lower()
+        if auth not in ("off", "required"):
+            raise ValueError(f"DSH_AUTH 只能是 off 或 required，当前是 {auth!r}")
+        deploy = (os.environ.get("GK_DEPLOY_MODE") or "local").strip().lower()
+        if deploy not in ("local", "intranet"):
+            raise ValueError(f"GK_DEPLOY_MODE 只能是 local 或 intranet，当前是 {deploy!r}")
+        trusted_proxies = tuple(
+            p.strip() for p in (os.environ.get("DSH_TRUSTED_PROXIES") or "").split(",") if p.strip()
+        )
         role = (os.environ.get("GK_DEFAULT_ROLE") or "user").strip().lower()
         if role not in ("admin", "user"):
             role = "user"
@@ -88,6 +104,8 @@ class PlatformSettings:
             warns.append("已开启 GK_EXPORT_ALLOW_UNVERIFIED=1：允许管理员导出未验收草稿 .scl")
         return cls(
             auth_mode=auth,
+            deploy_mode=deploy,
+            trusted_proxies=trusted_proxies,
             default_role=role,
             allow_role_switch=_truthy("GK_ALLOW_ROLE_SWITCH", False),
             allowed_hosts=hosts,
@@ -106,8 +124,22 @@ class PlatformSettings:
             max_concurrent_sse=_pos_int("GK_MAX_CONCURRENT_SSE", 16, 1, 128),
             max_concurrent_runs=_pos_int("GK_MAX_CONCURRENT_RUNS", 4, 1, 32),
             run_credit_cap=_pos_float("DSH_RUN_CREDIT_CAP", 200.0),
+            login_max_fails_user_ip=_pos_int("GK_LOGIN_MAX_FAILS_USER_IP", 5, 1, 100),
+            login_max_fails_user=_pos_int("GK_LOGIN_MAX_FAILS_USER", 20, 1, 500),
+            login_max_fails_ip=_pos_int("GK_LOGIN_MAX_FAILS_IP", 50, 1, 1000),
             warnings=tuple(warns),
         )
+
+    def resolve_client_ip(self, peer_ip: str, xff_header: str = "") -> str:
+        """仅当直连方在 DSH_TRUSTED_PROXIES 中时，从 X-Forwarded-For 右侧取首个非代理地址。"""
+        peer = (peer_ip or "").strip()
+        if not self.trusted_proxies or peer not in self.trusted_proxies:
+            return peer
+        parts = [p.strip() for p in (xff_header or "").split(",") if p.strip()]
+        for addr in reversed(parts):
+            if addr not in self.trusted_proxies:
+                return addr
+        return peer
 
     def validate_for_listen(
         self,
@@ -119,8 +151,25 @@ class PlatformSettings:
         allow_live_mcp: bool | None = None,
     ) -> None:
         is_local = host in ("127.0.0.1", "localhost", "::1")
+        extra_hosts = [h for h in self.allowed_hosts if h not in _LOOPBACK_HOSTS]
         if "*" in self.allowed_hosts:
             raise PermissionError("拒绝启动：DSH_ALLOWED_HOSTS 不允许包含 '*'")
+        if self.deploy_mode == "intranet":
+            missing: list[str] = []
+            if self.auth_mode != "required":
+                missing.append("DSH_AUTH=required")
+            if not extra_hosts:
+                missing.append("DSH_ALLOWED_HOSTS（至少一个非本机主机名）")
+            if not self.trusted_proxies:
+                missing.append("DSH_TRUSTED_PROXIES（至少一个可信代理地址）")
+            if self.allow_role_switch:
+                missing.append("关闭 GK_ALLOW_ROLE_SWITCH")
+            if missing:
+                raise PermissionError("拒绝启动（intranet 模式配置不完整）：缺少 " + "、".join(missing))
+        elif extra_hosts and self.auth_mode != "required" and not allow_insecure_remote:
+            raise PermissionError(
+                f"拒绝启动：DSH_ALLOWED_HOSTS 包含非本机主机 {extra_hosts}，必须设置 DSH_AUTH=required。"
+            )
         if not is_local and self.auth_mode != "required" and not allow_insecure_remote:
             raise PermissionError(f"拒绝启动：监听非本机地址 {host!r} 必须设置 DSH_AUTH=required。")
         # M9 危险组合拦截（先判互斥，再判鉴权组合）

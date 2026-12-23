@@ -283,10 +283,20 @@ class Handler(BaseHTTPRequestHandler):
         try:
             # 登录/登出不需要已有身份；其余写接口都要
             if path in api.PUBLIC_POST:
+                # 阶段 2.2：登录关闭时，若请求带有代理转发头则直接拒绝（防代理后静音无登录）
+                has_fwd = any(
+                    bool(self.headers.get(h))
+                    for h in ("X-Forwarded-For", "X-Forwarded-Proto", "X-Real-IP", "Forwarded")
+                )
+                if SETTINGS.auth_mode == "off" and has_fwd:
+                    raise PermissionError(
+                        "DSH_AUTH=off 模式下拒绝携带代理转发头的请求（内网部署请设 DSH_AUTH=required）"
+                    )
                 # 登出要读 Cookie 才能删服务端会话；仅在显式 DSH_TRUST_PROXY=1 时信任 X-Forwarded-Proto（R5）
                 req = dict(req)
                 req["_cookie"] = self.headers.get("Cookie") or ""
-                req["_client_ip"] = self.client_address[0] if self.client_address else ""
+                peer_ip = self.client_address[0] if self.client_address else ""
+                req["_client_ip"] = SETTINGS.resolve_client_ip(peer_ip, self.headers.get("X-Forwarded-For") or "")
                 xfp = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
                 req["_is_https"] = bool(SETTINGS.trust_proxy and xfp == "https")
                 payload, cookie = fn(req, self.headers.get("User-Agent") or "")

@@ -206,11 +206,52 @@ def _clear_login_fail(keys: list[str]) -> None:
             _LOGIN_FAILS.pop(key, None)
 
 
+def _login_tier_specs(tenant: str, username: str, client_ip: str) -> list[tuple[str, int]]:
+    from . import settings as _settings
+
+    cfg = _settings.PlatformSettings.from_env()
+    u = f"{tenant}:{username}".lower()
+    specs: list[tuple[str, int]] = [(f"user:{u}", cfg.login_max_fails_user)]
+    if client_ip:
+        specs.append((f"user_ip:{u}:{client_ip}", cfg.login_max_fails_user_ip))
+        specs.append((f"ip:{client_ip}", cfg.login_max_fails_ip))
+    return specs
+
+
+def _check_login_rate_tiers(tenant: str, username: str, client_ip: str) -> None:
+    """三档原子限速检查（阶段 2.2）：(用户+来源)=5、(用户)=20、(来源)=50。"""
+    now = time.time()
+    specs = _login_tier_specs(tenant, username, client_ip)
+    with _LOGIN_LOCK:
+        for key, limit in specs:
+            hits = [t for t in _LOGIN_FAILS.get(key, []) if now - t < _LOGIN_WINDOW_S]
+            _LOGIN_FAILS[key] = hits
+            if len(hits) >= limit:
+                raise PermissionError("登录失败次数过多，请 5 分钟后再试")
+
+
+def _record_login_fail_tiers(tenant: str, username: str, client_ip: str) -> None:
+    now = time.time()
+    specs = _login_tier_specs(tenant, username, client_ip)
+    with _LOGIN_LOCK:
+        for key, _ in specs:
+            hits = [t for t in _LOGIN_FAILS.get(key, []) if now - t < _LOGIN_WINDOW_S]
+            hits.append(now)
+            _LOGIN_FAILS[key] = hits
+
+
+def _clear_login_fail_tiers(tenant: str, username: str, client_ip: str) -> None:
+    specs = _login_tier_specs(tenant, username, client_ip)
+    with _LOGIN_LOCK:
+        for key, _ in specs:
+            _LOGIN_FAILS.pop(key, None)
+
+
 def auth_login(body: dict, user_agent: str = "") -> tuple[dict, str]:
     """登录。成功返回 (payload, Set-Cookie 头)，失败抛 PermissionError。
 
     失败时不区分「租户不存在」「用户不存在」「口令错」—— 避免枚举；
-    并做按 (tenant, username) 与来源 IP 的双维度失败限速与审计。
+    并做三档失败限速（用户+来源 / 用户 / 来源）与审计。
     """
     from . import identity as I
 
@@ -220,13 +261,10 @@ def auth_login(body: dict, user_agent: str = "") -> tuple[dict, str]:
     if not username or not password:
         raise ValueError("用户名和口令不能为空")
     client_ip = str(body.get("_client_ip") or "").strip()
-    rl_keys = [f"user:{tenant}:{username}".lower()]
-    if client_ip:
-        rl_keys.append(f"ip:{client_ip}")
-    _check_and_reserve_login_keys(rl_keys)
+    _check_login_rate_tiers(tenant, username, client_ip)
     uid = I.authenticate(tenant, username, password)
     if uid is None:
-        _record_login_fail(rl_keys)
+        _record_login_fail_tiers(tenant, username, client_ip)
         safe_tenant = "".join(ch for ch in tenant if ch.isalnum() or ch in ("_", "-"))[:32] or "invalid"
         I.audit(
             I.Context(safe_tenant, "unknown", "login-fail", is_anonymous=True, role=I.ROLE_USER),
@@ -235,7 +273,7 @@ def auth_login(body: dict, user_agent: str = "") -> tuple[dict, str]:
             f"登录失败 ip={client_ip[:45]}",
         )
         raise PermissionError("租户、用户名或口令不对")
-    _clear_login_fail(rl_keys)
+    _clear_login_fail_tiers(tenant, username, client_ip)
     role = I.get_user_role(uid)
     sid = I.create_session(tenant, uid, user_agent)
     sec_attr = "; Secure" if body.get("_is_https") else ""

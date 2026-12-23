@@ -58,8 +58,11 @@ _LOCK = threading.Lock()
 
 
 def auth_mode() -> str:
-    """off = 匿名单租户（单机/CLI/CI）；required = 必须登录（生产）。"""
-    return (os.environ.get("DSH_AUTH") or "off").strip().lower()
+    """off = 匿名单租户（单机/CLI/CI）；required = 必须登录（生产）。拼错直接拒绝（阶段 2.2）。"""
+    raw = (os.environ.get("DSH_AUTH") or "off").strip().lower()
+    if raw not in ("off", "required"):
+        raise ValueError(f"DSH_AUTH 只能是 off 或 required，当前是 {raw!r}")
+    return raw
 
 
 def is_required() -> bool:
