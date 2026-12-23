@@ -516,10 +516,24 @@ def test(project_dir: Path, env: str | None = None) -> ToolResult:
             "默认拒绝无容器隔离的 native 测试；请改用 Renode 目标平台或显式设置 GK_ALLOW_NATIVE_PIO=1。",
             {"verdict": "undetermined", "verdict_reason": ["native_host_exec_blocked"], "toolchain": st},
         )
+    # 阶段 4.2：拒绝带自定义上传命令或额外脚本的 platformio.ini，防止模拟测试阶段误烧录真板
+    ini_path = project_dir / "platformio.ini"
+    if ini_path.is_file():
+        ini_text = ini_path.read_text(encoding="utf-8", errors="replace")
+        bad_hooks = [
+            kw for kw in ("upload_command", "extra_scripts") if re.search(rf"^\s*{kw}\s*=", ini_text, re.M | re.I)
+        ]
+        if bad_hooks:
+            return ToolResult(
+                False,
+                f"安全限制：platformio.ini 含自定义上传/脚本钩子（{', '.join(bad_hooks)}），"
+                "模拟测试阶段默认拒绝执行（请使用专用烧录审批流程）。",
+                {"verdict": "undetermined", "verdict_reason": ["pio_upload_hook_blocked"], "toolchain": st},
+            )
     from webapp import evidence as _evidence
 
     bundle_files_before, bundle_sha_before = _evidence.bundle(project_dir)
-    cmd = ["pio", "test"]
+    cmd = ["pio", "test", "--without-uploading"]
     if env:
         cmd += ["-e", env]
     try:

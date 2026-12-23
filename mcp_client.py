@@ -1515,6 +1515,7 @@ class McpManager:
                 "text": f"真机开关已关闭：外部 MCP 服务 {mt.server_id} 涉及真机目标，需显式设置 GK_ALLOW_LIVE=1。",
                 "raw": {},
             }
+        approved_rec: dict[str, Any] | None = None
         if client.cfg.tool_needs_approval(mt.remote_name, mt.description):
             from webapp import flash_approvals as _fa
 
@@ -1534,7 +1535,22 @@ class McpManager:
                     ),
                     "raw": {"approval": rec},
                 }
-        return client.call_tool(mt.remote_name, arguments)
+            approved_rec = rec
+        res = client.call_tool(mt.remote_name, arguments)
+        if approved_rec is not None:
+            from webapp import flash_approvals as _fa
+
+            try:
+                _fa.record_result(
+                    approved_rec["id"],
+                    tenant_id,
+                    requested_by,
+                    bool(res.get("ok")),
+                    str(res.get("text") or "")[:300],
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        return res
 
     def unmount_server(self, server_id: str, reason: str) -> None:
         """卸载并关闭指定 MCP 服务（用于运行时 mcp.lock.json 漂移 fail-closed 拦截）。"""

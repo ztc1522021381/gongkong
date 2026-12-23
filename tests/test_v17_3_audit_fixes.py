@@ -67,6 +67,7 @@ def test_p0_1_scl_export_requires_admin_and_valid_acceptance_gate(tmp_path, monk
 
 # ------------------------------------------------------------ P0-2 & P1-10 ---
 def test_p0_2_and_p1_10_mcp_approval_reachable_end_to_end(tmp_path, monkeypatch):
+    monkeypatch.setenv("GK_ALLOW_LIVE", "1")
     monkeypatch.setattr(identity, "DB_PATH", tmp_path / "platform.db")
     identity._INIT_DONE_FOR = None
     identity.init_db()

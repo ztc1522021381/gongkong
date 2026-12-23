@@ -143,13 +143,12 @@ class _CrossProcessProbeLock:
 
 
 def probe_lock(probe_serial: str | None, tenant_id: str = "default") -> _CrossProcessProbeLock:
-    """统一探针跨进程互斥锁（A-6）：未指定序列号时使用全局 SWD 串行锁。"""
+    """统一探针跨进程互斥锁（A-6 + 阶段 4.3）：探针是全机共享物理设备，锁文件只按序列号命名（不再按租户拆分）。"""
     ps = (probe_serial or "").strip().lower()
     key = ps if ps else "__global_swd__"
-    safe_tid = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in (tenant_id or "default"))
     safe_key = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in key)
-    lock_path = SNAPSHOT_ROOT / safe_tid / f".probe-{safe_key}.lock"
-    return _CrossProcessProbeLock(f"{safe_tid}:{key}", lock_path)
+    lock_path = SNAPSHOT_ROOT / f".probe-{safe_key}.lock"
+    return _CrossProcessProbeLock(f"__global__:{key}", lock_path)
 
 
 def _ensure_table() -> None:
@@ -174,7 +173,8 @@ def _ensure_table() -> None:
             decided_by      TEXT,
             decided_at      REAL,
             consumed_at     REAL,
-            result_note     TEXT
+            result_note     TEXT,
+            payload_redacted TEXT NOT NULL DEFAULT ''
         )
         """)
         c.execute("CREATE INDEX IF NOT EXISTS idx_flash_appr_tenant ON flash_approvals(tenant_id, created_at DESC)")
@@ -427,11 +427,19 @@ def consume_or_request_action(
                 ret_tuple = (False, _row_to_dict(pend))
             else:
                 aid = f"act-{secrets.token_hex(6)}"
+                from . import log as _wlog
+
+                redacted_json = _json.dumps(
+                    _wlog.redact_fields(payload_obj or {}),
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    default=str,
+                )
                 c.execute(
                     "INSERT INTO flash_approvals"
                     " (id,tenant_id,action,source_path,snapshot_path,file_sha256,probe_serial,load_addr,"
-                    "  expected_chip,requested_by,run_id,status,created_at,expires_at)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "  expected_chip,requested_by,run_id,status,created_at,expires_at,payload_redacted)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         aid,
                         tenant_id,
@@ -447,6 +455,7 @@ def consume_or_request_action(
                         "pending",
                         now,
                         now + APPROVAL_TTL_S,
+                        redacted_json,
                     ),
                 )
                 created = _row_to_dict(c.execute("SELECT * FROM flash_approvals WHERE id=?", (aid,)).fetchone())

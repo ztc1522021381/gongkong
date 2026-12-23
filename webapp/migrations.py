@@ -148,12 +148,20 @@ def _step_5_credit_kinds_and_reservations(c: sqlite3.Connection) -> None:
     c.execute("CREATE INDEX IF NOT EXISTS idx_reservations_open ON reservations(status, created_at)")
 
 
+def _step_6_approval_payload_redacted(c: sqlite3.Connection) -> None:
+    """v6（阶段 4.1）：flash_approvals 增加 payload_redacted 列，审批人可直接看到脱敏后的完整参数。"""
+    cols = {r[1] for r in c.execute("PRAGMA table_info(flash_approvals)").fetchall()}
+    if cols and "payload_redacted" not in cols:
+        c.execute("ALTER TABLE flash_approvals ADD COLUMN payload_redacted TEXT NOT NULL DEFAULT ''")
+
+
 STEPS: tuple[StepFn, ...] = (
     _step_1_baseline,
     _step_2_user_disabled,
     _step_3_projects_and_candidates,
     _step_4_run_jobs_and_events,
     _step_5_credit_kinds_and_reservations,
+    _step_6_approval_payload_redacted,
 )
 
 
