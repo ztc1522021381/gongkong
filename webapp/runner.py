@@ -691,225 +691,25 @@ def _run_task_blocking_inner(
             except Exception as e:  # noqa: BLE001
                 sys.stderr.write(f"[web] 写嵌入式产物失败：{type(e).__name__}: {e}\n")
         else:
-            # ---------------- 结论：规则四态 + 场景用例 + 变异 + 编译器（阶段 1.1） ----------------
-            # 收尾只认沙箱中冻结的不可变 Subject（agent.st），绝不退回内存记录或工程目录旧文件，
-            # 也不把模型运行过程中的 sim_state 规则结果带进结论。
-            from . import evidence as _evidence
-
-            spec: dict | None = None
-            spec_text = ""
-            cons_ok = None
-            cons_detail: dict = {}
-            cons_error: str | None = None
-            spec_error: str | None = None
-            try:
-                spec = registry.load_spec(task_id)
-                spec_text = _evidence.canonical_spec_text(spec)
-            except Exception as e:  # noqa: BLE001
-                cons_ok = False
-                cons_error = f"{type(e).__name__}: {e}"
-                spec_error = cons_error
-                sys.stderr.write(f"[web] 读点表失败：{cons_error}\n")
-
-            compiler = compiler_probe.compiler_status(run_plc.PLC_EXE)
-            subject = _evidence.freeze_plc(sandbox, spec_text, compiler)
-            src = subject.source if subject is not None else ""
-            subject_sha = subject.source_sha256 if subject is not None else None
-
-            if subject is None:
-                cons_ok = False
-                cons_error = cons_error or "no_candidate_saved:本次运行没有在沙箱中保存 agent.st"
-                rule_recs: list[dict] = []
-                validate_ok: bool | None = None
-                scenes = {
-                    "ran": False,
-                    "reason": "本次运行没有保存候选版 agent.st",
-                    "results": [],
-                    "mutants": {"ran": False, "killed": 0, "tried": 0},
-                }
-            else:
-                if spec is not None:
-                    try:
-                        cons_detail = points.check_consistency(spec, src)
-                        cons_ok = bool(cons_detail.get("ok"))
-                    except Exception as e:  # noqa: BLE001
-                        cons_ok = False
-                        cons_error = f"{type(e).__name__}: {e}"
-                        spec_error = cons_error
-                        sys.stderr.write(f"[web] 点表一致性校验失败：{cons_error}\n")
-                else:
-                    cons_ok = False
-
-                # 收尾用冻结的 subject.source 重新执行语法校验与基准仿真（只认这一份代码）
-                rule_recs = []
-                validate_ok = None
-                if compiler.get("ok"):
-                    try:
-                        box2 = build_toolbox(work_dir, run_plc, plc_exe=run_plc.PLC_EXE)
-                        vr = box2.call("validate_st", {"source": src})
-                        validate_ok = bool(vr.ok)
-                        sr = box2.call(
-                            "simulate_st", {"source": src, "cycles": max(20, int(sim_state.get("sim_cycles") or 200))}
-                        )
-                        raw_rules = (sr.data or {}).get("rules") or []
-                        rule_recs = [{**r, "source_sha256": subject_sha} for r in raw_rules if isinstance(r, dict)]
-                    except Exception as e:  # noqa: BLE001
-                        sys.stderr.write(f"[web] 收尾重跑独立判定失败：{type(e).__name__}: {e}\n")
-
-                # 场景用例 + 变异必须进主闭环（改进方案 6.2）：不是旁路按钮
-                scenes = {"ran": False, "reason": "", "results": [], "mutants": {"ran": False, "killed": 0, "tried": 0}}
-                tests = (spec or {}).get("tests") or []
-                if not tests:
-                    scenes["reason"] = "spec.tests 为空（没有任何场景用例）"
-                elif not compiler.get("ok"):
-                    scenes["reason"] = f"编译器不可用：{compiler.get('reason')}"
-                else:
-                    try:
-                        raw_res = specgen.run_tests(src, tests, spec)
-                        res = [{**r, "source_sha256": subject_sha} for r in raw_res]
-                        cov = specgen.coverage(res, spec)
-                        scenes = {
-                            "ran": True,
-                            "reason": "",
-                            "results": [
-                                {
-                                    "name": r.get("name"),
-                                    "verdict": r.get("verdict"),
-                                    "killed": r.get("killed", 0),
-                                    "mutants": r.get("mutants", 0),
-                                    "detail": r.get("detail", ""),
-                                    "source_sha256": subject_sha,
-                                }
-                                for r in res
-                            ],
-                            "coverage": cov,
-                            "mutants": {"ran": True, "killed": cov.get("killed", 0), "tried": cov.get("mutants", 0)},
-                        }
-                        try:
-                            clean_res = [{k: v for k, v in item.items() if k != "rule_records"} for item in res]
-                            registry.save_test_results(task_id, clean_res, cov, "agent", spec, code_text=src)
-                        except Exception as e:  # noqa: BLE001
-                            sys.stderr.write(f"[web] 留档用例结果失败：{type(e).__name__}: {e}\n")
-                        # 把场景用例中的规则判定结果与 stimulus_test_ids 融合进规则四态（强制同哈希）
-                        base_for_merge = (
-                            rule_recs
-                            if rule_recs
-                            else (
-                                [{**r, "source_sha256": subject_sha} for r in points.rule_records([], spec)]
-                                if spec is not None
-                                else []
-                            )
-                        )
-                        if base_for_merge:
-                            rule_recs = points.merge_stimulus_rules(base_for_merge, res, source_sha256=subject_sha)
-                    except Exception as e:  # noqa: BLE001
-                        scenes["reason"] = f"用例执行异常：{type(e).__name__}: {e}"
-
-            # 规格声明的规则条数：判定器交回的记录数必须与之相等，否则未判定
-            expected = len((spec or {}).get("interlocks") or []) + len((spec or {}).get("safety") or [])
-            stop_reason = "timeout" if timed_out else str(getattr(ag, "stop_reason", "completed") or "completed")
-            if timed_out:
-                # 超时如实标未判定，写实际时限（阶段 1.6）
-                dec = {"verdict": V.UNDETERMINED, "reasons": [f"run_timeout:agent 超过 {run_timeout}s 未完成"]}
-            elif stop_reason != "completed":
-                dec = {
-                    "verdict": V.UNDETERMINED,
-                    "reasons": [f"{stop_reason}:模型循环未正常完成（stop_reason={stop_reason}）"],
-                }
-            elif subject is None:
-                dec = {
-                    "verdict": V.UNDETERMINED,
-                    "reasons": ["no_candidate_saved:本次运行没有在沙箱中保存 agent.st"],
-                }
-            else:
-                dec = V.decide_verdict(
-                    rules=rule_recs,
-                    scenes=scenes,
-                    validate_ok=validate_ok if validate_ok is not None else False,
-                    consistency_ok=cons_ok,
-                    consistency_error=cons_error,
-                    compiler=compiler,
-                    agent_ok=bool(text),
-                    degraded=False,
-                    spec_error=spec_error,
-                    expected_rule_count=expected,
-                    subject_sha256=subject_sha,
-                )
-            verdict = dec["verdict"]
-            reasons = dec["reasons"]
-
-            run_id = V.new_run_id(task_id, started)
-            cand = subject.source if subject is not None else None
-            code_path = f"projects/{task_id}/agent.st" if cand else f"projects/{task_id}/main.st"
-            try:
-                main_src = registry.load_source(task_id)
-            except Exception:  # noqa: BLE001
-                main_src = None
-            artifacts_blk = compiler_probe.artifacts_block(task_id, spec, src, compiler, code_path, main_src)
-            if subject is not None:
-                artifacts_blk["spec_sha256"] = subject.spec_sha256
-            pkg = V.build_acceptance(
-                run_id=run_id,
-                project_id=task_id,
-                started_at=started_iso,
-                finished_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                verdict=verdict,
-                verdict_reason=reasons,
-                artifacts=artifacts_blk,
-                rules=rule_recs,
-                scenes=scenes,
-                consistency={"ok": cons_ok, "error": cons_error, "detail": cons_detail},
-                validate={"ok": validate_ok},
-                agent={
-                    "turns": getattr(ag, "turns_used", 0),
-                    "tool_calls": getattr(ag, "tool_calls_total", 0),
-                    "timed_out": timed_out,
-                    "stop_reason": stop_reason,
-                    "finished": bool(text) and stop_reason == "completed",
-                },
-                expected_rule_count=expected,
-                model={
-                    "generated_by_ai": True,
-                    "prompt_sha256": V.sha256_text(resolve_prompt(task_id, prompt, direction_id)),
-                    "model": getattr(getattr(ag, "cfg", None), "model", None) or "",
-                    "provider": getattr(getattr(ag, "cfg", None), "name", None) or "",
-                },
-                vertical={"id": direction_id or "plc"},
-            )
-            # 验收包按租户落盘（阶段 5）；老路径只用于没有上下文的情况
-            try:
-                from . import store as _store
-
-                pkg_path = _store.write_acceptance(ctx, run_id, pkg)
-            except Exception as e:  # noqa: BLE001 - 落盘失败不能吞结论，但要留痕
-                pkg_path = None
-                sys.stderr.write(f"[web] 写验收包失败：{type(e).__name__}: {e}\n")
-
-            # 产物落盘：方向包只产出平台定义的结果类型，前端按类型渲染（阶段 2）
-            artifact_metas = []
-            try:
-                import results as _R
-                from . import store as _store
-
-                pkg["_path"] = str(pkg_path) if pkg_path else ""
-                arts = _R.plc_artifacts(
+            # ---------------- 结论：规则四态 + 场景用例 + 变异 + 编译器（阶段 1.1 / 6.1） ----------------
+            verdict, reasons, rule_recs, scenes, compiler, cons_ok, pkg, artifact_metas, run_id, cand = (
+                _finalize_plc_run(
                     task_id=task_id,
-                    source=src,
-                    spec=spec or {},
-                    trace=None,
-                    acceptance=pkg,
-                    verdict=verdict,
-                    reasons=reasons,
-                    rules=rule_recs,
-                    code_path=code_path,
+                    started=started,
+                    started_iso=started_iso,
+                    timed_out=timed_out,
+                    run_timeout=run_timeout,
+                    text=text,
+                    ag=ag,
+                    sim_state=sim_state,
+                    sandbox=sandbox,
+                    work_dir=work_dir,
+                    prompt=prompt,
+                    direction_id=direction_id,
+                    ctx=ctx,
                 )
-                for a in arts:
-                    try:
-                        artifact_metas.append(_store.write_artifact(ctx, run_id, a))
-                    except Exception as e:  # noqa: BLE001
-                        sys.stderr.write(f"[web] 产物 {a.get('type')} 落盘失败：{e}\n")
-            except Exception as e:  # noqa: BLE001 - 产物失败不影响结论
-                sys.stderr.write(f"[web] 构造产物失败：{type(e).__name__}: {e}\n")
+            )
+            pkg_path = pkg.get("_path") or None
 
         # 运行记录入库（按租户）
         try:
@@ -1054,6 +854,236 @@ def _run_task_blocking_inner(
                 run_cancelled=bool(locals().get("run_cancelled")),
             )
         q.put(None)
+
+
+def _finalize_plc_run(
+    *,
+    task_id: str,
+    started: float,
+    started_iso: str,
+    timed_out: bool,
+    run_timeout: int,
+    text: str,
+    ag,
+    sim_state: dict,
+    sandbox,
+    work_dir: Path,
+    prompt: str | None,
+    direction_id: str | None,
+    ctx,
+) -> tuple[str, list[str], list[dict], dict, dict, bool, dict, list[dict], str, str | None]:
+    """PLC 方向收尾阶段（阶段 6.1 拆分）：冻结单一 Subject → 重验 → 判定 → 构建验收包与落盘产物。"""
+    from . import evidence as _evidence
+
+    spec: dict | None = None
+    spec_text = ""
+    cons_ok: bool | None = None
+    cons_detail: dict = {}
+    cons_error: str | None = None
+    spec_error: str | None = None
+    try:
+        spec = registry.load_spec(task_id)
+        spec_text = _evidence.canonical_spec_text(spec)
+    except Exception as e:  # noqa: BLE001
+        cons_ok = False
+        cons_error = f"{type(e).__name__}: {e}"
+        spec_error = cons_error
+        sys.stderr.write(f"[web] 读点表失败：{cons_error}\n")
+
+    compiler = compiler_probe.compiler_status(run_plc.PLC_EXE)
+    subject = _evidence.freeze_plc(sandbox, spec_text, compiler)
+    src = subject.source if subject is not None else ""
+    subject_sha = subject.source_sha256 if subject is not None else None
+
+    if subject is None:
+        cons_ok = False
+        cons_error = cons_error or "no_candidate_saved:本次运行没有在沙箱中保存 agent.st"
+        rule_recs: list[dict] = []
+        validate_ok: bool | None = None
+        scenes: dict = {
+            "ran": False,
+            "reason": "本次运行没有保存候选版 agent.st",
+            "results": [],
+            "mutants": {"ran": False, "killed": 0, "tried": 0},
+        }
+    else:
+        if spec is not None:
+            try:
+                cons_detail = points.check_consistency(spec, src)
+                cons_ok = bool(cons_detail.get("ok"))
+            except Exception as e:  # noqa: BLE001
+                cons_ok = False
+                cons_error = f"{type(e).__name__}: {e}"
+                spec_error = cons_error
+                sys.stderr.write(f"[web] 点表一致性校验失败：{cons_error}\n")
+        else:
+            cons_ok = False
+
+        rule_recs = []
+        validate_ok = None
+        if compiler.get("ok"):
+            try:
+                box2 = build_toolbox(work_dir, run_plc, plc_exe=run_plc.PLC_EXE)
+                vr = box2.call("validate_st", {"source": src})
+                validate_ok = bool(vr.ok)
+                sr = box2.call(
+                    "simulate_st", {"source": src, "cycles": max(20, int(sim_state.get("sim_cycles") or 200))}
+                )
+                raw_rules = (sr.data or {}).get("rules") or []
+                rule_recs = [{**r, "source_sha256": subject_sha} for r in raw_rules if isinstance(r, dict)]
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write(f"[web] 收尾重跑独立判定失败：{type(e).__name__}: {e}\n")
+
+        scenes = {"ran": False, "reason": "", "results": [], "mutants": {"ran": False, "killed": 0, "tried": 0}}
+        tests = (spec or {}).get("tests") or []
+        if not tests:
+            scenes["reason"] = "spec.tests 为空（没有任何场景用例）"
+        elif not compiler.get("ok"):
+            scenes["reason"] = f"编译器不可用：{compiler.get('reason')}"
+        else:
+            try:
+                raw_res = specgen.run_tests(src, tests, spec)
+                res = [{**r, "source_sha256": subject_sha} for r in raw_res]
+                cov = specgen.coverage(res, spec)
+                scenes = {
+                    "ran": True,
+                    "reason": "",
+                    "results": [
+                        {
+                            "name": r.get("name"),
+                            "verdict": r.get("verdict"),
+                            "killed": r.get("killed", 0),
+                            "mutants": r.get("mutants", 0),
+                            "detail": r.get("detail", ""),
+                            "source_sha256": subject_sha,
+                        }
+                        for r in res
+                    ],
+                    "coverage": cov,
+                    "mutants": {"ran": True, "killed": cov.get("killed", 0), "tried": cov.get("mutants", 0)},
+                }
+                try:
+                    clean_res = [{k: v for k, v in item.items() if k != "rule_records"} for item in res]
+                    registry.save_test_results(task_id, clean_res, cov, "agent", spec, code_text=src)
+                except Exception as e:  # noqa: BLE001
+                    sys.stderr.write(f"[web] 留档用例结果失败：{type(e).__name__}: {e}\n")
+                base_for_merge = (
+                    rule_recs
+                    if rule_recs
+                    else (
+                        [{**r, "source_sha256": subject_sha} for r in points.rule_records([], spec)]
+                        if spec is not None
+                        else []
+                    )
+                )
+                if base_for_merge:
+                    rule_recs = points.merge_stimulus_rules(base_for_merge, res, source_sha256=subject_sha)
+            except Exception as e:  # noqa: BLE001
+                scenes["reason"] = f"用例执行异常：{type(e).__name__}: {e}"
+
+    expected = len((spec or {}).get("interlocks") or []) + len((spec or {}).get("safety") or [])
+    stop_reason = "timeout" if timed_out else str(getattr(ag, "stop_reason", "completed") or "completed")
+    if timed_out:
+        dec = {"verdict": V.UNDETERMINED, "reasons": [f"run_timeout:agent 超过 {run_timeout}s 未完成"]}
+    elif stop_reason != "completed":
+        dec = {
+            "verdict": V.UNDETERMINED,
+            "reasons": [f"{stop_reason}:模型循环未正常完成（stop_reason={stop_reason}）"],
+        }
+    elif subject is None:
+        dec = {
+            "verdict": V.UNDETERMINED,
+            "reasons": ["no_candidate_saved:本次运行没有在沙箱中保存 agent.st"],
+        }
+    else:
+        dec = V.decide_verdict(
+            rules=rule_recs,
+            scenes=scenes,
+            validate_ok=validate_ok if validate_ok is not None else False,
+            consistency_ok=cons_ok,
+            consistency_error=cons_error,
+            compiler=compiler,
+            agent_ok=bool(text),
+            degraded=False,
+            spec_error=spec_error,
+            expected_rule_count=expected,
+            subject_sha256=subject_sha,
+        )
+    verdict = dec["verdict"]
+    reasons = dec["reasons"]
+
+    run_id = V.new_run_id(task_id, started)
+    cand = subject.source if subject is not None else None
+    code_path = f"projects/{task_id}/agent.st" if cand else f"projects/{task_id}/main.st"
+    try:
+        main_src = registry.load_source(task_id)
+    except Exception:  # noqa: BLE001
+        main_src = None
+    artifacts_blk = compiler_probe.artifacts_block(task_id, spec, src, compiler, code_path, main_src)
+    if subject is not None:
+        artifacts_blk["spec_sha256"] = subject.spec_sha256
+    pkg = V.build_acceptance(
+        run_id=run_id,
+        project_id=task_id,
+        started_at=started_iso,
+        finished_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        verdict=verdict,
+        verdict_reason=reasons,
+        artifacts=artifacts_blk,
+        rules=rule_recs,
+        scenes=scenes,
+        consistency={"ok": cons_ok, "error": cons_error, "detail": cons_detail},
+        validate={"ok": validate_ok},
+        agent={
+            "turns": getattr(ag, "turns_used", 0),
+            "tool_calls": getattr(ag, "tool_calls_total", 0),
+            "timed_out": timed_out,
+            "stop_reason": stop_reason,
+            "finished": bool(text) and stop_reason == "completed",
+        },
+        expected_rule_count=expected,
+        model={
+            "generated_by_ai": True,
+            "prompt_sha256": V.sha256_text(resolve_prompt(task_id, prompt, direction_id)),
+            "model": getattr(getattr(ag, "cfg", None), "model", None) or "",
+            "provider": getattr(getattr(ag, "cfg", None), "name", None) or "",
+        },
+        vertical={"id": direction_id or "plc"},
+    )
+    try:
+        from . import store as _store
+
+        pkg_path = _store.write_acceptance(ctx, run_id, pkg)
+    except Exception as e:  # noqa: BLE001 - 落盘失败不能吞结论，但要留痕
+        pkg_path = None
+        sys.stderr.write(f"[web] 写验收包失败：{type(e).__name__}: {e}\n")
+
+    artifact_metas = []
+    try:
+        import results as _R
+        from . import store as _store
+
+        pkg["_path"] = str(pkg_path) if pkg_path else ""
+        arts = _R.plc_artifacts(
+            task_id=task_id,
+            source=src,
+            spec=spec or {},
+            trace=None,
+            acceptance=pkg,
+            verdict=verdict,
+            reasons=reasons,
+            rules=rule_recs,
+            code_path=code_path,
+        )
+        for a in arts:
+            try:
+                artifact_metas.append(_store.write_artifact(ctx, run_id, a))
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write(f"[web] 产物 {a.get('type')} 落盘失败：{e}\n")
+    except Exception as e:  # noqa: BLE001 - 产物失败不影响结论
+        sys.stderr.write(f"[web] 构造产物失败：{type(e).__name__}: {e}\n")
+
+    return verdict, reasons, rule_recs, scenes, compiler, bool(cons_ok), pkg, artifact_metas, run_id, cand
 
 
 def _cleanup_sandbox(

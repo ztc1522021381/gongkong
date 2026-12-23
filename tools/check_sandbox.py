@@ -235,7 +235,7 @@ def main() -> int:
         # ---------- 2f. code_source 来自冻结的 Subject（不退回尚未回写的 agent_source，阶段 1.1） ----------
         import inspect as _i
 
-        target_fn = getattr(runner, "_run_task_blocking_inner", runner.run_task_blocking)
+        target_fn = getattr(runner, "_finalize_plc_run", runner.run_task_blocking)
         runner_src = _i.getsource(target_fn)
         check(
             "code_source 判定来自冻结的 Subject（阶段 1.1）",
