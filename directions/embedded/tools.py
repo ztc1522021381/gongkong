@@ -535,7 +535,7 @@ def test(project_dir: Path, env: str | None = None) -> ToolResult:
                 "模拟测试阶段默认拒绝执行（请使用专用烧录审批流程）。",
                 {"verdict": "undetermined", "verdict_reason": ["pio_upload_hook_blocked"], "toolchain": st},
             )
-    from webapp import evidence as _evidence
+    from gk.governance import evidence as _evidence
 
     bundle_files_before, bundle_sha_before = _evidence.bundle(project_dir)
     cmd = ["pio", "test", "--without-uploading"]

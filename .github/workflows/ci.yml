@@ -84,9 +84,10 @@ jobs:
       - name: Byte-compile every module
         run: python -m compileall -q .
 
-      - name: Governance, sandbox & direction extensibility checks
+      - name: Governance, layers, sandbox & direction extensibility checks
         run: |
           python tools/check_governance.py
+          python tools/check_layers.py
           python tools/check_stage3_isolation.py
           python tools/check_sandbox.py
           python tools/check_direction_extensibility.py
@@ -210,9 +211,10 @@ jobs:
       - name: Byte-compile every module
         run: python -m compileall -q .
 
-      - name: Governance, sandbox & direction extensibility checks
+      - name: Governance, layers, sandbox & direction extensibility checks
         run: |
           python tools/check_governance.py
+          python tools/check_layers.py
           python tools/check_stage3_isolation.py
           python tools/check_sandbox.py
           python tools/check_direction_extensibility.py
