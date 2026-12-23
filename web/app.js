@@ -41,16 +41,31 @@ async function loadProjects(keep) {
     S.projects = r.projects || [];
   } catch (e) { S.projects = []; }
   const cur = keep || S.task;
+  const userProjects = S.projects.filter(p => !p.builtin);
+  const demoProjects = S.projects.filter(p => p.builtin);
   const sel = $("projSel");
-  sel.innerHTML = S.projects.map(p => `<option value="${esc(p.id)}"${p.id === cur ? " selected" : ""}>${esc(p.title)}${p.inferred ? " ◆" : ""}</option>`).join("") || '<option value="">（没有项目）</option>';
-  $("projList").innerHTML = S.projects.map(p => `
+  const optHtml = (p) => `<option value="${esc(p.id)}"${p.id === cur ? " selected" : ""}>${esc(p.title)}${p.inferred ? " ◆" : ""}</option>`;
+  const groups = [];
+  if (userProjects.length) groups.push(`<optgroup label="我的项目">${userProjects.map(optHtml).join("")}</optgroup>`);
+  if (demoProjects.length) groups.push(`<optgroup label="演示示例">${demoProjects.map(optHtml).join("")}</optgroup>`);
+  sel.innerHTML = groups.join("") || '<option value="">（没有项目）</option>';
+  const projBtnHtml = (p) => `
     <button class="proj${p.id === cur ? " on" : ""}" data-p="${esc(p.id)}" title="${esc(p.id)} · ${esc((p.files || []).join(" / "))}">
       <span class="nm">${esc(p.title)}</span>
-      ${p.builtin ? '<span class="mk ex" title="例题不可删除">例题</span>' : ""}
+      ${p.builtin ? '<span class="mk ex" title="内置演示示例，不可删除">演示</span>' : ""}
       ${p.inferred ? '<span class="mk inf">待确认</span>' : ""}
       ${p.builtin || !isAdmin() ? "" : `<span class="del" data-del="${esc(p.id)}" title="删除项目" role="button" tabindex="0" aria-label="删除项目 ${esc(p.title)}">×</span>`}
-    </button>`).join("") || '<div class="empty" style="padding:6px 10px">还没有项目，拖一个 .st 进来</div>';
-  document.querySelectorAll("#projList .proj").forEach(b => { b.onclick = (e) => { if (e.target.dataset.del) return; loadTask(b.dataset.p); }; });
+    </button>`;
+  $("projList").innerHTML = userProjects.map(projBtnHtml).join("") || '<div class="empty" style="padding:6px 10px">还没有项目，拖一个 .st 进来，或展开下方「演示栏」</div>';
+  const demoListEl = $("demoList");
+  const nvDemoEl = $("nvDemo");
+  if (nvDemoEl) nvDemoEl.textContent = String(demoProjects.length);
+  if (demoListEl) {
+    demoListEl.innerHTML = demoProjects.map(projBtnHtml).join("") || '<div class="empty" style="padding:6px 10px">暂无演示示例</div>';
+  }
+  const demoFoldEl = $("demoFold");
+  if (demoFoldEl) demoFoldEl.hidden = demoProjects.length === 0;
+  document.querySelectorAll("#projList .proj, #demoList .proj").forEach(b => { b.onclick = (e) => { if (e.target.dataset.del) return; loadTask(b.dataset.p); }; });
   document.querySelectorAll("#projList .del").forEach(b => {
     b.onclick = async (e) => {
       e.stopPropagation();
@@ -1887,8 +1902,10 @@ getJSON("/api/llm/config").then(r => { LLM = r; heroSync(); }).catch(() => {});
   bindAuthUI();
   await refreshMe();
   await loadDirections();                 // 先加载方向：主题、欢迎区、可用视图都跟着它
-  await loadProjects(q.get("task") || "q1");
-  await loadTask(q.get("task") || (S.projects[0] || {}).id || "q1");
+  await loadProjects(q.get("task") || "");
+  const _firstUser = S.projects.find(p => !p.builtin);
+  const _initTask = q.get("task") || (_firstUser ? _firstUser.id : (S.projects[0] || {}).id || "q1");
+  await loadTask(_initTask);
   await loadStatsHistory();
   // 演示/截图辅助：?auto=1&seek=88&view=flow  装入演示流程并直接跳到第 88 周期
   //   inj=150:DoorLocked=0,90:MotorOverheat=1   在演示注入表上再叠加注入（直接打开故障态）
