@@ -88,6 +88,7 @@ jobs:
         run: |
           python tools/check_governance.py
           python tools/check_layers.py
+          python tools/check_no_silent_except.py
           python tools/check_stage3_isolation.py
           python tools/check_sandbox.py
           python tools/check_direction_extensibility.py
@@ -215,6 +216,7 @@ jobs:
         run: |
           python tools/check_governance.py
           python tools/check_layers.py
+          python tools/check_no_silent_except.py
           python tools/check_stage3_isolation.py
           python tools/check_sandbox.py
           python tools/check_direction_extensibility.py

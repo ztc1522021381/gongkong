@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -188,8 +189,8 @@ def system_prompt_for(direction_id: str | None = None) -> str:
                             + _skills.format_skills_prompt(loaded)
                             + "\n</external-content>"
                         )
-                except Exception:  # noqa: BLE001 - skill 加载失败不能阻断主提示词
-                    pass
+                except Exception as exc:  # noqa: BLE001 - skill 加载失败不能阻断主提示词
+                    sys.stderr.write(f"[agent] skill 加载失败：{type(exc).__name__}: {exc}\n")
                 try:
                     import mcp_client as _mc
 
@@ -220,11 +221,11 @@ def system_prompt_for(direction_id: str | None = None) -> str:
                             )
                         extra.append("</external-content>")
                         text += "\n".join(extra)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    sys.stderr.write(f"[agent] MCP 上下文注入失败：{type(exc).__name__}: {exc}\n")
                 return text
-        except Exception:  # noqa: BLE001 - 方向包坏了不能让 agent 起不来
-            pass
+        except Exception as exc:  # noqa: BLE001 - 方向包坏了不能让 agent 起不来
+            sys.stderr.write(f"[agent] 方向提示词加载失败：{type(exc).__name__}: {exc}\n")
     return FALLBACK_PROMPT
 
 

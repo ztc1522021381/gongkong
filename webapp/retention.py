@@ -204,8 +204,10 @@ def _active_snapshot_paths() -> set[str]:
                     protected.add(str(Path(r["snapshot_path"]).resolve()))
                 except OSError:
                     continue
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        import sys
+
+        sys.stderr.write(f"[retention] 读取受保护审批快照失败：{type(exc).__name__}: {exc}\n")
     return protected
 
 

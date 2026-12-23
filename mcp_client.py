@@ -1560,8 +1560,8 @@ class McpManager:
                     bool(res.get("ok")),
                     str(res.get("text") or "")[:300],
                 )
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                sys.stderr.write(f"[mcp] 记录审批执行结果失败 ({approved_rec['id']}): {type(exc).__name__}: {exc}\n")
         return res
 
     def unmount_server(self, server_id: str, reason: str) -> None:

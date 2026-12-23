@@ -116,8 +116,8 @@ def _collect_mcp_configs(
                     continue
                 seen.add(mc.id)
                 cfgs.append(mc)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write(f"[web] 加载方向 MCP 配置失败：{type(exc).__name__}: {exc}\n")
     return cfgs
 
 

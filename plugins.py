@@ -123,8 +123,8 @@ def load_state(root: Path, tenant_id: str | None = None) -> dict[str, bool]:
         enabled_map = raw.get("enabled") if isinstance(raw, dict) else None
         if isinstance(enabled_map, dict):
             return {str(k).strip().lower(): bool(v) for k, v in enabled_map.items()}
-    except (OSError, json.JSONDecodeError):
-        pass
+    except (OSError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"[plugins] 读取状态文件失败 ({p}): {type(exc).__name__}: {exc}\n")
     return {}
 
 
@@ -193,8 +193,8 @@ def load_lock(root: Path, *, tenant_id: str | None = None) -> dict[str, Any]:
         raw = json.loads(p.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and isinstance(raw.get("plugins"), dict):
             return raw
-    except (OSError, json.JSONDecodeError):
-        pass
+    except (OSError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"[plugins] 读取锁文件失败 ({p}): {type(exc).__name__}: {exc}\n")
     return {"schema_version": 1, "plugins": {}}
 
 

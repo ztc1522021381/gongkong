@@ -110,8 +110,8 @@ async def run_one(task: dict, cfg: llm.LlmConfig, project: str | None = None) ->
     dt = time.perf_counter() - t0
     try:
         box.dump_audit(AUDIT)
-    except OSError:
-        pass
+    except OSError as exc:
+        sys.stderr.write(f"[eval] 写入审计日志失败 ({AUDIT}): {exc}\n")
 
     sims = col.sim_results
     last = sims[-1] if sims else {}
