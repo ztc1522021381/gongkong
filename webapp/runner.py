@@ -832,32 +832,39 @@ def _run_task_blocking_inner(
     except Exception as exc:  # noqa: BLE001
         q.put({"kind": "fatal", "message": f"{type(exc).__name__}: {exc}"})
     finally:
+        from gk.kernel.scope import Scope
+
+        cleanup_scope = Scope(f"runner:{run_id or run_id_hint or task_id}")
+        # LIFO 逆序登记：先登记最后执行的 sandbox 清理，最后登记最先执行的额度退回
+        if sandbox is not None:
+            _sb = sandbox
+            _cancelled = bool(locals().get("run_cancelled"))
+            cleanup_scope.on_dispose(
+                "sandbox",
+                lambda: _cleanup_sandbox(
+                    sandbox=_sb,
+                    ctx=ctx,
+                    task_id=task_id,
+                    run_id=run_id,
+                    run_id_hint=run_id_hint,
+                    is_embedded=is_embedded,
+                    run_cancelled=_cancelled,
+                ),
+            )
+        if mcp_mgr is not None:
+            _mgr = mcp_mgr
+            cleanup_scope.on_dispose("mcp_mgr", _mgr.close_all)
         if reserved_credits is not None:
-            try:
+            _res = reserved_credits
+
+            def _refund_credits() -> None:
                 from . import credits as _C
 
-                _C.settle(ctx, reserved_credits, 0.0, f"运行中止退回 {task_id}", run_id_hint)
-            except Exception:  # noqa: BLE001
-                pass
-        if mcp_mgr is not None:
-            try:
-                mcp_mgr.close_all()
-            except Exception:
-                pass
-        # 沙箱销毁（阶段 5-I/J）：候选版先归档，再删整个工作区。
-        #
-        # 销毁必须无条件执行 —— 归档/回写任何一步抛异常都不能让沙箱留下来。
-        # 残留的沙箱会占磁盘，且下次 cleanup_orphans 要等 6 小时才清。
-        if sandbox is not None:
-            _cleanup_sandbox(
-                sandbox=sandbox,
-                ctx=ctx,
-                task_id=task_id,
-                run_id=run_id,
-                run_id_hint=run_id_hint,
-                is_embedded=is_embedded,
-                run_cancelled=bool(locals().get("run_cancelled")),
-            )
+                _C.settle(ctx, _res, 0.0, f"运行中止退回 {task_id}", run_id_hint)
+
+            cleanup_scope.on_dispose("credits_refund", _refund_credits)
+        for label, err in cleanup_scope.dispose():
+            sys.stderr.write(f"[web] Scope 清理 {label} 失败：{err}\n")
         q.put(None)
 
 
