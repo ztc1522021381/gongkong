@@ -92,7 +92,45 @@ def _step_3_projects_and_candidates(c: sqlite3.Connection) -> None:
     )
 
 
-STEPS: tuple[StepFn, ...] = (_step_1_baseline, _step_2_user_disabled, _step_3_projects_and_candidates)
+def _step_4_run_jobs_and_events(c: sqlite3.Connection) -> None:
+    """v4（阶段 2.6）：新增 run_jobs 与 run_events 表，支持后台运行与断线续传。"""
+    c.execute(
+        """
+        CREATE TABLE IF NOT EXISTS run_jobs (
+            run_id       TEXT PRIMARY KEY,
+            tenant_id    TEXT NOT NULL,
+            user_id      TEXT NOT NULL,
+            project_id   TEXT NOT NULL,
+            direction    TEXT NOT NULL,
+            status       TEXT NOT NULL,
+            request_json TEXT NOT NULL,
+            created_at   REAL NOT NULL,
+            started_at   REAL,
+            finished_at  REAL
+        )
+        """
+    )
+    c.execute("CREATE INDEX IF NOT EXISTS idx_run_jobs_tenant ON run_jobs(tenant_id, created_at DESC)")
+    c.execute(
+        """
+        CREATE TABLE IF NOT EXISTS run_events (
+            run_id      TEXT NOT NULL,
+            seq         INTEGER NOT NULL,
+            kind        TEXT NOT NULL,
+            payload     TEXT NOT NULL,
+            created_at  REAL NOT NULL,
+            PRIMARY KEY (run_id, seq)
+        )
+        """
+    )
+
+
+STEPS: tuple[StepFn, ...] = (
+    _step_1_baseline,
+    _step_2_user_disabled,
+    _step_3_projects_and_candidates,
+    _step_4_run_jobs_and_events,
+)
 
 
 def backup_db(db_path: Path) -> Path | None:

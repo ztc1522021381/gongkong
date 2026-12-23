@@ -536,6 +536,15 @@ def main() -> int:
         sys.stderr.write(f"[web] 启动清理失败：{type(e).__name__}: {e}\n")
 
     try:
+        from . import jobs as _jobs
+
+        interrupted = _jobs.recover_interrupted_jobs()
+        if interrupted:
+            print(f"恢复中断的后台任务 {len(interrupted)} 个（已标记 interrupted）")
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"[web] 恢复中断任务失败：{type(e).__name__}: {e}\n")
+
+    try:
         ch_ok, ch_n, ch_err = identity.verify_audit_chain()
         identity.set_audit_chain_status(ch_ok)
         if not ch_ok:
