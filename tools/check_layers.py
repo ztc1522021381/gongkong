@@ -35,6 +35,7 @@ LAYERS: dict[str, tuple[int, str | None]] = {
     "gk/__init__.py": (0, None),
     "gk/kernel/__init__.py": (0, None),
     "gk/kernel/paths.py": (0, None),
+    "gk/kernel/scope.py": (0, None),
     "io_util.py": (0, None),
     "runtime.py": (0, None),
     # Layer 1: governance
