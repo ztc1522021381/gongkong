@@ -560,6 +560,9 @@ def _run(source: str, cycles: int, inj: dict) -> list[dict]:
 
 
 def _check(trace: list[dict], expect: dict) -> tuple[bool, str]:
+    """用全仓唯一比较器 verdict.compare_value 校对期望值（阶段 1.4：禁止把模拟量截断成整数）。"""
+    import verdict as _v
+
     by = {int(t["cycle"]): t["state"] for t in trace}
     bad = []
     for cyc, pairs in (expect or {}).items():
@@ -569,9 +572,17 @@ def _check(trace: list[dict], expect: dict) -> tuple[bool, str]:
             continue
         for var, want in pairs.items():
             got = st.get(var)
-            got_i = int(got) if isinstance(got, (int, float)) else (1 if got else 0)
-            if got_i != int(want):
-                bad.append(f"c{cyc} {var} 期望 {want} 实际 {got}")
+            if isinstance(want, dict):
+                op = str(want.get("op") or "=")
+                target = want.get("value")
+                tol = float(want["tol"]) if want.get("tol") is not None else _v.REAL_TOL
+                ok = _v.compare_value(got, op, target, tol=tol)
+                if ok is not True:
+                    bad.append(f"c{cyc} {var} 期望 {op} {target}（±{tol}）实际 {got}")
+            else:
+                ok = _v.compare_value(got, "=", want)
+                if ok is not True:
+                    bad.append(f"c{cyc} {var} 期望 {want} 实际 {got}")
     return (not bad), "；".join(bad)
 
 
