@@ -72,7 +72,7 @@ def test_15_specgen_run_uses_isolated_temp_dir(tmp_path, monkeypatch):
 def test_15_replay_run_uses_isolated_temp_dir(tmp_path, monkeypatch):
     seen_paths: list[str] = []
     monkeypatch.setattr(replay, "REPLAY_DIR", tmp_path)
-    monkeypatch.setattr(replay.points, "load", lambda _task: {"points": [], "interlocks": [], "safety": []})
+    monkeypatch.setattr(replay.registry, "load_spec", lambda _task: {"points": [], "interlocks": [], "safety": []})
     monkeypatch.setattr(replay.points, "parse_st_vars", lambda _src: set())
     monkeypatch.setattr(replay.points, "summarize", lambda _tr, _sp: {})
     monkeypatch.setattr(replay.points, "check_consistency", lambda _sp, _src: {"ok": True})
