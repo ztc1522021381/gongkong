@@ -498,8 +498,16 @@ def list_approvals(tenant_id: str, *, include_closed: bool = False) -> list[dict
     return [_row_to_dict(r) for r in rows]
 
 
-def approve(approval_id: str, *, tenant_id: str, user_id: str) -> dict[str, Any]:
+def approve(
+    approval_id: str,
+    *,
+    tenant_id: str,
+    user_id: str,
+    expected_sha256: str | None = None,
+    expected_view_sha256: str | None = None,
+) -> dict[str, Any]:
     import runtime as _rt
+    from gk.governance import approvals as _appr
 
     now = time.time()
     _ensure_table()
@@ -515,6 +523,11 @@ def approve(approval_id: str, *, tenant_id: str, user_id: str) -> dict[str, Any]
         if rec["expires_at"] <= now:
             c.execute("UPDATE flash_approvals SET status='expired' WHERE id=?", (approval_id,))
             raise ValueError("审批单已过期，请重新发起烧录请求")
+        _appr.verify_approval_binding(
+            rec,
+            expected_sha256=expected_sha256,
+            expected_view_sha256=expected_view_sha256,
+        )
         # 强制认证模式下禁止申请人自批（职责分离）
         if I.is_required() and rec.get("requested_by") and rec["requested_by"] == user_id:
             raise PermissionError("职责分离：禁止申请人批准自己发起的烧录审批单")

@@ -40,6 +40,7 @@ LAYERS: dict[str, tuple[int, str | None]] = {
     "runtime.py": (0, None),
     # Layer 1: governance
     "gk/governance/__init__.py": (1, None),
+    "gk/governance/approvals.py": (1, None),
     "gk/governance/evidence.py": (1, None),
     "policy.py": (1, None),
     "verdict.py": (1, None),
