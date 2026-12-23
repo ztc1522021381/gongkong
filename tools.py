@@ -539,7 +539,7 @@ def build_toolbox(project_dir: Path, run_plc_module, plc_exe: Path | None = None
     )
 
     # --------------------------------------------------------- save_file ---
-    def save_file(name: str, source: str) -> ToolResult:
+    def save_file(name: str = "agent.st", source: str = "") -> ToolResult:
         """agent 的成果只能落到当前项目的 agent.st（候选版），不直接覆盖 main.st。
 
         界面上由人决定「接受」（agent.st → main.st，留 .bak）或「回滚」（删 agent.st）。

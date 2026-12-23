@@ -51,12 +51,8 @@ SANDBOX_ROOT = ROOT / "out" / "sandbox"
 
 # 需要从代码源复制进工作区的文件（保持相对路径）。
 #
-# 除了源码与点表，运行期状态也要带进去 —— 否则 agent 在沙箱里读不到
-# 自己上次写的东西（read_file 工具被 _safe_path 限制在 project_dir 内，
-# 沙箱下就是沙箱目录）：
-#   spec.draft.json      点表草案（用户在点表页生成过）
-#   agent.st             上次的候选版
-#   agent.prev.st.bak    上次候选版的备份（save_file 靠它备份上一版）
+# 阶段 1.1：不再把上次的 agent.st 直接复制成 agent.st（否则本次只聊天不保存时，
+# 收尾会把旧候选版当成本次产物）。旧候选版单独复制为 agent.base.st 供模型参考。
 SOURCE_FILES = (
     "main.st",
     "main.st.bak",
@@ -69,8 +65,6 @@ SOURCE_FILES = (
     "requirements.json",
     "platformio.ini",
     "spec.draft.json",
-    "agent.st",
-    "agent.prev.st.bak",
 )
 SOURCE_DIRS = ("lib", "src", "test", "include", "samples")
 
@@ -122,6 +116,10 @@ class Sandbox:
             src = self.source_dir / name
             if src.is_file() and not src.is_symlink():
                 shutil.copy2(src, self.path / name)
+        # 旧候选版只作为只读参考复制为 agent.base.st，绝不冒充本次保存的 agent.st（阶段 1.1）
+        old_cand = self.source_dir / "agent.st"
+        if old_cand.is_file() and not old_cand.is_symlink():
+            shutil.copy2(old_cand, self.path / "agent.base.st")
         # 目录（嵌入式方向需要 lib/ src/ test/）：symlinks=True 防止跟随符号链接拷贝工作区外文件
         for d in SOURCE_DIRS:
             src = self.source_dir / d

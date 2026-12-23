@@ -792,15 +792,38 @@ def rule_records(trace: list[dict], spec: dict, up_to: int | None = None) -> lis
     return out
 
 
-def merge_stimulus_rules(base_records: list[dict], test_results: list[dict]) -> list[dict]:
+def merge_stimulus_rules(
+    base_records: list[dict],
+    test_results: list[dict],
+    *,
+    source_sha256: str | None = None,
+) -> list[dict]:
     """把 spec.tests（按 stimulus_test_ids / targets 对应）运行得到的规则四态融合进 base_records。
 
     规则优先级（同一份代码的多条轨迹）：
       unparseable > executed_fail > executed_pass > uncovered
     只有「匹配用例真实跑过且未失败（pass/weak）」且把规则打成 executed_pass 时，
     才把 uncovered 升级为 executed_pass；缺激励用例或用例失败/未建立场景时仍保持 uncovered。
+    若传入 source_sha256（阶段 1.1），所有规则与用例必须绑定同一份代码哈希，否则拒绝合并。
     """
     import verdict as _v
+
+    expected_sha = source_sha256
+    for rec in base_records or []:
+        if not isinstance(rec, dict):
+            continue
+        r_sha = rec.get("source_sha256")
+        if r_sha:
+            if expected_sha and r_sha != expected_sha:
+                raise ValueError(f"evidence_mismatch: 规则 {rec.get('name')} 的 source_sha256 与 Subject 不一致")
+            if not expected_sha:
+                expected_sha = r_sha
+    for t in test_results or []:
+        if not isinstance(t, dict):
+            continue
+        t_sha = t.get("source_sha256")
+        if t_sha and expected_sha and t_sha != expected_sha:
+            raise ValueError(f"evidence_mismatch: 用例 {t.get('name')} 的 source_sha256 与 Subject 不一致")
 
     by_tid: dict[str, dict] = {}
     by_target: dict[str, list[dict]] = {}

@@ -364,6 +364,7 @@ def decide_verdict(
     degraded: bool = False,
     spec_error: str | None = None,
     expected_rule_count: int | None = None,
+    subject_sha256: str | None = None,
 ) -> dict:
     """整次三态。返回 {"verdict", "reasons"}；reasons 是可读的原因列表。
 
@@ -394,6 +395,25 @@ def decide_verdict(
     # 任何空规则集一律未判定（包括 expected_rule_count=0 的空真边界）
     if not rules:
         return {"verdict": UNDETERMINED, "reasons": ["rules_empty:空规则集不能判通过（至少需 1 条已执行通过的规则）"]}
+
+    # 阶段 1.1：若指定 subject_sha256，所有规则记录和场景结果必须与被判对象哈希一致
+    if subject_sha256:
+        for r in rules or []:
+            if isinstance(r, dict):
+                r_sha = r.get("source_sha256")
+                if r_sha and r_sha != subject_sha256:
+                    return {
+                        "verdict": UNDETERMINED,
+                        "reasons": [f"evidence_mismatch:规则 {r.get('name')} 哈希与 Subject 不一致"],
+                    }
+        for sr in (scenes or {}).get("results") or []:
+            if isinstance(sr, dict):
+                sr_sha = sr.get("source_sha256")
+                if sr_sha and sr_sha != subject_sha256:
+                    return {
+                        "verdict": UNDETERMINED,
+                        "reasons": [f"evidence_mismatch:用例 {sr.get('name')} 哈希与 Subject 不一致"],
+                    }
 
     for r in rules or []:
         if not isinstance(r, dict):

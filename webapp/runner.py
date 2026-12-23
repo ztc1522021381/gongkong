@@ -662,101 +662,130 @@ def _run_task_blocking_inner(
             except Exception as e:  # noqa: BLE001
                 sys.stderr.write(f"[web] 写嵌入式产物失败：{type(e).__name__}: {e}\n")
         else:
-            # ---------------- 结论：规则四态 + 场景用例 + 变异 + 编译器 ----------------
-            # 候选版优先从沙箱读（本次运行的产物），退回内存记录与项目目录。
-            src = ""
-            if sandbox is not None:
-                src = sandbox.read("agent.st") or ""
-            if not src:
-                src = state.get_code(session_id, task_id) or ""
-            if not src:
-                src = registry.agent_source(task_id) or ""
+            # ---------------- 结论：规则四态 + 场景用例 + 变异 + 编译器（阶段 1.1） ----------------
+            # 收尾只认沙箱中冻结的不可变 Subject（agent.st），绝不退回内存记录或工程目录旧文件，
+            # 也不把模型运行过程中的 sim_state 规则结果带进结论。
+            from . import evidence as _evidence
+
             spec: dict | None = None
+            spec_text = ""
             cons_ok = None
             cons_detail: dict = {}
             cons_error: str | None = None
             spec_error: str | None = None
-            if src:
-                try:
-                    spec = registry.load_spec(task_id)
-                    cons_detail = points.check_consistency(spec, src)
-                    cons_ok = bool(cons_detail.get("ok"))
-                except Exception as e:  # noqa: BLE001
-                    cons_ok = False
-                    cons_error = f"{type(e).__name__}: {e}"
-                    spec_error = cons_error
-                    sys.stderr.write(f"[web] 读点表失败：{cons_error}\n")
-            else:
+            try:
+                spec = registry.load_spec(task_id)
+                spec_text = _evidence.canonical_spec_text(spec)
+            except Exception as e:  # noqa: BLE001
                 cons_ok = False
-                cons_error = "没有可判定的 ST 源码（agent 没提交任何代码）"
+                cons_error = f"{type(e).__name__}: {e}"
+                spec_error = cons_error
+                sys.stderr.write(f"[web] 读点表失败：{cons_error}\n")
 
             compiler = compiler_probe.compiler_status(run_plc.PLC_EXE)
+            subject = _evidence.freeze_plc(sandbox, spec_text, compiler)
+            src = subject.source if subject is not None else ""
+            subject_sha = subject.source_sha256 if subject is not None else None
 
-            # 规则级四态：直接用 simulate_st 返回的；没有就跑一次（收尾不允许缺这一环）
-            rule_recs = list(sim_state.get("rules") or [])
-            if not rule_recs and spec is not None and src and compiler.get("ok"):
-                try:
-                    box2 = build_toolbox(work_dir, run_plc)  # 同样在沙箱里跑
-                    r = box2.call(
-                        "simulate_st", {"source": src, "cycles": max(20, int(sim_state.get("sim_cycles") or 200))}
-                    )
-                    rule_recs = (r.data or {}).get("rules") or []
-                except Exception as e:  # noqa: BLE001
-                    sys.stderr.write(f"[web] 收尾重跑独立判定失败：{type(e).__name__}: {e}\n")
-
-            # 场景用例 + 变异必须进主闭环（改进方案 6.2）：不是旁路按钮
-            scenes = {"ran": False, "reason": "", "results": [], "mutants": {"ran": False, "killed": 0, "tried": 0}}
-            tests = (spec or {}).get("tests") or []
-            if not tests:
-                scenes["reason"] = "spec.tests 为空（没有任何场景用例）"
-            elif not src:
-                scenes["reason"] = "没有可跑的 ST 源码"
-            elif not compiler.get("ok"):
-                scenes["reason"] = f"编译器不可用：{compiler.get('reason')}"
+            if subject is None:
+                cons_ok = False
+                cons_error = cons_error or "no_candidate_saved:本次运行没有在沙箱中保存 agent.st"
+                rule_recs: list[dict] = []
+                validate_ok: bool | None = None
+                scenes = {
+                    "ran": False,
+                    "reason": "本次运行没有保存候选版 agent.st",
+                    "results": [],
+                    "mutants": {"ran": False, "killed": 0, "tried": 0},
+                }
             else:
-                try:
-                    res = specgen.run_tests(src, tests, spec)
-                    cov = specgen.coverage(res, spec)
-                    scenes = {
-                        "ran": True,
-                        "reason": "",
-                        "results": [
-                            {
-                                "name": r.get("name"),
-                                "verdict": r.get("verdict"),
-                                "killed": r.get("killed", 0),
-                                "mutants": r.get("mutants", 0),
-                                "detail": r.get("detail", ""),
-                            }
-                            for r in res
-                        ],
-                        "coverage": cov,
-                        "mutants": {"ran": True, "killed": cov.get("killed", 0), "tried": cov.get("mutants", 0)},
-                    }
+                if spec is not None:
                     try:
-                        ran_candidate = bool(src) and (
-                            (sandbox is not None and sandbox.exists("agent.st")) or bool(registry.agent_source(task_id))
-                        )
-                        clean_res = [{k: v for k, v in item.items() if k != "rule_records"} for item in res]
-                        registry.save_test_results(
-                            task_id, clean_res, cov, "agent" if ran_candidate else "project", spec
-                        )
+                        cons_detail = points.check_consistency(spec, src)
+                        cons_ok = bool(cons_detail.get("ok"))
                     except Exception as e:  # noqa: BLE001
-                        sys.stderr.write(f"[web] 留档用例结果失败：{type(e).__name__}: {e}\n")
-                    # 把场景用例中的规则判定结果与 stimulus_test_ids 融合进规则四态
-                    if rule_recs:
-                        rule_recs = points.merge_stimulus_rules(rule_recs, res)
-                    elif spec is not None:
-                        rule_recs = points.merge_stimulus_rules(points.rule_records([], spec), res)
-                except Exception as e:  # noqa: BLE001
-                    scenes["reason"] = f"用例执行异常：{type(e).__name__}: {e}"
+                        cons_ok = False
+                        cons_error = f"{type(e).__name__}: {e}"
+                        spec_error = cons_error
+                        sys.stderr.write(f"[web] 点表一致性校验失败：{cons_error}\n")
+                else:
+                    cons_ok = False
 
-            validate_ok = sim_state.get("validate_ok")
+                # 收尾用冻结的 subject.source 重新执行语法校验与基准仿真（只认这一份代码）
+                rule_recs = []
+                validate_ok = None
+                if compiler.get("ok"):
+                    try:
+                        box2 = build_toolbox(work_dir, run_plc, plc_exe=run_plc.PLC_EXE)
+                        vr = box2.call("validate_st", {"source": src})
+                        validate_ok = bool(vr.ok)
+                        sr = box2.call(
+                            "simulate_st", {"source": src, "cycles": max(20, int(sim_state.get("sim_cycles") or 200))}
+                        )
+                        raw_rules = (sr.data or {}).get("rules") or []
+                        rule_recs = [{**r, "source_sha256": subject_sha} for r in raw_rules if isinstance(r, dict)]
+                    except Exception as e:  # noqa: BLE001
+                        sys.stderr.write(f"[web] 收尾重跑独立判定失败：{type(e).__name__}: {e}\n")
+
+                # 场景用例 + 变异必须进主闭环（改进方案 6.2）：不是旁路按钮
+                scenes = {"ran": False, "reason": "", "results": [], "mutants": {"ran": False, "killed": 0, "tried": 0}}
+                tests = (spec or {}).get("tests") or []
+                if not tests:
+                    scenes["reason"] = "spec.tests 为空（没有任何场景用例）"
+                elif not compiler.get("ok"):
+                    scenes["reason"] = f"编译器不可用：{compiler.get('reason')}"
+                else:
+                    try:
+                        raw_res = specgen.run_tests(src, tests, spec)
+                        res = [{**r, "source_sha256": subject_sha} for r in raw_res]
+                        cov = specgen.coverage(res, spec)
+                        scenes = {
+                            "ran": True,
+                            "reason": "",
+                            "results": [
+                                {
+                                    "name": r.get("name"),
+                                    "verdict": r.get("verdict"),
+                                    "killed": r.get("killed", 0),
+                                    "mutants": r.get("mutants", 0),
+                                    "detail": r.get("detail", ""),
+                                    "source_sha256": subject_sha,
+                                }
+                                for r in res
+                            ],
+                            "coverage": cov,
+                            "mutants": {"ran": True, "killed": cov.get("killed", 0), "tried": cov.get("mutants", 0)},
+                        }
+                        try:
+                            clean_res = [{k: v for k, v in item.items() if k != "rule_records"} for item in res]
+                            registry.save_test_results(task_id, clean_res, cov, "agent", spec)
+                        except Exception as e:  # noqa: BLE001
+                            sys.stderr.write(f"[web] 留档用例结果失败：{type(e).__name__}: {e}\n")
+                        # 把场景用例中的规则判定结果与 stimulus_test_ids 融合进规则四态（强制同哈希）
+                        base_for_merge = (
+                            rule_recs
+                            if rule_recs
+                            else (
+                                [{**r, "source_sha256": subject_sha} for r in points.rule_records([], spec)]
+                                if spec is not None
+                                else []
+                            )
+                        )
+                        if base_for_merge:
+                            rule_recs = points.merge_stimulus_rules(base_for_merge, res, source_sha256=subject_sha)
+                    except Exception as e:  # noqa: BLE001
+                        scenes["reason"] = f"用例执行异常：{type(e).__name__}: {e}"
+
             # 规格声明的规则条数：判定器交回的记录数必须与之相等，否则未判定
             expected = len((spec or {}).get("interlocks") or []) + len((spec or {}).get("safety") or [])
             if timed_out:
                 # 超时如实标未判定，不再回放旧记录
                 dec = {"verdict": V.UNDETERMINED, "reasons": [f"run_timeout:agent 超过 {AGENT_TIMEOUT}s 未完成"]}
+            elif subject is None:
+                dec = {
+                    "verdict": V.UNDETERMINED,
+                    "reasons": ["no_candidate_saved:本次运行没有在沙箱中保存 agent.st"],
+                }
             else:
                 dec = V.decide_verdict(
                     rules=rule_recs,
@@ -769,17 +798,21 @@ def _run_task_blocking_inner(
                     degraded=False,
                     spec_error=spec_error,
                     expected_rule_count=expected,
+                    subject_sha256=subject_sha,
                 )
             verdict = dec["verdict"]
             reasons = dec["reasons"]
 
             run_id = V.new_run_id(task_id, started)
-            cand = registry.agent_source(task_id)
+            cand = subject.source if subject is not None else None
             code_path = f"projects/{task_id}/agent.st" if cand else f"projects/{task_id}/main.st"
             try:
                 main_src = registry.load_source(task_id)
             except Exception:  # noqa: BLE001
                 main_src = None
+            artifacts_blk = compiler_probe.artifacts_block(task_id, spec, src, compiler, code_path, main_src)
+            if subject is not None:
+                artifacts_blk["spec_sha256"] = subject.spec_sha256
             pkg = V.build_acceptance(
                 run_id=run_id,
                 project_id=task_id,
@@ -787,7 +820,7 @@ def _run_task_blocking_inner(
                 finished_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 verdict=verdict,
                 verdict_reason=reasons,
-                artifacts=compiler_probe.artifacts_block(task_id, spec, src, compiler, code_path, main_src),
+                artifacts=artifacts_blk,
                 rules=rule_recs,
                 scenes=scenes,
                 consistency={"ok": cons_ok, "error": cons_error, "detail": cons_detail},
