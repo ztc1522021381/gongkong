@@ -452,3 +452,66 @@ def isolation_self_check() -> dict:
         out["error"] = f"{type(e).__name__}: {e}"
     out["ok"] = all(v for k, v in out.items() if isinstance(v, bool))
     return out
+
+
+# ------------------------------------------------------------ 候选版与归属 ---
+def _safe_seg(raw: str, label: str) -> str:
+    s = (raw or "").strip()
+    if not s or "/" in s or "\\" in s or ".." in s:
+        raise TenantError(f"非法 {label}：{raw!r}")
+    return s
+
+
+def save_candidate(
+    ctx: I.Context,
+    run_id: str,
+    project_id: str,
+    *,
+    content: str,
+    base_sha256: str = "",
+    bundle_sha256: str = "",
+    spec_sha256: str = "",
+    filename: str = "agent.st",
+) -> Path:
+    """按运行保存候选版至 `out/tenants/<tenant>/candidates/<project>/<run_id>/` 并登记 candidates 表（阶段 2.1）。"""
+    import time as _time
+    import verdict as _V
+
+    I.init_db()
+    safe_proj = _safe_seg(project_id, "project_id")
+    safe_run = _safe_seg(run_id, "run_id")
+    cand_dir = tenant_path(ctx, "candidates", safe_proj, safe_run)
+    cand_dir.mkdir(parents=True, exist_ok=True)
+    target = cand_dir / Path(filename).name
+    target.write_text(content, encoding="utf-8")
+    b_sha = bundle_sha256 or _V.sha256_text(content)
+    with I._LOCK, I._db() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO candidates("
+            "run_id,project_id,tenant_id,created_by,base_sha256,bundle_sha256,spec_sha256,status,created_at"
+            ") VALUES(?,?,?,?,?,?,?,'open',?)",
+            (
+                run_id,
+                project_id,
+                ctx.tenant_id,
+                ctx.user_id,
+                base_sha256,
+                b_sha,
+                spec_sha256,
+                _time.time(),
+            ),
+        )
+    return target
+
+
+def list_candidates(ctx: I.Context, project_id: str, limit: int = 50) -> list[dict]:
+    """按租户与工程列出候选版记录（阶段 2.1，严格隔离跨租户）。"""
+    I.init_db()
+    with I._db() as c:
+        rows = c.execute(
+            "SELECT run_id,project_id,tenant_id,created_by,base_sha256,bundle_sha256,spec_sha256,status,created_at"
+            " FROM candidates WHERE tenant_id=? AND project_id=?"
+            " ORDER BY created_at DESC LIMIT ?",
+            (ctx.tenant_id, project_id, int(limit)),
+        ).fetchall()
+    return [dict(r) for r in rows]

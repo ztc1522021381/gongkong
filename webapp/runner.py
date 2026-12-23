@@ -627,9 +627,11 @@ def _run_task_blocking_inner(
         fut = asyncio.run_coroutine_threadsafe(main(), LOOP)
         state.set_active_run(session_id, fut, ctx=ctx)
         timed_out = False
+        run_cancelled = False
         try:
             text = fut.result(timeout=run_timeout)
         except concurrent.futures.CancelledError:
+            run_cancelled = True
             q.put({"kind": "fatal", "message": "已手动停止 Agent 运行"})
             return
         except (TimeoutError, concurrent.futures.TimeoutError):
@@ -1081,8 +1083,35 @@ def _run_task_blocking_inner(
                         _writeback = False
                         sys.stderr.write(f"[web] 已有更新的运行完成，候选版只归档不回写：{r.get('run_id')}\n")
                         break
-                if _writeback and not is_embedded:
+                if _writeback and not is_embedded and not locals().get("run_cancelled"):
                     proj_dir = registry.project_dir(task_id)
+                    cand_content = sandbox.read("agent.st")
+                    if cand_content and run_id:
+                        try:
+                            import verdict as _V
+
+                            from . import evidence as _evidence
+
+                            base_src = ""
+                            try:
+                                base_src = registry.load_source(task_id) or ""
+                            except Exception:  # noqa: BLE001
+                                base_src = ""
+                            spec_sha = ""
+                            try:
+                                spec_sha = _V.sha256_text(_evidence.canonical_spec_text(registry.load_spec(task_id)))
+                            except Exception:  # noqa: BLE001
+                                spec_sha = ""
+                            _st.save_candidate(
+                                ctx,
+                                run_id,
+                                task_id,
+                                content=cand_content,
+                                base_sha256=_V.sha256_text(base_src) if base_src else "",
+                                spec_sha256=spec_sha,
+                            )
+                        except Exception as e:  # noqa: BLE001
+                            sys.stderr.write(f"[web] 保存按运行隔离候选版失败：{e}\n")
                     with path_lock(proj_dir / "agent.st"):
                         for name in ("agent.st", "agent.prev.st.bak"):
                             content = sandbox.read(name)

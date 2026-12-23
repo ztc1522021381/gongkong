@@ -55,14 +55,19 @@ def _pid(value) -> str:
     return pid
 
 
-def _sid(params: dict | None) -> str:
-    """会话 id：认证模式下强绑定服务端 Cookie 会话，禁止前端自报 session 串态。"""
+def session_key(ctx: object | None, params: dict | None = None) -> str:
+    """统一会话标识（阶段 2.5）：登录态强绑定服务端 Context，匿名态才允许使用请求参数。"""
+    if ctx is not None and not getattr(ctx, "is_anonymous", True) and getattr(ctx, "session_id", ""):
+        return f"{getattr(ctx, 'tenant_id', 'default')}:{ctx.session_id}"[:64]
     p = params or {}
-    c = p.get("_ctx")
-    if c is not None and not getattr(c, "is_anonymous", True) and getattr(c, "session_id", ""):
-        return f"{getattr(c, 'tenant_id', 'default')}:{c.session_id}"[:64]
     v = p.get("session")
     return v.strip()[:64] if isinstance(v, str) else ""
+
+
+def _sid(params: dict | None) -> str:
+    """会话 id：委托 session_key(ctx, params)。"""
+    p = params or {}
+    return session_key(p.get("_ctx"), p)
 
 
 def _llm_public() -> dict:
@@ -83,11 +88,25 @@ def llm_config(params: dict | None = None) -> dict:
     return _llm_public()
 
 
-def history(params: dict | None = None) -> dict:
+def history(params: dict | None = None, ctx=None) -> dict:
+    from . import store
+
+    eff_ctx = ctx or (params or {}).get("_ctx")
+    if eff_ctx is not None:
+        rows = store.read_history(eff_ctx, 40)
+        if rows or getattr(eff_ctx, "tenant_id", "default") != "default":
+            return {"rows": rows}
     return {"rows": read_history(40)}
 
 
-def stats(params: dict | None = None) -> dict:
+def stats(params: dict | None = None, ctx=None) -> dict:
+    from . import store
+
+    eff_ctx = ctx or (params or {}).get("_ctx")
+    if eff_ctx is not None:
+        rows = store.read_history(eff_ctx, 200)
+        if rows or getattr(eff_ctx, "tenant_id", "default") != "default":
+            return compute_stats(rows)
     return compute_stats(read_history(200))
 
 
@@ -896,6 +915,17 @@ def spec_save(body: dict) -> dict:
     spec = body.get("spec") or {}
     if not spec:
         raise ValueError("id and spec required")
+    # 阶段 2.1：保存点表时若携带打开时的 expected_spec_sha256，不一致则返回 409 conflict
+    expected_sha = str(body.get("expected_spec_sha256") or "").strip()
+    if expected_sha:
+        import verdict as _V
+
+        from . import evidence as _evidence
+
+        cur_spec = registry.load_spec(pid)
+        cur_sha = _V.sha256_text(_evidence.canonical_spec_text(cur_spec))
+        if cur_sha != expected_sha:
+            return {"error": "点表已被其他人修改（spec_sha256 冲突），请刷新后重试", "conflict": True}
     # 安全规则的写法/变量在保存前就校验，别等回放时才发现永远触发不到
     bad = []
     stvars = points.parse_st_vars(registry.load_source(pid))

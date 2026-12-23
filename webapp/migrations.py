@@ -58,7 +58,41 @@ def _step_2_user_disabled(c: sqlite3.Connection) -> None:
         c.execute("ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0")
 
 
-STEPS: tuple[StepFn, ...] = (_step_1_baseline, _step_2_user_disabled)
+def _step_3_projects_and_candidates(c: sqlite3.Connection) -> None:
+    """v3（阶段 2.1）：新增 projects 与 candidates 表，候选版按 run_id 独立存储。"""
+    c.execute(
+        """
+        CREATE TABLE IF NOT EXISTS projects (
+            project_id  TEXT PRIMARY KEY,
+            tenant_id   TEXT NOT NULL,
+            owner_id    TEXT NOT NULL,
+            visibility  TEXT NOT NULL DEFAULT 'private',
+            root        TEXT NOT NULL DEFAULT '',
+            created_at  REAL NOT NULL
+        )
+        """
+    )
+    c.execute(
+        """
+        CREATE TABLE IF NOT EXISTS candidates (
+            run_id        TEXT PRIMARY KEY,
+            project_id    TEXT NOT NULL,
+            tenant_id     TEXT NOT NULL,
+            created_by    TEXT NOT NULL,
+            base_sha256   TEXT NOT NULL DEFAULT '',
+            bundle_sha256 TEXT NOT NULL DEFAULT '',
+            spec_sha256   TEXT NOT NULL DEFAULT '',
+            status        TEXT NOT NULL DEFAULT 'open',
+            created_at    REAL NOT NULL
+        )
+        """
+    )
+    c.execute(
+        "CREATE INDEX IF NOT EXISTS idx_candidates_tenant_proj ON candidates(tenant_id, project_id, created_at DESC)"
+    )
+
+
+STEPS: tuple[StepFn, ...] = (_step_1_baseline, _step_2_user_disabled, _step_3_projects_and_candidates)
 
 
 def backup_db(db_path: Path) -> Path | None:
