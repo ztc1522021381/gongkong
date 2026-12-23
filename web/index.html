@@ -11,10 +11,10 @@
 
 <header class="top">
   <div class="brand"><span class="logo" id="dirLogo">PLC</span><span class="name">工业智能体初级</span></div>
-  <select id="dirSel" title="方向"></select>
-  <select id="targetSel" title="目标平台/官方软件（自动路由对应 MCP）"></select>
-  <select id="projSel" title="项目"></select>
-  <select id="modelSel" title="模型（认证清单内）"></select>
+  <select id="dirSel" title="方向" aria-label="选择方向"></select>
+  <select id="targetSel" title="目标平台/官方软件（自动路由对应 MCP）" aria-label="选择目标平台"></select>
+  <select id="projSel" title="项目" aria-label="选择项目"></select>
+  <select id="modelSel" title="模型（认证清单内）" aria-label="选择模型"></select>
   <span class="spacer"></span>
   <button type="button" class="theme-btn" id="btnStyleToggle" title="切换黑白工程台 / Clear 液态玻璃界面">❖ Clear 液态玻璃</button>
   <button type="button" class="theme-btn" id="btnThemeToggle" title="切换深色 / 浅色">☀ 白底黑字</button>
@@ -216,7 +216,7 @@
 
         <div class="composer">
           <div class="main">
-            <textarea id="heroPrompt" placeholder="描述控制需求，按下启动后 1 号皮带立即启动，2 秒后 2 号启动；按停止全部停下…"></textarea>
+            <textarea id="heroPrompt" aria-label="控制需求描述" placeholder="描述控制需求，按下启动后 1 号皮带立即启动，2 秒后 2 号启动；按停止全部停下…"></textarea>
             <div class="row">
               <button type="button" class="up-btn" id="heroUp" title="导入 .st 文件">＋ 导入 .st</button>
               <span class="chip" id="heroProj">项目：—</span>
@@ -224,7 +224,7 @@
               <button type="button" class="chip vendor-res" id="btnVendorBal" style="display:none" title="模型厂商真实余额（点击刷新）">厂商余额：查询中…</button>
               <span class="send">
                 <span class="hint">Ctrl+Enter</span>
-                <button class="primary" id="heroRun" title="运行">↑</button>
+                <button class="primary" id="heroRun" title="运行" aria-label="运行任务">↑</button>
               </span>
             </div>
           </div>
@@ -254,9 +254,9 @@
                 <button class="stop" id="bStop">⏹ 停止</button>
                 <button id="bReset">↺ 复位</button>
                 <span class="sep"></span>
-                <button id="bPrev" title="上一周期">◀</button>
-                <button id="bNext" title="下一周期">▶</button>
-                <button id="bSpeed" title="回放速度">1×</button>
+                <button id="bPrev" title="上一周期" aria-label="上一周期">◀</button>
+                <button id="bNext" title="下一周期" aria-label="下一周期">▶</button>
+                <button id="bSpeed" title="回放速度" aria-label="切换回放速度">1×</button>
                 <span class="badge" id="stBadge"><span class="dot"></span><span id="stText">待命</span></span>
               </div>
             </div>
@@ -505,7 +505,7 @@
           这里的阈值搜索只能叫演示，不构成现场预警证据，也不构成「自我改进」能力。
         </div>
         <div class="sigctl">
-          <select id="sigDs"></select>
+          <select id="sigDs" aria-label="选择信号数据集"></select>
           <button class="btn run" id="sigPlay">▶ 播放</button>
           <button class="btn" id="sigStep">单帧</button>
           <button class="btn" id="sigPrev">上一帧</button>
