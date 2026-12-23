@@ -16,8 +16,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from gk.bus.tools import BaseToolBox as ToolBox
+from gk.bus.tools import ToolResult
 from llm import StreamDone, TextDelta, ThinkingDelta, ToolCallRequest
-from tools import ToolBox, ToolResult
 
 
 # ------------------------------------------------------------------ events ---

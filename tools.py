@@ -15,11 +15,10 @@ import re
 import shutil
 import tempfile
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
-from gk.bus.tools import FORBIDDEN, Tool, ToolResult  # noqa: F401
+from gk.bus.tools import FORBIDDEN, BaseToolBox, Tool, ToolResult  # noqa: F401
 
 # 仿真周期数上限：和手操台回放同一个口径，防止模型一句 cycles=10**9 把机器跑死。
 MAX_SIM_CYCLES = 5000
@@ -36,15 +35,13 @@ class SpecError(RuntimeError):
 # ToolResult 和 Tool 已下沉至 gk.bus.tools 并在此重导出（D3）。
 
 
-class ToolBox:
-    """工具注册表 + 工作区守卫。"""
+class ToolBox(BaseToolBox):
+    """PLC 工具注册表 + 工作区守卫（继承自 Layer 2 BaseToolBox）。"""
 
     def __init__(self, project_dir: Path, plc_exe: Path | None = None):
-        self.project_dir = Path(project_dir).resolve()
-        self.project_dir.mkdir(parents=True, exist_ok=True)
-        self.plc_exe = Path(plc_exe) if plc_exe else self._find_plc()
-        self.tools: dict[str, Tool] = {}
-        self.audit: list[dict] = []
+        super().__init__(project_dir, plc_exe=plc_exe)
+        if self.plc_exe is None:
+            self.plc_exe = self._find_plc()
         self.current_source: str = ""
         self.current_name: str = "program.st"
         # 最近一次 simulate_st 的三态结论（pass / fail / undetermined / None）
@@ -52,7 +49,6 @@ class ToolBox:
         self.last_sim_source_sha256: str | None = None
         self._sim_lock = threading.Lock()
         self._snapshots: list[tuple[str, str]] = []
-        self._audit_dumped = 0
 
     # ---------------------------------------------------------- guardrails ---
     def _find_plc(self) -> Path:
@@ -69,13 +65,6 @@ class ToolBox:
             f"找不到编译器（{compiler_probe.compiler_name()}）：试过 {p}。"
             "请把 RuSTy 放进 bin/，或用环境变量 PLC_EXE 指定路径。"
         )
-
-    def _safe_path(self, rel: str) -> Path:
-        """把相对路径限制在项目目录内。这是治理层的第一道闸。"""
-        p = (self.project_dir / rel).resolve()
-        if not p.is_relative_to(self.project_dir):
-            raise PermissionError(f"路径越界，拒绝访问项目目录外: {rel}")
-        return p
 
     def resolve_spec(self) -> tuple[dict | None, str]:
         """取用于独立判定的点表，返回 (spec, 来源)。
@@ -105,60 +94,6 @@ class ToolBox:
         except (FileNotFoundError, ValueError):
             return None, "none"
         return None, "none"
-
-    def dump_audit(self, path: Path) -> int:
-        """把还没落盘的审计记录追加成 jsonl，返回本次写入条数。
-
-        审计以前只在内存里，run.bat 却提示 projects\\audit.jsonl —— 现在真的写文件。
-        """
-        rows = self.audit[self._audit_dumped :]
-        if not rows:
-            return 0
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            for row in rows:
-                fh.write(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M:%S"), **row}, ensure_ascii=False) + "\n")
-        self._audit_dumped = len(self.audit)
-        return len(rows)
-
-    def _log(self, tool: str, args: dict, ok: bool, note: str = "") -> None:
-        self.audit.append({"tool": tool, "args": args, "ok": ok, "note": note})
-
-    # ------------------------------------------------------------ register ---
-    def register(self, tool: Tool) -> bool:
-        import policy as _pol
-
-        raw = (tool.name or "").strip().lower()
-        tail = raw.split("__", 2)[-1] if raw.startswith("mcp__") else raw
-        blocked = raw in FORBIDDEN or tail in FORBIDDEN or _pol.is_forbidden_tool(raw)
-        if blocked:
-            if raw.startswith("mcp__"):
-                # 单个外部 MCP 工具命中黑名单时仅跳过并记录审计，不拖垮整个工具箱
-                self._log(tool.name, {}, False, "skipped_forbidden_mcp_tool")
-                return False
-            raise ValueError(f"禁止注册危险工具: {tool.name}")
-        self.tools[tool.name] = tool
-        return True
-
-    def schemas(self) -> list[dict]:
-        return [t.schema() for t in self.tools.values()]
-
-    def call(self, name: str, args: dict) -> ToolResult:
-        tool = self.tools.get(name)
-        if tool is None:
-            return ToolResult(False, f"未知工具 {name!r}，可用: {list(self.tools)}")
-        try:
-            result = tool.fn(**args)
-        except TypeError as e:
-            result = ToolResult(False, f"参数错误: {e}")
-        except PermissionError as e:
-            self._log(name, args, False, str(e))
-            return ToolResult(False, f"被治理层拒绝: {e}")
-        except Exception as e:  # noqa: BLE001
-            result = ToolResult(False, f"{type(e).__name__}: {e}")
-        self._log(name, args, result.ok)
-        return result
 
 
 # ============================================================== tools impl ==

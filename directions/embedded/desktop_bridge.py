@@ -29,7 +29,8 @@ if str(ROOT) not in sys.path:
 import mcp_client  # noqa: E402
 import policy  # noqa: E402
 import runtime  # noqa: E402
-from tools import Tool, ToolBox, ToolResult  # noqa: E402
+from gk.bus.tools import BaseToolBox as ToolBox  # noqa: E402
+from gk.bus.tools import Tool, ToolResult  # noqa: E402
 
 _READABLE_EXTS = policy.EXT_READABLE_EXTS
 _WRITABLE_EXTS = policy.EXT_WRITABLE_EXTS

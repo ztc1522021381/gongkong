@@ -51,7 +51,6 @@ LAYERS: dict[str, tuple[int, str | None]] = {
     "directions.py": (2, None),
     "mcp_client.py": (2, None),
     "plugins.py": (2, None),
-    "tools.py": (2, None),
     # Layer 3: engine
     "gk/engine/__init__.py": (3, None),
     "gk/engine/runs.py": (3, None),
@@ -76,6 +75,7 @@ LAYERS: dict[str, tuple[int, str | None]] = {
     "run_plc.py": (4, "plc"),
     "specgen.py": (4, "plc"),
     "threshold_search.py": (4, "plc"),
+    "tools.py": (4, "plc"),
     "trend.py": (4, "plc"),
     # Layer 4: packs (embedded)
     "gk/packs/embedded/__init__.py": (4, "embedded"),
@@ -118,15 +118,8 @@ LAYERS: dict[str, tuple[int, str | None]] = {
 }
 
 # Legacy known exceptions: (src, dst) -> remediation package.
-# RULE: NO entry may have dst starting with "webapp/" or equal to "web.py".
-ALLOWLIST: dict[tuple[str, str], str] = {
-    ("tools.py", "points.py"): "F2 (split PLC tools from gk/bus/tools.py)",
-    ("tools.py", "registry.py"): "F2 (split PLC tools from gk/bus/tools.py)",
-    ("tools.py", "specgen.py"): "F2 (split PLC tools from gk/bus/tools.py)",
-    ("tools.py", "compiler_probe.py"): "F2 (split PLC tools from gk/bus/tools.py)",
-    ("tools.py", "layout.py"): "F2 (split PLC tools from gk/bus/tools.py)",
-    ("tools.py", "run_plc.py"): "F2 (split PLC tools from gk/bus/tools.py)",
-}
+# ZERO exceptions remaining! Any new upward/cross-pack/cyclic import fails CI.
+ALLOWLIST: dict[tuple[str, str], str] = {}
 
 
 def _module_map() -> dict[str, str]:
