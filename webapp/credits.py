@@ -47,7 +47,7 @@ class InsufficientCredit(RuntimeError):
 
 def _ensure(ctx: I.Context) -> None:
     I.init_db()
-    with I._LOCK, I._conn() as c:
+    with I._LOCK, I._db() as c:
         c.execute(
             "INSERT OR IGNORE INTO credits(tenant_id,balance,updated_at) VALUES(?,?,?)",
             (ctx.tenant_id, 0.0, time.time()),
@@ -57,7 +57,7 @@ def _ensure(ctx: I.Context) -> None:
 def balance(ctx: I.Context) -> float:
     """本租户余额。"""
     _ensure(ctx)
-    with I._conn() as c:
+    with I._db() as c:
         row = c.execute("SELECT balance FROM credits WHERE tenant_id=?", (ctx.tenant_id,)).fetchone()
     return float(row["balance"]) if row else 0.0
 
@@ -68,7 +68,7 @@ def grant(ctx: I.Context, amount: float, reason: str = "充值", user_id: str | 
         raise ValueError("充值金额必须为正")
     _ensure(ctx)
     now = time.time()
-    with I._LOCK, I._conn() as c:
+    with I._LOCK, I._db() as c:
         c.execute("UPDATE credits SET balance=balance+?, updated_at=? WHERE tenant_id=?", (amount, now, ctx.tenant_id))
         c.execute(
             "INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,created_at) VALUES(?,?,?,?,?,?)",
@@ -84,7 +84,7 @@ def charge(ctx: I.Context, amount: float, reason: str, run_id: str | None = None
         raise ValueError("扣费金额不能为负")
     _ensure(ctx)
     now = time.time()
-    with I._LOCK, I._conn() as c:
+    with I._LOCK, I._db() as c:
         c.execute("UPDATE credits SET balance=balance-?, updated_at=? WHERE tenant_id=?", (amount, now, ctx.tenant_id))
         c.execute(
             "INSERT INTO credit_ledger(tenant_id,user_id,delta,reason,run_id,created_at) VALUES(?,?,?,?,?,?)",
@@ -167,7 +167,7 @@ def usage_of(tokens: int = 0, cpu_seconds: float = 0.0) -> dict:
 def ledger(ctx: I.Context, limit: int = 100) -> list[dict]:
     """本租户的额度流水。"""
     I.init_db()
-    with I._conn() as c:
+    with I._db() as c:
         rows = c.execute(
             "SELECT id,user_id,delta,reason,run_id,created_at FROM credit_ledger"
             " WHERE tenant_id=? ORDER BY id DESC LIMIT ?",
@@ -239,7 +239,7 @@ def self_check() -> dict:
         # 10. 额度用尽的原因文案走未判定
         out["reason_is_undetermined_style"] = "credits_exhausted" in exhausted_verdict_reason()
 
-        with I._LOCK, I._conn() as c:
+        with I._LOCK, I._db() as c:
             for t in (tid, tid2):
                 c.execute("DELETE FROM credit_ledger WHERE tenant_id=?", (t,))
                 c.execute("DELETE FROM credits WHERE tenant_id=?", (t,))

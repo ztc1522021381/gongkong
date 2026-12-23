@@ -244,6 +244,13 @@ def main() -> int:
         if "strict_allowlist=False" in txt or "strict_allowlist: bool = False" in txt:
             errors.append(f"{rel}: 禁止生产代码硬编码 strict_allowlist=False（P-7 / §4.1）")
 
+    # 6f. 阶段 2.7：禁止在 webapp/identity.py 之外直接调用 _conn()（必须用自动关闭连接的 _db()）
+    for rel, txt in non_policy_sources.items():
+        if rel == "webapp/identity.py" or rel.startswith("tools/") or rel in ("test_bridge.py", "selftest.py"):
+            continue
+        if "_conn(" in txt:
+            errors.append(f"{rel}: 禁止直接调用 _conn()，请改用 identity._db()（阶段 2.7 连接泄漏风险）")
+
     # 7. 文档—实现一致性防死代码断言
     for req_file in ("webapp/server.py", "webapp/runner.py"):
         if "settings" not in non_policy_sources.get(req_file, ""):

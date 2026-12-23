@@ -75,7 +75,7 @@ def record_run(
 ) -> None:
     """写一条运行记录（带租户）。"""
     I.init_db()
-    with I._LOCK, I._conn() as c:
+    with I._LOCK, I._db() as c:
         c.execute(
             "INSERT OR REPLACE INTO runs(run_id,tenant_id,user_id,session_id,project_id,"
             "direction,verdict,reason,started_at,finished_at,payload)"
@@ -99,7 +99,7 @@ def record_run(
 def list_runs(ctx: I.Context, limit: int = 50) -> list[dict]:
     """本租户的运行记录。别的租户一条都看不到。"""
     I.init_db()
-    with I._conn() as c:
+    with I._db() as c:
         rows = c.execute(
             "SELECT run_id,user_id,session_id,project_id,direction,verdict,reason,"
             "started_at,finished_at FROM runs WHERE tenant_id=?"
@@ -112,7 +112,7 @@ def list_runs(ctx: I.Context, limit: int = 50) -> list[dict]:
 def get_run(ctx: I.Context, run_id: str) -> dict | None:
     """按 run_id 取单条。跨租户返回 None（不是报错 —— 不泄露「这条存在」）。"""
     I.init_db()
-    with I._conn() as c:
+    with I._db() as c:
         row = c.execute("SELECT * FROM runs WHERE run_id=? AND tenant_id=?", (run_id, ctx.tenant_id)).fetchone()
     if not row:
         return None
@@ -434,7 +434,7 @@ def isolation_self_check() -> dict:
         out["audit_isolated"] = len(aa) == 1 and aa[0]["target"] == "q1"
 
         # 清理
-        with I._LOCK, I._conn() as c:
+        with I._LOCK, I._db() as c:
             for t in (ta, tb):
                 c.execute("DELETE FROM runs WHERE tenant_id=?", (t,))
                 c.execute("DELETE FROM audit WHERE tenant_id=?", (t,))

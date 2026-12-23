@@ -271,6 +271,10 @@ def init_db() -> None:
             (DEFAULT_TENANT, "默认租户", time.time()),
         )
         _INIT_DONE_FOR = db_key
+    # 阶段 2.7：基础表提交后，统一由 webapp/migrations.py 管理 PRAGMA user_version 与增量迁移
+    from . import migrations as _migrations
+
+    _migrations.migrate(DB_PATH)
 
 
 # --------------------------------------------------------------- 口令 ------
@@ -289,7 +293,7 @@ def verify_password(password: str, pw_hash: str, pw_salt: str) -> bool:
 # --------------------------------------------------------------- 账户 ------
 def create_tenant(tenant_id: str, name: str) -> None:
     init_db()
-    with _LOCK, _conn() as c:
+    with _LOCK, _db() as c:
         c.execute(
             "INSERT OR IGNORE INTO tenants(tenant_id,name,created_at) VALUES(?,?,?)", (tenant_id, name, time.time())
         )
@@ -301,7 +305,7 @@ def create_user(tenant_id: str, username: str, password: str, role: str = "membe
     create_tenant(tenant_id, tenant_id)
     pw_hash, pw_salt = hash_password(password)
     uid = user_id or secrets.token_hex(12)
-    with _LOCK, _conn() as c:
+    with _LOCK, _db() as c:
         try:
             c.execute(
                 "INSERT INTO users(user_id,tenant_id,username,pw_hash,pw_salt,role,created_at) VALUES(?,?,?,?,?,?,?)",
@@ -318,7 +322,7 @@ def authenticate(tenant_id: str, username: str, password: str) -> str | None:
     失败时不区分「用户不存在」与「口令错」—— 避免用户名枚举。
     """
     init_db()
-    with _conn() as c:
+    with _db() as c:
         row = c.execute(
             "SELECT user_id,pw_hash,pw_salt FROM users WHERE tenant_id=? AND username=?", (tenant_id, username)
         ).fetchone()
@@ -399,7 +403,7 @@ def destroy_session(session_id: str) -> None:
 def gc_sessions() -> int:
     """清过期会话。返回删掉多少条。"""
     init_db()
-    with _LOCK, _conn() as c:
+    with _LOCK, _db() as c:
         cur = c.execute("DELETE FROM sessions WHERE expires_at < ?", (time.time(),))
         return cur.rowcount
 
