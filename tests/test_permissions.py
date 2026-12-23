@@ -238,6 +238,7 @@ def test_mcp_test_rejects_inline_command_and_non_allowlisted(tmp_path, monkeypat
 
 
 def test_mcp_and_bridge_config_tenant_isolated_and_audited(tmp_path, monkeypatch):
+    monkeypatch.setenv("GK_ALLOW_LIVE", "1")
     monkeypatch.setattr(api, "ROOT", tmp_path)
     monkeypatch.setattr(identity, "DB_PATH", tmp_path / "out" / "platform.db")
     identity.init_db()
