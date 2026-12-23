@@ -46,12 +46,62 @@ def _qs(qs: str) -> dict:
     return {unquote(k): unquote(v) for k, v in (p.split("=", 1) for p in qs.split("&") if "=" in p)}
 
 
+def readiness_status(*, compiler_path: Path | None = None, min_free_mb: int = 64) -> dict:
+    """/readyz 就绪探针（阶段 2.9）：检查数据库可写、编译器存在且哈希正确、磁盘空间、审计链。"""
+    import shutil
+
+    import compiler_probe
+    import run_plc
+
+    checks: dict[str, dict] = {}
+    # 1. 数据库可写
+    try:
+        identity.init_db()
+        with identity._db() as c:
+            c.execute("SELECT 1").fetchone()
+        checks["db"] = {"ok": True}
+    except Exception as exc:  # noqa: BLE001
+        checks["db"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    # 2. 编译器存在且哈希正确（若固定了哈希）
+    comp_target = compiler_path if compiler_path is not None else run_plc.PLC_EXE
+    comp = compiler_probe.compiler_status(comp_target)
+    checks["compiler"] = {
+        "ok": bool(comp.get("ok")),
+        "reason": comp.get("reason") or "",
+        "sha256_prefix": str(comp.get("sha256") or "")[:12],
+    }
+
+    # 3. 磁盘剩余空间
+    try:
+        usage = shutil.disk_usage(str(ROOT if ROOT.exists() else Path.cwd()))
+        free_mb = int(usage.free // (1024 * 1024))
+        checks["disk"] = {"ok": free_mb >= min_free_mb, "free_mb": free_mb, "min_mb": min_free_mb}
+    except OSError as exc:
+        checks["disk"] = {"ok": False, "error": str(exc)}
+
+    # 4. 审计哈希链
+    audit_ok = bool(identity.audit_chain_status())
+    checks["audit_chain"] = {"ok": audit_ok}
+
+    all_ok = all(bool(v.get("ok")) for v in checks.values())
+    return {"ok": all_ok, "status": "ready" if all_ok else "not_ready", "checks": checks}
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 30.0  # 防止 slowloris 无限占用线程
 
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
-        sys.stderr.write(f"[web] {fmt % args}\n")
+        # 阶段 2.9 & 2.6：访问日志只记路径，剥离 query string（绝不记录题面与一次性凭证）
+        from . import log as wlog
+
+        msg = (fmt % args) if args else fmt
+        raw_path = getattr(self, "path", "") or ""
+        safe_path = raw_path.split("?", 1)[0]
+        if "?" in raw_path and raw_path in msg:
+            msg = msg.replace(raw_path, safe_path)
+        wlog.emit("http_access", module="webapp.server", path=safe_path, detail=msg[:240])
 
     def _send(self, code: int, body: bytes, ctype: str) -> None:
         self.send_response(code)
@@ -172,6 +222,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._fail(404, "not found")
                 return
             self._send(200, target.read_bytes(), "application/javascript; charset=utf-8")
+            return
+        if path == "/healthz":
+            self._send_json(200, {"ok": True, "status": "alive"})
+            return
+        if path == "/readyz":
+            st = readiness_status()
+            self._send_json(200 if st["ok"] else 503, st)
             return
         if path == "/api/run":
             # ticket 走 query（EventSource 不能自定义请求头）
@@ -465,7 +522,7 @@ def main() -> int:
     except PermissionError as exc:
         sys.stderr.write(f"!! {exc}\n")
         return 2
-    # 启动时清一次孤儿沙箱并执行保留期治理（运行记录/审计归档/快照上限）
+    # 启动时清一次孤儿沙箱并执行保留期治理（阶段 2.9：与审计链检查拆成两段，避免清理报错跳过审计）
     try:
         from . import retention, sandbox
 
@@ -475,6 +532,10 @@ def main() -> int:
         ret = retention.run_all(root=ROOT)
         if any(ret[k].get("removed") or ret[k].get("archived") for k in ("runs", "audit", "snapshots")):
             print(f"保留期清理完成：{json.dumps(ret, ensure_ascii=False)}")
+    except Exception as e:  # noqa: BLE001 - 清理失败不能挡住启动或跳过审计校验
+        sys.stderr.write(f"[web] 启动清理失败：{type(e).__name__}: {e}\n")
+
+    try:
         ch_ok, ch_n, ch_err = identity.verify_audit_chain()
         identity.set_audit_chain_status(ch_ok)
         if not ch_ok:
@@ -484,8 +545,11 @@ def main() -> int:
                 return 3
         else:
             print(f"审计哈希链校验 OK（已校验 {ch_n} 行）")
-    except Exception as e:  # noqa: BLE001 - 清理失败不能挡住启动
-        sys.stderr.write(f"[web] 启动清理失败：{type(e).__name__}: {e}\n")
+    except Exception as e:  # noqa: BLE001
+        identity.set_audit_chain_status(False)
+        sys.stderr.write(f"[web] 审计哈希链校验失败：{type(e).__name__}: {e}\n")
+        if identity.is_required():
+            return 3
 
     # 每日定时保留期清理
     def _retention_loop() -> None:
