@@ -1,0 +1,27 @@
+[Unit]
+Description=gongkong ST verification workbench
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gongkong
+Group=gongkong
+EnvironmentFile=/etc/gongkong/env
+WorkingDirectory=/opt/gongkong
+ExecStart=/opt/gongkong/.venv/bin/python web.py --host 127.0.0.1 --port 7860
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# 在彻底将用户工程目录迁至 out/tenants/*/projects/ 前，如仍需写入仓库 projects/ 请临时保留
+ReadWritePaths=/opt/gongkong/out /opt/gongkong/config /opt/gongkong/projects
+MemoryMax=8G
+TasksMax=512
+# 不要开启 MemoryDenyWriteExecute：llvmlite 仿真需要在内存生成机器码
+
+[Install]
+WantedBy=multi-user.target
