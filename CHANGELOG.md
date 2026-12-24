@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.18.5 (2026-12-24)
+
+### Phase I1 — 开源芯片 EDA 样板包
+- 新增 `gk/packs/chip_eda/pack.py` 与 `runner.py`（Verilator / Yosys 离线可测适配器），零改动接入 `DirectionPack` Protocol；缺工具链或无独立 testbench 一律判 `undetermined`。
+
+### Phase H2 / H3 — 前端模块化与无障碍
+- 将 `web/app.js` 从 **1918 行瘦身至 645 行**（缩小 66.4%），拆出 11 个独立模块：`replay.js`、`wave.js`、`devices.js`、`cases.js`、`agent_view.js`、`stats.js`、`points_edit.js`、`llm_cfg.js`、`mcp.js`、`spec_draft.js`、`signal.js`。
+- 修复 `web/index.html` 中 `/js/replay.js` 加载顺序 bug，无头浏览器冒烟全绿（`check_browser=0`、`check_browser_account=0`）。
+- 补齐 4 个纯图标按钮及 6 个主要下拉/输入框的 `aria-label`。
+- 内置 PLC 示例（`q1`/`q2`/`q3`）从首页主项目列表隔离至默认折叠的「演示栏」（`#demoFold`），顶部下拉按「我的项目 / 演示示例」分组，底层数据完整保留。
+
 ## v0.18.1 (2026-12-23)
 
 ### Phase A — 拆依赖（六层架构基座）
