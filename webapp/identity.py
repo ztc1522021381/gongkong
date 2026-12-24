@@ -160,25 +160,17 @@ def _session_key(raw_sid: str) -> str:
 
 
 def _conn() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(str(DB_PATH), timeout=15, check_same_thread=False)
-    c.row_factory = sqlite3.Row
-    c.execute("PRAGMA journal_mode=WAL")
-    c.execute("PRAGMA foreign_keys=ON")
-    return c
+    from gk.governance import db as _gdb
+
+    return _gdb.connect_sqlite(DB_PATH)
 
 
 @contextlib.contextmanager
 def _db():
-    c = _conn()
-    try:
+    from gk.governance import db as _gdb
+
+    with _gdb.db_session(DB_PATH) as c:
         yield c
-        c.commit()
-    except Exception:
-        c.rollback()
-        raise
-    finally:
-        c.close()
 
 
 def init_db() -> None:
