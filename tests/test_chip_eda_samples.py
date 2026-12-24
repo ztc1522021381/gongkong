@@ -22,6 +22,10 @@ def test_chip_eda_samples_manifest_and_freeze():
         src = vfile.read_text(encoding="utf-8")
         assert f"module {item['top_module']}" in src
         assert "endmodule" in src
+        if "tb" in item:
+            tb_file = SAMPLES_DIR / item["tb"]
+            assert tb_file.is_file(), f"missing testbench file: {tb_file}"
+            assert "assert(" in tb_file.read_text(encoding="utf-8")
 
     art = pack.freeze(SAMPLES_DIR, {"top_module": "counter"})
     assert art["bundle_sha256"]

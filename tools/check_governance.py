@@ -48,6 +48,7 @@ EXPECTED_ENTRY_POINTS = frozenset(
 SUBPROCESS_ALLOWLIST = frozenset(
     {
         "runtime.py",
+        "gk/kernel/runtime.py",
         "mcp_client.py",  # 双向 stdio JSON-RPC，已接入 runtime.attach_job / kill_tree / start_new_session
     }
 )
