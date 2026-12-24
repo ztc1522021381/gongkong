@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.18.6 (2026-12-24)
+
+### Layer 0 / Layer 1 全面收齐
+- 下沉 `gk/kernel/executor.py`、`gk/kernel/log.py`、`gk/kernel/io.py`、`gk/kernel/runtime.py`（均保留两行 `sys.modules` 兼容垫片）；`gk/kernel/` 现已完整收齐 6 个基础设施模块。
+- 下沉 `gk/governance/audit.py`（SHA-256 哈希链与防篡改校验）与 `gk/governance/db.py`（WAL / 外键 / 事务会话管理）。
+- 静默 `except: pass` 上限由 39 进一步压降至 **30/30**（`gk/` 内严格 0 处）；`tools/check_layers.py` 达 **86 文件 0 例外边**。
+
+### 独立桌面窗口与真 Docker 实测
+- 新增 `desktop.py`（可选 `pywebview` 独立窗口启动器，含 `pythonw.exe` 下 `sys.stdout`/`sys.stderr` 自动重定向至 `out/desktop.log`）与可选依赖组 `.[desktop]`。
+- `gk/kernel/executor.py` 加固容器引擎白名单（`podman` / `docker`）、`Scope` 自动 `rm -f`、以及只读根文件系统下的 `HOME=/tmp` 与 `CCACHE_DISABLE=1`。
+- 新增 `deploy/docker/` 下 `chip_eda.Dockerfile`、`plc.Dockerfile`、`embedded.Dockerfile` 可复现模板。
+- 新增 `gk/packs/chip_eda/samples/` 5 个开源 Verilog 样例模块与 3 个独立 Verilator C++ testbench，并通过 `run_chip_eda_container()` 在真实 Docker（`verilator/verilator:latest` · `--network=none --read-only --cap-drop=ALL`）下端到端实测：`counter` `pass`、`fsm_door_mut` `fail`。
+
 ## v0.18.5 (2026-12-24)
 
 ### Phase I1 — 开源芯片 EDA 样板包
