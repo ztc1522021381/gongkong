@@ -94,7 +94,21 @@ def launch_window(
     wv.start()
 
 
+def _ensure_stdio() -> None:
+    """Under pythonw.exe sys.stdout/sys.stderr are None; redirect them to a log file."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    log_path = HERE / "out" / "desktop.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = log_path.open("a", encoding="utf-8", buffering=1)
+    if sys.stdout is None:
+        sys.stdout = fh
+    if sys.stderr is None:
+        sys.stderr = fh
+
+
 def main() -> int:
+    _ensure_stdio()
     srv, url, _thread = start_backend_server()
     try:
         if not wait_for_healthz(url, timeout_s=10.0):
