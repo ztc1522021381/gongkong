@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "pack": "chip_eda",
+  "toolchain": ["verilator", "yosys"],
+  "note": "Open-source RTL sample set (no commercial EDA, no tape-out). Real simulation verdicts require independent testbenches.",
+  "samples": [
+    {"id": "counter", "top_module": "counter", "file": "counter.v", "description": "4-bit synchronous counter with reset and enable"},
+    {"id": "alu4", "top_module": "alu4", "file": "alu4.v", "description": "4-bit ALU (add, sub, and, or)"},
+    {"id": "clk_div", "top_module": "clk_div", "file": "clk_div.v", "description": "Parameterized even clock divider"},
+    {"id": "fsm_door", "top_module": "fsm_door", "file": "fsm_door.v", "description": "Door-interlocked motor control FSM"},
+    {"id": "fifo_sync", "top_module": "fifo_sync", "file": "fifo_sync.v", "description": "4-entry 8-bit synchronous FIFO"}
+  ]
+}

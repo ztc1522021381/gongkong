@@ -34,6 +34,7 @@ LAYERS: dict[str, tuple[int, str | None]] = {
     # Layer 0: kernel
     "gk/__init__.py": (0, None),
     "gk/kernel/__init__.py": (0, None),
+    "gk/kernel/executor.py": (0, None),
     "gk/kernel/paths.py": (0, None),
     "gk/kernel/scope.py": (0, None),
     "io_util.py": (0, None),
