@@ -37,7 +37,6 @@ import sqlite3
 import threading
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
 from gk.kernel import paths as gk_paths
 
@@ -549,6 +548,9 @@ def context_from_request(headers: dict, session_hint: str = "") -> Context:
 
 
 # --------------------------------------------------------------- 审计 ------
+from gk.governance import audit as _ga  # noqa: E402
+
+
 def _audit_hash(
     prev_hash: str,
     tenant_id: str,
@@ -559,8 +561,7 @@ def _audit_hash(
     detail: str,
     created_at: float,
 ) -> str:
-    payload = f"{prev_hash}|{tenant_id}|{user_id}|{direction}|{action}|{target}|{detail}|{created_at:.6f}"
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return _ga.audit_hash(prev_hash, tenant_id, user_id, direction, action, target, detail, created_at)
 
 
 _AUDIT_FAIL_COUNT = 0
@@ -579,27 +580,16 @@ def audit_chain_status() -> bool:
 def audit_in_tx(
     c: sqlite3.Connection, ctx: Context, action: str, target: str = "", detail: str = "", direction: str = ""
 ) -> str:
-    """在调用方已持有的写锁与 SQLite 事务内追加一条哈希链审计记录（A-4）。
-
-    要求调用方已在 `with runtime.file_lock(DB_PATH.parent / "audit.lock"), _LOCK, _db() as c:`
-    或等效事务块内调用，避免不可重入锁死锁并确保业务状态与审计原子提交。
-    """
-    now = time.time()
-    det = (detail or "")[:2000]
-    tgt = (target or "")[:200]
-    last = c.execute("SELECT row_hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
-    if last is not None and last["row_hash"]:
-        prev_hash = str(last["row_hash"])
-    else:
-        last_anchor = c.execute("SELECT end_row_hash FROM audit_anchors ORDER BY id DESC LIMIT 1").fetchone()
-        prev_hash = str(last_anchor["end_row_hash"] or "") if last_anchor else ""
-    row_hash = _audit_hash(prev_hash, ctx.tenant_id, ctx.user_id, direction, action, tgt, det, now)
-    c.execute(
-        "INSERT INTO audit(tenant_id,user_id,direction,action,target,detail,created_at,prev_hash,row_hash)"
-        " VALUES(?,?,?,?,?,?,?,?,?)",
-        (ctx.tenant_id, ctx.user_id, direction, action, tgt, det, now, prev_hash, row_hash),
+    """在调用方已持有的写锁与 SQLite 事务内追加一条哈希链审计记录（A-4）。"""
+    return _ga.append_audit_in_tx(
+        c,
+        tenant_id=ctx.tenant_id,
+        user_id=ctx.user_id,
+        action=action,
+        target=target,
+        detail=detail,
+        direction=direction,
     )
-    return row_hash
 
 
 def audit(ctx: Context, action: str, target: str = "", detail: str = "", direction: str = "") -> None:
@@ -627,53 +617,7 @@ def verify_audit_chain() -> tuple[bool, int, str]:
             " FROM audit ORDER BY id ASC"
         ).fetchall()
 
-    prev_anchor = ""
-    chain_start = ""
-    for a in anchors:
-        if str(a["prev_anchor_hash"] or "") != prev_anchor:
-            return False, 0, f"audit_anchor id={a['id']} prev_anchor_hash mismatch"
-        expect_ah = hashlib.sha256(
-            f"{prev_anchor}|{a['end_audit_id']}|{a['end_row_hash']}|{a['archive_sha256']}|{a['row_count']}".encode(
-                "utf-8"
-            )
-        ).hexdigest()
-        if str(a["anchor_hash"] or "") != expect_ah:
-            return False, 0, f"audit_anchor id={a['id']} anchor_hash mismatch"
-        arch_p = Path(str(a["archive_file"]))
-        if arch_p.is_file():
-            h = hashlib.sha256()
-            with arch_p.open("rb") as fh:
-                for chunk in iter(lambda: fh.read(1 << 20), b""):
-                    h.update(chunk)
-            if h.hexdigest() != str(a["archive_sha256"]):
-                return False, 0, f"audit_archive file tampered: {arch_p.name}"
-        prev_anchor = str(a["anchor_hash"])
-        chain_start = str(a["end_row_hash"] or "")
-
-    prev = chain_start
-    checked = 0
-    for r in rows:
-        rh = str(r["row_hash"] or "")
-        if not rh:
-            # 跳过旧库升级前无哈希的历史行
-            continue
-        if str(r["prev_hash"] or "") != prev:
-            return False, checked, f"audit id={r['id']} prev_hash mismatch"
-        expect = _audit_hash(
-            prev,
-            str(r["tenant_id"]),
-            str(r["user_id"]),
-            str(r["direction"] or ""),
-            str(r["action"]),
-            str(r["target"] or ""),
-            str(r["detail"] or ""),
-            float(r["created_at"]),
-        )
-        if rh != expect:
-            return False, checked, f"audit id={r['id']} row_hash mismatch"
-        prev = rh
-        checked += 1
-    return True, checked, ""
+    return _ga.verify_chain_rows(anchors, rows)
 
 
 def audit_rows(ctx: Context, limit: int = 100) -> list[dict]:
