@@ -37,6 +37,8 @@ def test_build_container_args_enforces_engine_allowlist(tmp_path):
     assert "--read-only" in args
     assert "--cap-drop=ALL" in args
     assert "--security-opt=no-new-privileges" in args
+    assert "HOME=/tmp" in args
+    assert "CCACHE_DISABLE=1" in args
 
 
 def test_container_executor_registers_force_remove_on_scope(tmp_path, monkeypatch):
