@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EXCLUDED_TOP = {".venv", "out", "tests", "tools", "dsh-plugin", "__pycache__", ".git", "node_modules"}
-MAX_SILENT_EXCEPT = 39
+MAX_SILENT_EXCEPT = 36
 
 
 def scan(root: Path = ROOT) -> tuple[list[str], list[str]]:
