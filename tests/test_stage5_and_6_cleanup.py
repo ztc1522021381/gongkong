@@ -41,7 +41,9 @@ def test_52_board_is_separated_from_peripherals(tmp_path):
 
 
 def test_66_and_64_webapp_js_cleanup_and_escaping():
-    txt = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+    parts = [(ROOT / "web" / "app.js").read_text(encoding="utf-8")]
+    parts.extend(p.read_text(encoding="utf-8") for p in sorted((ROOT / "web" / "js").glob("*.js")))
+    txt = "\n".join(parts)
     assert "v12 · 路线B" not in txt
     assert "给评委看" not in txt
     assert "esc(p.cn)" in txt
