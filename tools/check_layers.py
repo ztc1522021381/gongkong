@@ -90,6 +90,7 @@ LAYERS: dict[str, tuple[int, str | None]] = {
     "directions/embedded/tools.py": (4, "embedded"),
     # Layer 5: shell
     "cli.py": (5, None),
+    "desktop.py": (5, None),
     "mcp_server.py": (5, None),
     "proxy.py": (5, None),
     "selftest.py": (5, None),
